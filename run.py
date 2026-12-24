@@ -266,7 +266,12 @@ class Runner:
             inserted = self.store.upsert_klines(sym, bars)
             with self._lock:
                 self._errors.pop(sym, None)
-            self.log(f"  {sym} 历史行情到位：新写入 {inserted} 根，开始参与扫描。")
+                still_wanted = sym in self.watchlist      # 下载期间可能已被移出
+            if still_wanted:
+                self.log(f"  {sym} 历史行情到位：新写入 {inserted} 根，开始参与扫描。")
+            else:
+                self.log(f"  {sym} 历史行情到位：新写入 {inserted} 根。"
+                         f"它已被移出扫描列表，历史先留在库里，加回来不用重下。")
             if not self._closed:
                 self.rebuild_state()
         except datafeed.FeedError as exc:

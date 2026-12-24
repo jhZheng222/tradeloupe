@@ -181,6 +181,16 @@ class LiveServer:
                     if path != "/api/symbols":
                         self._json(404, {"error": "没有这个地址", "hint": "只有 POST /api/symbols"})
                         return
+                    # 只收 JSON：text/plain 这类"简单请求"不触发预检，任何网页都能跨站
+                    # 打到 127.0.0.1 改本机列表；要求 application/json 会先发预检，挡在外面。
+                    ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                    if ctype != "application/json":
+                        self._json(415, {
+                            "error": "只接受 JSON 格式的请求",
+                            "hint": ("页面自己发的就是 JSON，不用管这条；用命令行试的话加 "
+                                     "-H 'Content-Type: application/json'。原来的列表没动。"),
+                        })
+                        return
                     try:
                         length = int(self.headers.get("Content-Length") or 0)
                     except (TypeError, ValueError):

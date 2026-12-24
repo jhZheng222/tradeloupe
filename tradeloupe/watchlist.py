@@ -32,6 +32,10 @@ def normalize(items):
         raise WatchlistError("没收到标的列表，页面可能没把选择发上来 —— 刷新一下再试。")
     if isinstance(items, str):          # 单个字符串也接住，别让调用方踩坑
         items = [items]
+    elif not isinstance(items, (list, tuple)):
+        # dict 会被逐键遍历、int 会直接 TypeError 冒成 500 —— 都不是"用户能懂"的错
+        raise WatchlistError("标的列表的格式不对 —— 应该是一个列表，"
+                             "例如 [\"BTCUSDT\", \"ETHUSDT\"]。")
 
     clean, seen = [], set()
     for raw in items:

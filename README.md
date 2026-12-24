@@ -183,7 +183,8 @@ live      state light fresh last_bar_ts stale_minutes next_retry_s message heart
 GET  /api/symbols   catalog[](10 个常用) watchlist[](用户选的) ready[](已有数据、正在扫)
                     pending[](正在补历史) errors{sym:一句人话} max(8) live
 POST /api/symbols   {"symbols": ["BTCUSDT", "SOLUSDT"]} → 200 同样的结构 + message
-                    校验：大写化、去重、^[A-Z0-9]{2,20}USDT$、1~8 个；离线模式拒绝加新标的
+                    必须带 Content-Type: application/json，否则 415
+                    校验：大写化、去重、只收列表、^[A-Z0-9]{2,20}USDT$、1~8 个；离线模式拒绝加新标的
 ```
 
 `POST` 的顺序是"先全部探活、全过才落盘"：任何一个新标的不存在（Binance 回 400/404）就整单回退，原列表一个字都不动，错误用中文说明。落盘后写 `meta` 表 `watchlist` 键（JSON 数组），下次启动自动沿用；命令行 `--symbols` 显式给出时以命令行为准并覆盖记录。

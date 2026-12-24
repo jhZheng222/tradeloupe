@@ -197,6 +197,18 @@ class SymbolPickerTest(unittest.TestCase):
             self.assertTrue(block.get("error"))
         self.assertEqual(r.watchlist, ["BTCUSDT"])
 
+    def test_non_list_body_is_rejected_not_五百(self):
+        """数字、dict、bytes 这类 body 要回 400 人话，不能让 TypeError 冒成 500。"""
+        r = self._runner(["BTCUSDT"], FakeMarket())
+        self._seed(r, "BTCUSDT")
+        for bad in ({"symbols": 123}, {"symbols": {"BTCUSDT": 1}},
+                    {"symbols": b"BTCUSDT"}, {"symbols": 1.5}, 123, [{"a": 1}]):
+            code, block = r.apply_symbols(bad)
+            self.assertEqual(code, 400, "这个 body 该被拒绝：%r" % (bad,))
+            self.assertTrue(block.get("error"), bad)
+        self.assertEqual(r.watchlist, ["BTCUSDT"], "拒绝之后列表一个字都不该变")
+        self.assertEqual(watchlist.loads(r.store.get_meta(watchlist.META_KEY)), ["BTCUSDT"])
+
     def test_offline_refuses_new_symbol(self):
         market = FakeMarket()
         r = self._runner(["BTCUSDT"], market, offline=True)
@@ -230,6 +242,25 @@ class SymbolPickerTest(unittest.TestCase):
         self.assertEqual(len(market.calls_for("SOLUSDT")), calls_before,
                          "加回来不该重新拉历史（库里已经有了）")
         self.assertIn("SOLUSDT", r._scan_symbols())
+
+    def test_download_log_when_symbol_already_removed(self):
+        """下载途中被移出：历史照写，但日志不能说"开始参与扫描"（那是假话）。"""
+        logs = []
+        market = FakeMarket()
+        r = runner_mod.Runner(self.db, ["BTCUSDT"], "donchian_atr", "http://fake.local",
+                              poll_seconds=1, log=lambda *a: logs.append(" ".join(str(x) for x in a)),
+                              get_json=market)
+        self.runners.append(r)
+        self._seed(r, "BTCUSDT")
+        r.rebuild_state()
+
+        r._load_symbol("SOLUSDT")          # 不在 watchlist 里 = 下载途中刚被移出
+        text = "\n".join(logs)
+        self.assertIn("SOLUSDT", text)
+        self.assertNotIn("开始参与扫描", text, "已经移出了，不能说它开始参与扫描")
+        self.assertIn("已被移出扫描列表", text)
+        self.assertIsNotNone(r.store.last_open_time("SOLUSDT"), "历史还是要落的，别白下载")
+        self.assertNotIn("SOLUSDT", r._scan_symbols())
 
     # ---- 持久化 ----
     def test_watchlist_persists_and_cli_overrides(self):
@@ -333,6 +364,18 @@ class SymbolPickerTest(unittest.TestCase):
                 headers={"Content-Type": "application/json"}, method="POST")
             ok = json.loads(urllib.request.urlopen(req2, timeout=10).read())
             self.assertEqual(ok["watchlist"], ["BTCUSDT", "SOLUSDT"])
+
+            # 只收 application/json：text/plain 是"简单请求"，任意网页能跨站发
+            req_html = urllib.request.Request(
+                server.url + "api/symbols",
+                data=json.dumps({"symbols": ["BTCUSDT", "ETHUSDT"]}).encode("utf-8"),
+                headers={"Content-Type": "text/plain"}, method="POST")
+            with self.assertRaises(urllib.error.HTTPError) as ctxc:
+                urllib.request.urlopen(req_html, timeout=5)
+            self.assertEqual(ctxc.exception.code, 415)
+            self.assertTrue(json.loads(ctxc.exception.read().decode("utf-8")).get("error"))
+            now = json.loads(urllib.request.urlopen(server.url + "api/symbols", timeout=5).read())
+            self.assertEqual(now["watchlist"], ["BTCUSDT", "SOLUSDT"], "被拒的请求不许动列表")
 
             req3 = urllib.request.Request(server.url + "api/symbols",
                                           data=b"not json",
