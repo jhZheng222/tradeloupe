@@ -176,7 +176,11 @@ live      state light fresh last_bar_ts stale_minutes next_retry_s message heart
 ## 关于"上线"（两件事，别混）
 
 - **服务只绑 `127.0.0.1`。** `run.py` 起的是本机页面，同一局域网里的别的机器也访问不到。这是有意为之，不是漏配。
-- **离线演示页 `web/index.html` 要不要发布到公网是另一件事。** 那是一个静态文件的分享动作（比如放 GitHub Pages），跟"服务绑定在哪"无关，属于单独的发布决策，目前**尚未做**。
+- **离线演示页 `web/index.html` 要不要发布到公网是另一件事。** 那是一个静态文件的分享动作（比如放 GitHub Pages），跟"服务绑定在哪"无关，属于单独的发布决策。
+
+  **这个决定已经有了：用户 2026-12-24 决定暂不发布公网，只本地运行，离线页也不上传。** 想改的时候是用户点头 + 一次发布动作，不需要改代码。
+
+- 仓库里 `docs/DEPLOYMENT.md`、`docs/MIGRATION.md`、`docs/RESEARCH_GATES.md` 是 freqtrade 时代的**历史文件**，文件头已标明"已不适用"，保留只为工程参考。
 
 ## 数据与成本口径
 
