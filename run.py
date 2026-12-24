@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import threading
@@ -29,9 +30,12 @@ if sys.version_info < MIN_PY:
     sys.exit(f"这个程序需要 Python 3.9 或更新版本，你现在是 {sys.version.split()[0]}。\n"
              f"去 python.org/downloads 装一个新版，然后在终端重新运行：python3 run.py")
 
-from tradeloupe import datafeed, live, snapshot, store  # noqa: E402
+from tradeloupe import datafeed, live, snapshot, store, watchlist  # noqa: E402
 
 BANNER = "模拟盘（paper）· 不接真钱 · 不发任何真实交易请求"
+
+# 某个标的下载失败后，隔多久再自动试一次（秒）。
+RETRY_AFTER_S = 120
 
 
 def now_ms():
@@ -45,23 +49,42 @@ def human_ts(ms):
 
 
 class Runner:
-    """一个进程里的全部状态：行情、快照缓存、心跳。"""
+    """一个进程里的全部状态：行情、快照缓存、心跳、扫描标的。"""
 
     def __init__(self, db_path, symbols, strategy, base_url, poll_seconds=60,
-                 offline=False, log=print):
+                 offline=False, log=print, get_json=None):
         self.log = log
-        self.symbols = symbols
         self.strategy = strategy
         self.poll_seconds = poll_seconds
         self.offline = offline
         self.store = store.Store(db_path)
         self.conn = self.store.conn
         self.db_path = db_path
-        self.feed = datafeed.Feed(self.store, symbols, base_url=base_url)
+        self.base_url = base_url
+
+        # 显式给了 --symbols 就用它（并写进库），否则接着上次的选择；都没有就用默认两个。
+        try:
+            self.watchlist = (watchlist.normalize(symbols) if symbols
+                              else watchlist.loads(self.store.get_meta(watchlist.META_KEY)))
+        except watchlist.WatchlistError:
+            self.store.close()
+            raise
+        self.store.set_meta(watchlist.META_KEY, watchlist.dumps(self.watchlist))
+
+        # get_json 只为测试留口子：换成假的行情源，就不需要真网络
+        self.feed = datafeed.Feed(self.store, list(self.watchlist), base_url=base_url,
+                                  get_json=get_json)
         if offline:
             self.feed.state = "offline"
             self.feed.last_error = "离线模式：没有联网取行情，页面只显示已缓存的历史数据。"
-        self._lock = threading.Lock()
+
+        self._lock = threading.Lock()            # 保护 watchlist / 下载进度 / 快照缓存
+        self._rebuild_lock = threading.Lock()    # 同一时间只跑一次快照重算
+        self._closed = False                     # 关掉之后后台线程不许再碰库
+        self._threads = []
+        self._loading = set()
+        self._errors = {}
+        self._last_try = {}
         self._state_json = None
         self._status = self._empty_status()
         self.cycles = 0
@@ -70,19 +93,24 @@ class Runner:
     def _empty_status(self):
         return live.evaluate_status("offline", None, now_ms(), self.feed.last_error)
 
+    def _scan_symbols(self):
+        """真的有数据、能参与扫描的标的（顺序跟用户的列表一致）。"""
+        return [s for s in self.watchlist if self.store.last_open_time(s)]
+
     def _last_bar_ts(self):
-        stamps = [self.store.last_open_time(s) for s in self.symbols]
+        stamps = [self.store.last_open_time(s) for s in self._scan_symbols()]
         stamps = [s for s in stamps if s]
         return max(stamps) if stamps else None
 
     def _position_summary(self):
         """给状态接口用的当前仓位与净值，从已算好的快照里取，不重复计算。"""
-        if not self._state_json:
+        with self._lock:
+            blob = self._state_json
+        if not blob:
             return {}
         try:
-            import json
-            payload = json.loads(self._state_json)
-        except Exception:
+            payload = json.loads(blob)
+        except ValueError:
             return {}
         out = {}
         for sym, s in payload.get("symbols", {}).items():
@@ -96,29 +124,187 @@ class Runner:
         return out
 
     def status(self):
+        ready = self._scan_symbols()
         with self._lock:
-            last_bar = self._last_bar_ts()
-            base = live.evaluate_status(
-                self.feed.state, last_bar, now_ms(),
-                feed_error=self.feed.last_error,
-                next_retry_s=self.feed.next_retry_s,
-            )
-            base.update({
-                "process": "alive",
-                "heartbeat_at": now_ms(),
-                "cycles": self.cycles,
-                "poll_seconds": self.poll_seconds,
-                "symbols": self.symbols,
-                "strategy": self.strategy,
-                "positions": self._position_summary(),
-                "db": self.db_path,
-                "mode": "paper",
-            })
-            return base
+            watch = list(self.watchlist)
+            loading = sorted(self._loading)
+            errors = dict(self._errors)
+        base = live.evaluate_status(
+            self.feed.state, self._last_bar_ts(), now_ms(),
+            feed_error=self.feed.last_error,
+            next_retry_s=self.feed.next_retry_s,
+        )
+        base.update({
+            "process": "alive",
+            "heartbeat_at": now_ms(),
+            "cycles": self.cycles,
+            "poll_seconds": self.poll_seconds,
+            # symbols = 已经在扫的；watchlist = 用户选的（可能还有几个正在下载）
+            "symbols": ready,
+            "watchlist": watch,
+            "pending": loading,
+            "symbol_errors": errors,
+            "strategy": self.strategy,
+            "positions": self._position_summary(),
+            "db": self.db_path,
+            "mode": "paper",
+        })
+        return base
+
+    # ---- 标的（v0.6）----
+    def symbols_block(self):
+        """给 GET /api/symbols：可选目录 + 当前选择 + 下载进度 + 每个标的的错。"""
+        with self._lock:
+            watch = list(self.watchlist)
+            loading = sorted(self._loading)
+            errors = dict(self._errors)
+        return {
+            "catalog": list(watchlist.CATALOG),
+            "watchlist": watch,
+            "ready": self._scan_symbols(),
+            "pending": loading,
+            "errors": errors,
+            "max": watchlist.MAX_SYMBOLS,
+            "live": not self.offline,
+        }
+
+    def _human_symbol_error(self, sym, exc):
+        kind = getattr(exc, "kind", "")
+        detail = str(exc)
+        if kind == "http":
+            if "400" in detail or "404" in detail:
+                return (f"Binance 上没有「{sym}」这个现货交易对 —— 名字可能写错了，"
+                        f"要 XXXUSDT 的写法（例如 SOLUSDT）。")
+            return f"行情服务器拒绝了「{sym}」的请求（{detail}），可能这个交易对已下架，稍后再试。"
+        if kind == "network":
+            return f"连不上行情服务器，没能确认「{sym}」—— 网络恢复后再加一次就好。"
+        return f"取「{sym}」的行情时出了点问题（{kind}），稍后再试。"
+
+    def _probe_symbol(self, sym):
+        """取几根 K 线确认交易对存在。返回一句人话错误；没问题返回空字符串。"""
+        try:
+            page = datafeed.fetch_page(sym, "4h", None, 5, self.base_url,
+                                      self.feed.timeout, self.feed.get_json)
+        except datafeed.FeedError as exc:
+            return self._human_symbol_error(sym, exc)
+        if not page:
+            return f"行情服务器没有返回「{sym}」的数据，可能这个交易对没有 4h K 线。"
+        return ""
+
+    def apply_symbols(self, body):
+        """POST /api/symbols 的全部逻辑。返回 (HTTP 状态码, 响应 dict)，路由层不做业务判断。"""
+        items = body.get("symbols") if isinstance(body, dict) else body
+        try:
+            target = watchlist.normalize(items)
+        except watchlist.WatchlistError as exc:
+            return 400, dict(self.symbols_block(), error=str(exc), hint="原来的列表没动。")
+
+        fresh = [s for s in target if self.store.last_open_time(s) is None]
+        if fresh and self.offline:
+            return 400, dict(self.symbols_block(),
+                             error="离线模式下加不了新标的（没联网，拿不到历史行情）。",
+                             hint="去掉 --offline 重新运行 python3 run.py，再来加标的。")
+
+        # 先逐个确认能取到数据，全部通过才落盘 —— 有一个不行就整单回退，不留半截。
+        for sym in fresh:
+            msg = self._probe_symbol(sym)
+            if msg:
+                return 400, dict(self.symbols_block(), error=msg,
+                                 hint="原来的列表没动，换一个标的再试。")
+
+        with self._lock:
+            before = list(self.watchlist)
+            removed = [s for s in before if s not in target]
+            added = [s for s in target if s not in before]
+            self.watchlist = target
+            self._errors = {k: v for k, v in self._errors.items() if k in target}
+        self.store.set_meta(watchlist.META_KEY, watchlist.dumps(target))
+        if before != target:
+            # 快照跟着 watchlist 走：去掉的立刻消失；本地已有历史的立刻长出来（不用等下载）
+            self.rebuild_state()
+        for sym in fresh:
+            self._start_load(sym)
+
+        block = self.symbols_block()
+        if fresh:
+            block["message"] = (f"已加入 {', '.join(fresh)}，正在补历史行情"
+                                f"（4h 一根，从 2025-01-01 起）。下好会自动出现在页面上。")
+        elif added:
+            block["message"] = f"已加入 {', '.join(added)}。本地已有它的历史行情，直接参与扫描。"
+        elif removed:
+            block["message"] = f"已移除 {', '.join(removed)}。历史数据留在本地，再加回来不用重新下载。"
+        else:
+            block["message"] = "标的列表没有变化。"
+        return 200, block
+
+    def _start_load(self, sym):
+        """给某个新标的起一个后台下载。同一标的不会重复起，失败后 120 秒内不重试。"""
+        now = now_ms()
+        with self._lock:
+            if sym in self._loading:
+                return
+            last = self._last_try.get(sym)
+            if last and now - last < RETRY_AFTER_S * 1000:
+                return
+            self._loading.add(sym)
+            self._last_try[sym] = now
+        t = threading.Thread(target=self._load_symbol, args=(sym,), daemon=True)
+        self._threads.append(t)
+        t.start()
+
+    def _load_symbol(self, sym):
+        """后台把某个标的从 2025-01-01 补到现在。只取数 + 落库，异常一律翻成人话。"""
+        try:
+            if self.offline or self._closed:
+                return
+            bars = datafeed.fetch_since(sym, datafeed.SEED_MS, now_ms(), "4h",
+                                        self.base_url, self.feed.timeout, self.feed.get_json)
+            if not bars:
+                raise datafeed.FeedError("parse", "返回的 K 线是空的")
+            if self._closed:                 # 下载期间进程被关，就不要往已关闭的库写
+                return
+            inserted = self.store.upsert_klines(sym, bars)
+            with self._lock:
+                self._errors.pop(sym, None)
+            self.log(f"  {sym} 历史行情到位：新写入 {inserted} 根，开始参与扫描。")
+            if not self._closed:
+                self.rebuild_state()
+        except datafeed.FeedError as exc:
+            msg = self._human_symbol_error(sym, exc)
+            with self._lock:
+                self._errors[sym] = msg
+            self.log(f"  {sym} 下载失败（{RETRY_AFTER_S} 秒后自动重试）：{msg}")
+        except Exception as exc:      # 线程里绝不能把异常抛给主线程或页面
+            with self._lock:
+                self._errors[sym] = (f"「{sym}」下载时出了点问题（{type(exc).__name__}），"
+                                     f"{RETRY_AFTER_S} 秒后自动重试。")
+            self.log(f"  {sym} 下载异常：{type(exc).__name__}: {exc}")
+        finally:
+            with self._lock:
+                self._loading.discard(sym)
+
+    def _kick_pending(self):
+        """每拍检查一次：选中的标的里谁还没有数据，就再试一次下载（有节流）。
+
+        一个标的数据都没有的时候不在这里下手 —— 那种情况（首次启动、空库）交给主循环
+        同步走一次，失败原因才能落到状态机上，页面才会说"连不上行情服务器"而不是干等。
+        """
+        if self.offline:
+            return
+        if not self._scan_symbols():
+            return
+        for sym in list(self.watchlist):
+            if self.store.last_open_time(sym) is None:
+                self._start_load(sym)
 
     # ---- 快照 ----
     def rebuild_state(self):
-        bars_by_symbol = {s: self.store.bars(s) for s in self.symbols}
+        with self._rebuild_lock:
+            return self._rebuild_state_locked()
+
+    def _rebuild_state_locked(self):
+        ready = self._scan_symbols()
+        bars_by_symbol = {s: self.store.bars(s) for s in ready}
         bars_by_symbol = {k: v for k, v in bars_by_symbol.items() if v}
         if not bars_by_symbol:
             with self._lock:
@@ -127,7 +313,6 @@ class Runner:
         # 快照里带一份轻量 live（心跳/灯/最后一根），契约与离线页只差这一个顶层字段
         payload = snapshot.build_payload(bars_by_symbol, self.strategy,
                                          generated_at=now_ms(), live=self.live_block())
-        import json
         blob = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         with self._lock:
             self._state_json = blob
@@ -158,29 +343,52 @@ class Runner:
             self.rebuild_state()
             with self._lock:
                 blob = self._state_json
-        return blob or '{"error":"还没有数据","hint":"等第一次行情下载完成，或检查网络"}'
+        if blob:
+            return blob
+        with self._lock:
+            loading = sorted(s for s in self._loading if s in self.watchlist)
+        hint = ("新加的标的还在补历史行情，稍等一会儿（页面每 5 秒自动重试）。"
+                if loading else
+                "还没拿到任何行情数据，等第一次下载完成，或检查网络。")
+        return json.dumps({"error": "还没有数据", "hint": hint,
+                           "watchlist": list(self.watchlist),
+                           "pending": loading}, ensure_ascii=False)
 
     # ---- 主循环 ----
     def cycle(self):
         self.cycles += 1
+        self._kick_pending()
+        ready = self._scan_symbols()
         if self.offline:
+            self.feed.symbols = ready or list(self.watchlist)
             inserted, ok = 0, False
         else:
+            # 一个标的都还没数据时也自己拉一次（首次启动、空库、之前全部失败）：
+            # 只有真去请求了，状态机才知道是成功还是失败，页面才不会一直挂着"正在下载"。
+            self.feed.symbols = ready or list(self.watchlist)
             res = self.feed.sync_once()
             inserted, ok = res["inserted"], res["ok"]
         if inserted or self._state_json is None:
             self.rebuild_state()
         last_bar = self._last_bar_ts()
         state = self.feed.state if not self.offline else "offline"
-        with self._lock:
-            pos = self._position_summary()
+        pos = self._position_summary()
         pos_txt = "、".join(f"{k} {'持仓' if v['has_position'] else '空仓'}" for k, v in pos.items()) or "—"
         last_close = (last_bar + live.INTERVAL_MS) if last_bar else None
+        pending = sorted(self._loading)
+        pending_txt = f" · 正在下载 {', '.join(pending)}" if pending else ""
         self.log(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] 第 {self.cycles} 次心跳 · 行情 {state}"
-                 f" · 新增 {inserted} 根 · 最后一根收盘 {human_ts(last_close)} · 仓位 {pos_txt}")
+                 f" · 新增 {inserted} 根 · 最后一根收盘 {human_ts(last_close)} · 仓位 {pos_txt}"
+                 f"{pending_txt}")
         return ok, inserted
 
     def close(self):
+        # 先让后台下载线程停手：它们和主线程共用一个 SQLite 连接，
+        # 库关了还去写，会报 disk I/O error 或半截事务（WAL 允许多读单写）。
+        self._closed = True
+        for t in list(self._threads):
+            t.join(timeout=3.0)
+        self._threads = []
         try:
             self.store.close()
         except Exception:
@@ -196,7 +404,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="TradeLoupe 纸面模拟盘（paper only）")
     ap.add_argument("--host", default="127.0.0.1", help="只绑本机，默认 127.0.0.1")
     ap.add_argument("--port", type=int, default=8080)
-    ap.add_argument("--symbols", nargs="+", default=["BTCUSDT", "ETHUSDT"])
+    ap.add_argument("--symbols", nargs="+", default=None,
+                    help="要扫描的标的（XXXUSDT）。不给就沿用上次在页面里选的，"
+                         "第一次启动默认 BTCUSDT、ETHUSDT")
     ap.add_argument("--strategy", default="donchian_atr")
     ap.add_argument("--db", default=os.path.join(ROOT, "data", "tradeloupe.db"))
     ap.add_argument("--template", default=os.path.join(ROOT, "web", "template.html"))
@@ -217,13 +427,19 @@ def main(argv=None):
     print(f"  {BANNER}")
     print("=" * 62)
 
-    runner = Runner(args.db, args.symbols, args.strategy, args.base_url,
-                    poll_seconds=args.poll, offline=args.offline)
+    try:
+        runner = Runner(args.db, args.symbols, args.strategy, args.base_url,
+                        poll_seconds=args.poll, offline=args.offline)
+    except watchlist.WatchlistError as exc:
+        print(f"  标的列表有问题：{exc}")
+        return 2
+
     page_html = load_page_template(args.template).replace("__DATA_JSON__", "null")
 
     print(f"  数据库：{args.db}")
     print(f"  策略  ：{args.strategy}（纸面，1x 现货只做多）")
-    print(f"  标的  ：{', '.join(args.symbols)} · 4h")
+    print(f"  标的  ：{', '.join(runner.watchlist)} · 4h")
+    print(f"          页面里可以自己加减（最多 {watchlist.MAX_SYMBOLS} 个），选过会自动记住。")
     if args.offline:
         print("  模式  ：离线（不联网）")
     print("  正在取第一根数据……（首次启动需要几秒到一分钟，请稍等）")
@@ -235,7 +451,9 @@ def main(argv=None):
     server = live.LiveServer(host=args.host, port=port,
                              status_fn=runner.status,
                              state_fn=runner.state_json,
-                             page_fn=lambda: page_html)
+                             page_fn=lambda: page_html,
+                             symbols_fn=runner.symbols_block,
+                             set_symbols_fn=runner.apply_symbols)
     server.start()
 
     print()

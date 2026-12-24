@@ -19,6 +19,18 @@
 
 ## 长什么样
 
+页面上方是"扫描标的"（v0.6）：常用 10 个 USDT 对做成芯片，点一下加入或移出；想扫别的就自己敲交易对名（小写也行），最多同时 8 个。
+
+![页面自选扫描标的](docs/images/page-pick-live.png)
+
+新加的标的会先在后台补历史行情（从 2025-01-01 起的 4h 收盘），这期间芯片是虚线的"…"，页面照常可读可切；补完自动长出它的标签页，不用刷新。
+
+![补历史行情时的样子](docs/images/page-pick-busy.png)
+
+离线页（`web/index.html`）没有后台，选择区只说明"离线快照里只有 BTCUSDT、ETHUSDT"，不假装能加：
+
+![离线页的选择区](docs/images/page-pick-offline.png)
+
 第一层：现在有没有事（数据新旧、有没有仓位、净值、回撤），第二层：最近一次决策的四步链（数据检查 → 信号判断 → 风控 → 执行），每步都带当时的数字。
 
 ![第一层与决策链](docs/images/page-top.png)
@@ -42,6 +54,7 @@
 python3 run.py
 #    macOS 也可以直接双击 start.command，等价于上面这条命令
 #    浏览器打开 http://127.0.0.1:8080
+#    想换标的不用改代码：页面里点一下就能加减（最多 8 个，选择会记住）
 
 # 2) 只看离线演示页（不联网、不装任何东西）
 open web/index.html
@@ -55,7 +68,7 @@ python3 scripts/backtest.py --strategy donchian_atr --db data/tradeloupe.db
 
 第一次运行会从 Binance 公开接口下载 4h K 线（两个标的，约 8700 根，几秒到一分钟），存到 `data/tradeloupe.db`；之后再启动只补缺口。
 
-## 现在是什么状态（v0.5 · 可交付 MVP）
+## 现在是什么状态（v0.6 · 可交付 MVP）
 
 | 部分 | 状态 |
 |---|---|
@@ -66,6 +79,7 @@ python3 scripts/backtest.py --strategy donchian_atr --db data/tradeloupe.db
 | 页面三档状态灯（绿/黄/红）、5 秒轮询、断网降级 | ✅ 已通 |
 | v0.4 信号带 + 全量漏斗 | ✅ 已通，独立复跑验收 |
 | v0.5 亏损归集（按出场原因分组已落袋交易） | ✅ 已通，与漏斗数字对账一致 |
+| v0.6 页面自选多标的（1~8 个、按需补历史、选择持久化） | ✅ 已通，Chrome 实测加/切/移除；离线页明示不可用 |
 | 连续 7 天无人值守 | 🚧 正在记录，**未满 7 天一律算"未验证"**；进度以 `python3 scripts/uptime_report.py` 当时的输出为准，文档里不写死拍数 |
 | 真人新手计时试跑（≤30 分钟） | ⚠️ **用户 2026-12-24 决定跳过，状态保持"未验证"**（不写作通过；唯一验收判据因此永远停在待验证） |
 | 策略优化 / 找更赚钱的参数 | ❌ 明确排在系统之后 |
@@ -162,6 +176,19 @@ symbols.<SYM>
     open_at_end  count reason label net_if_sold note（样本结束时仍持仓，按收盘估的一笔，不计入合计）
 live      state light fresh last_bar_ts stale_minutes next_retry_s message heartbeat_at poll_seconds
 ```
+
+第二个数据源是标的列表（v0.6 新增，只给页面选标的用，不影响快照）：
+
+```
+GET  /api/symbols   catalog[](10 个常用) watchlist[](用户选的) ready[](已有数据、正在扫)
+                    pending[](正在补历史) errors{sym:一句人话} max(8) live
+POST /api/symbols   {"symbols": ["BTCUSDT", "SOLUSDT"]} → 200 同样的结构 + message
+                    校验：大写化、去重、^[A-Z0-9]{2,20}USDT$、1~8 个；离线模式拒绝加新标的
+```
+
+`POST` 的顺序是"先全部探活、全过才落盘"：任何一个新标的不存在（Binance 回 400/404）就整单回退，原列表一个字都不动，错误用中文说明。落盘后写 `meta` 表 `watchlist` 键（JSON 数组），下次启动自动沿用；命令行 `--symbols` 显式给出时以命令行为准并覆盖记录。
+
+`/api/status` 里 `symbols` 的含义是"已经有数据、正在扫的"，`watchlist` 才是"用户选的"，两者之差就是还在下载的（也见 `pending`）。
 
 口径三条，改代码前先读：
 

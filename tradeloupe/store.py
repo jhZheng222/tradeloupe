@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS klines (
@@ -122,40 +123,54 @@ def get_meta(conn, key, default=None):
 
 
 class Store:
-    """把上面的函数包成对象，给 datafeed / runner 用（它们只认这四个方法）。"""
+    """把上面的函数包成对象，给 datafeed / runner / 下载线程 用。
+
+    一把锁保护所有写操作：主循环和"补历史行情"的线程会同时写同一个 SQLite 连接，
+    不加锁会出现 database is locked 或者半截事务（WAL 允许多读单写，但不允许多写）。
+    """
 
     def __init__(self, path):
         self.path = path
         self.conn = connect(path)
+        self.lock = threading.RLock()
 
     # 读
     def bars(self, symbol):
-        return bars(self.conn, symbol)
+        with self.lock:
+            return bars(self.conn, symbol)
 
     def last_open_time(self, symbol):
-        return last_open_time(self.conn, symbol)
+        with self.lock:
+            return last_open_time(self.conn, symbol)
 
     def count_bars(self, symbol=None):
-        return count_bars(self.conn, symbol)
+        with self.lock:
+            return count_bars(self.conn, symbol)
 
     def count_trades(self, symbol=None):
-        return count_trades(self.conn, symbol)
+        with self.lock:
+            return count_trades(self.conn, symbol)
 
     def get_meta(self, key, default=None):
-        return get_meta(self.conn, key, default)
+        with self.lock:
+            return get_meta(self.conn, key, default)
 
     # 写
     def upsert_klines(self, symbol, rows):
-        return upsert_klines(self.conn, symbol, rows)
+        with self.lock:
+            return upsert_klines(self.conn, symbol, rows)
 
     def record_trades(self, symbol, trades):
-        return record_trades(self.conn, symbol, trades)
+        with self.lock:
+            return record_trades(self.conn, symbol, trades)
 
     def set_meta(self, key, value):
-        return set_meta(self.conn, key, value)
+        with self.lock:
+            return set_meta(self.conn, key, value)
 
     def close(self):
         try:
-            self.conn.close()
+            with self.lock:
+                self.conn.close()
         except Exception:
             pass

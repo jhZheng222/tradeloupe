@@ -115,12 +115,15 @@ class LiveServer:
     """把 status / state / 页面 三个路由架在一个 ThreadingHTTPServer 上。"""
 
     def __init__(self, host="127.0.0.1", port=8080, status_fn=None, state_fn=None,
-                 page_fn=None, log=print):
+                 page_fn=None, symbols_fn=None, set_symbols_fn=None, log=print):
         self.host = host
         self.port = port
         self.status_fn = status_fn or (lambda: {})
         self.state_fn = state_fn or (lambda: {})
         self.page_fn = page_fn or (lambda: "<h1>TradeLoupe</h1>")
+        self.symbols_fn = symbols_fn or (lambda: {"error": "这个版本不支持改标的"})
+        self.set_symbols_fn = set_symbols_fn or (lambda body: (
+            400, {"error": "这个版本不支持改标的", "hint": "用 python3 run.py 启动后再试"}))
         self.log = log
         self.httpd = None
         self.thread = None
@@ -130,7 +133,7 @@ class LiveServer:
         server = self
 
         class Handler(BaseHTTPRequestHandler):
-            server_version = "TradeLoupe/0.3"
+            server_version = "TradeLoupe/0.6"
 
             def log_message(self, fmt, *args):  # 静默默认日志，避免刷屏
                 return
@@ -161,13 +164,42 @@ class LiveServer:
                         self._json(200, server.status_fn())
                     elif path == "/api/state":
                         self._json(200, server.state_fn())
+                    elif path == "/api/symbols":
+                        self._json(200, server.symbols_fn())
                     elif path == "/favicon.ico":
                         self._send(204, b"", "image/x-icon")
                     else:
-                        self._json(404, {"error": "没有这个地址", "hint": "首页是 /，接口是 /api/status 和 /api/state"})
+                        self._json(404, {"error": "没有这个地址",
+                                         "hint": "首页是 /，接口是 /api/status、/api/state、/api/symbols"})
                 except Exception as exc:  # 任何内部错误都翻译成人话，绝不给白页
                     self._json(500, {"error": "页面这里出了点问题", "detail": f"{type(exc).__name__}",
                                      "hint": "数据没丢，重启 python3 run.py 通常就好"})
+
+            def do_POST(self):
+                path = self.path.split("?")[0].rstrip("/") or "/"
+                try:
+                    if path != "/api/symbols":
+                        self._json(404, {"error": "没有这个地址", "hint": "只有 POST /api/symbols"})
+                        return
+                    try:
+                        length = int(self.headers.get("Content-Length") or 0)
+                    except (TypeError, ValueError):
+                        length = 0
+                    if length > 64 * 1024:          # 只有一个标的列表，不需要这么大的包
+                        self._json(413, {"error": "发上来的内容太大了", "hint": "标的列表最多 8 个"})
+                        return
+                    raw = self.rfile.read(length) if length > 0 else b""
+                    try:
+                        body = json.loads(raw.decode("utf-8") or "{}")
+                    except (UnicodeDecodeError, ValueError):
+                        self._json(400, {"error": "发上来的内容看不懂",
+                                         "hint": "刷新页面再试一次；如果一直这样，重启 python3 run.py"})
+                        return
+                    code, obj = server.set_symbols_fn(body)
+                    self._json(code, obj)
+                except Exception as exc:
+                    self._json(500, {"error": "改标的时出了点问题", "detail": f"{type(exc).__name__}",
+                                     "hint": "原来的列表没动，刷新页面再试一次"})
 
         self.httpd = ThreadingHTTPServer((self.host, self.port), Handler)
         if self.port == 0:            # 测试用：让系统分配一个空闲端口

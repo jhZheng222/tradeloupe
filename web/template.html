@@ -82,6 +82,20 @@
   .round .tiny{font-size:12px;color:var(--muted);display:block;margin-top:2px}
   @media (max-width:900px){.funnel{grid-template-columns:repeat(2,1fr)}}
   svg{display:block;width:100%;height:auto}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+  .chip{border:1px solid var(--line);background:#fff;border-radius:999px;padding:6px 12px;font-size:13px;
+        cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-family:inherit;color:var(--ink)}
+  .chip:hover{background:#f3f4f6}
+  .chip.on{background:#111;color:#fff;border-color:#111}
+  .chip.on:hover{background:#222}
+  .chip .x{font-size:11px;opacity:.55}
+  .chip.busy{border-style:dashed;border-color:var(--accent);color:var(--accent);background:#eef4ff;cursor:progress}
+  .chip.busy .x, .chip.busy.on .x{opacity:.5}
+  .chip.err{border-color:var(--bad);color:var(--bad);background:#fff5f5}
+  .chip.err.on{background:var(--bad);color:#fff;border-color:var(--bad)}
+  .inp{border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:13px;width:210px;
+       font-family:inherit;color:var(--ink)}
+  .inp:focus{outline:2px solid #cfe0ff;outline-offset:1px;border-color:var(--accent)}
   .tip{position:fixed;max-width:300px;background:#111;color:#fff;font-size:12.5px;line-height:1.6;
        padding:10px 12px;border-radius:8px;z-index:99;display:none;box-shadow:0 6px 24px rgba(0,0,0,.18)}
   .tip b{color:#ffd479}
@@ -93,7 +107,7 @@
 <header><div class="wrap">
   <h1>交易放大镜 · TradeLoupe</h1>
   <span class="tag">把每一笔交易放大到新手看得懂</span>
-  <span class="tag" id="vertag">v0.4 · 信号带</span>
+  <span class="tag" id="vertag">v0.6 · 页面自选多标的</span>
 </div></header>
 <div class="banner"><div class="wrap" id="banner">模拟盘 · 历史回测快照 · 非投资建议</div></div>
 
@@ -105,6 +119,18 @@
 
   <section>
     <h2>为什么是这样 <span class="sub">最近一次决策，四步走完</span></h2>
+    <div class="card" id="pickwrap" style="margin-bottom:12px">
+      <div class="row" style="justify-content:space-between">
+        <div class="row"><span class="k" style="margin:0">扫描标的</span><span class="pill" id="pickcount">—</span></div>
+        <span class="note" style="margin:0" id="pickhint">点一下加入或移出；新加的会先补历史行情</span>
+      </div>
+      <div class="chips" id="pickchips"></div>
+      <div class="row" id="pickaddrow" style="margin-top:10px">
+        <input class="inp" id="pickinput" placeholder="如 SOLUSDT，回车即加" autocomplete="off" spellcheck="false">
+        <button class="btn" id="pickadd">添加</button>
+        <span class="note" style="margin:0" id="pickmsg"></span>
+      </div>
+    </div>
     <div class="tabs" id="tabs"></div>
     <div class="card" style="margin-bottom:10px">
       <div class="row"><b id="stratlabel"></b><span class="pill" id="stratparams"></span>
@@ -229,6 +255,144 @@ function areaPath(vals, w, h, pad, lo, hi){
 }
 
 let current = null;
+let SYMS = null;          // GET /api/symbols 的结果：可选目录、当前选择、下载进度
+let pickBusy = false;
+
+function pickData(){
+  const fallback = {
+    catalog: [],
+    watchlist: (DATA && DATA.symbols) ? Object.keys(DATA.symbols) : [],
+    ready: (DATA && DATA.symbols) ? Object.keys(DATA.symbols) : [],
+    pending: [], errors: {}, max: 8, live: false
+  };
+  return SYMS || fallback;
+}
+
+function setPickMsg(text, isErr){
+  const el = document.getElementById('pickmsg');
+  if(!el) return;
+  el.textContent = text || "";
+  el.style.color = isErr ? "var(--bad)" : "var(--muted)";
+}
+
+function renderPick(){
+  const el = document.getElementById('pickchips');
+  if(!el) return;
+  const p = pickData();
+  const wl = p.watchlist || [], ready = p.ready || [];
+  const pending = p.pending || [], errors = p.errors || {};
+  document.getElementById('pickcount').textContent = wl.length + " / " + (p.max || 8) + " 个";
+
+  if(!LIVE){
+    el.innerHTML = `<div class="note" style="margin:0">离线快照里只有 ${esc(wl.join("、") || "—")}。
+      运行 <b>python3 run.py</b> 打开 live 页后，这里可以自己加标的（任意 USDT 现货对，最多 ${p.max || 8} 个）。</div>`;
+    document.getElementById('pickaddrow').style.display = 'none';
+    document.getElementById('pickhint').textContent = '';
+    return;
+  }
+  document.getElementById('pickaddrow').style.display = '';
+  document.getElementById('pickhint').textContent = "点一下加入或移出；新加的会先补历史行情";
+
+  // 「正在补历史行情」那句在数据到位后要改口，不能一直挂着
+  const msgEl = document.getElementById('pickmsg');
+  if(msgEl && !pending.length && wl.length && wl.every(x => ready.indexOf(x) >= 0)
+     && msgEl.textContent.indexOf("正在补历史行情") >= 0){
+    msgEl.textContent = "新标的的历史行情已经到位，点上面的标的看它的账。";
+  }
+
+  const list = (p.catalog || []).slice();
+  wl.forEach(x => { if(list.indexOf(x) < 0) list.push(x); });   // 自定义加进来的也显示
+
+  el.innerHTML = list.map(sym=>{
+    const on = wl.indexOf(sym) >= 0;
+    const busy = on && pending.indexOf(sym) >= 0;
+    const bad = on && !!errors[sym];
+    const offlineOne = on && !busy && !bad && ready.indexOf(sym) < 0;
+    const cls = "chip" + (on?" on":"") + (busy?" busy":"") + (bad?" err":"") + (offlineOne?" busy":"");
+    const title = bad ? errors[sym]
+      : busy ? "正在补历史行情，下好会自动出现在页面上"
+      : offlineOne ? "还没有数据，正在补历史行情"
+      : on ? "点一下从扫描里移出" : "点一下加入扫描";
+    const mark = (busy || offlineOne) ? "<span class='x'>…</span>" : (on ? "<span class='x'>×</span>" : "");
+    return `<button class="${cls}" data-sym="${sym}" title="${esc(title)}">${esc(sym.replace("USDT",""))}
+      <span style="font-size:11px;opacity:.6">/USDT</span>${mark}</button>`;
+  }).join("");
+
+  el.querySelectorAll('.chip').forEach(b=>{
+    b.onclick = ()=>{
+      if(pickBusy) return;
+      const sym = b.dataset.sym;
+      const next = wl.slice();
+      const i = next.indexOf(sym);
+      if(i >= 0) next.splice(i, 1); else next.push(sym);
+      if(next.length === 0){ setPickMsg("至少要留 1 个标的在扫描", true); return; }
+      if(next.length > (p.max || 8)){ setPickMsg("已经到 " + (p.max || 8) + " 个上限了，先移出一个再加", true); return; }
+      submitSymbols(next);
+    };
+  });
+
+  const errs = Object.keys(errors);
+  if(errs.length) setPickMsg(errs.map(k=>errors[k]).join("  "), true);
+  else if(!pickBusy && document.getElementById('pickmsg').textContent.startsWith("正在")) setPickMsg("");
+}
+
+async function loadSymbols(){
+  try{
+    SYMS = await getJson('/api/symbols');
+    renderPick();
+  }catch(e){ /* 后台刚好在重启，下一轮轮询会再试 */ }
+}
+
+async function submitSymbols(list){
+  if(pickBusy) return;
+  pickBusy = true;
+  setPickMsg("正在提交…");
+  try{
+    const r = await fetch('/api/symbols', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({symbols: list})
+    });
+    let obj = null;
+    try{ obj = await r.json(); }catch(e){ obj = null; }
+    if(obj && obj.watchlist) SYMS = obj;          // 失败时后端返回的是"原来的列表"，等于回滚
+    if(!r.ok) setPickMsg((obj && (obj.error || obj.hint)) || "这次没改成，稍后再试", true);
+    else setPickMsg((obj && obj.message) || "已更新");
+    renderPick();
+    await syncState();
+  }catch(e){
+    setPickMsg("连不上后台（进程可能刚停）。刷新页面，或重新运行 python3 run.py", true);
+  }finally{
+    pickBusy = false;
+  }
+}
+
+function symbolsChanged(st){
+  if(!SYMS) return true;
+  return (st.pending || []).join(",") !== (SYMS.pending || []).join(",")
+      || (st.watchlist || []).join(",") !== (SYMS.watchlist || []).join(",")
+      || (st.symbols || []).join(",") !== (SYMS.ready || []).join(",")
+      || JSON.stringify(st.symbol_errors || {}) !== JSON.stringify(SYMS.errors || {});
+}
+
+// 把一份 /api/status 落到页面上：新标的补完行情后自己长出一个 tab，不用手动刷新
+async function applyStatus(st){
+  LIVE_STATUS = st; LIVE = true;
+  if(!DATA) return;
+  const want = (st.symbols || []).join(",");
+  const have = Object.keys(DATA.symbols || {}).join(",");
+  if(want && want !== have){
+    await new Promise(r => setTimeout(r, 600));   // 给后端一次重算的时间
+    await loadState();
+  }
+  if(symbolsChanged(st)) await loadSymbols();
+}
+
+// 标的变了就让快照跟上：页面上少一个/多一个 tab，不需要用户手动刷新
+async function syncState(){
+  try{
+    await applyStatus(await getJson('/api/status'));
+  }catch(e){ /* 下一轮再试 */ }
+}
 
 function renderTabs(){
   document.getElementById('tabs').innerHTML = Object.entries(DATA.symbols).map(([sym,s])=>{
@@ -550,7 +714,7 @@ function renderTrades(){
 
 function render(){
   if(!current) current = Object.keys(DATA.symbols)[0];
-  renderTabs(); renderLayer1(); renderSteps(); renderTape(); renderByExit(); renderChart(); renderTrades();
+  renderTabs(); renderPick(); renderLayer1(); renderSteps(); renderTape(); renderByExit(); renderChart(); renderTrades();
   document.getElementById('taperefresh').onclick = refreshOnce;
   document.getElementById('gen').textContent = "快照生成于 " + dt(DATA.meta.generated_at);
   const meta = DATA.meta;
@@ -598,6 +762,7 @@ async function pollStatus(){
     if(DATA){ paintStatus(); }
     else if(st.last_bar_ts){ await loadState(); }
     else { paintStatus(); }
+    if(DATA) await applyStatus(st);
   }catch(e){
     missCount++;
     if(missCount>=3) paintProcessDown();
@@ -610,15 +775,37 @@ async function loadState(){
     showFatal("第一次行情还没下载完", "页面每 5 秒自动重试，不用你操作");
     return;
   }
-  DATA = payload; LIVE = true; current = null;
+  const keep = (current && payload.symbols[current]) ? current : null;
+  DATA = payload; LIVE = true; current = keep;
   render();
+}
+
+function bindPicker(){
+  const input = document.getElementById('pickinput');
+  const add = document.getElementById('pickadd');
+  if(!input || !add) return;
+  const go = ()=>{
+    if(pickBusy) return;
+    const v = (input.value || "").trim().toUpperCase();
+    if(!v) return;
+    const p = pickData();
+    const wl = (p.watchlist || []).slice();
+    if(wl.indexOf(v) >= 0){ setPickMsg("「" + v + "」已经在扫描列表里了"); input.value = ""; return; }
+    if(wl.length >= (p.max || 8)){ setPickMsg("已经到 " + (p.max || 8) + " 个上限了，先移出一个再加", true); return; }
+    wl.push(v);
+    input.value = "";
+    submitSymbols(wl);
+  };
+  add.onclick = go;
+  input.onkeydown = e => { if(e.key === "Enter") go(); };
 }
 
 async function boot(){
   if(DATA && DATA.symbols){ render(); return; }   // 双击文件打开：离线演示，不轮询
   document.getElementById('banner').textContent = "模拟盘 · 正在连接本地后台…";
-  try{ await loadState(); }
+  try{ await loadState(); await loadSymbols(); }
   catch(e){ showFatal("连不上本地后台", "确认 python3 run.py 正在运行，然后刷新这个页面"); }
+  bindPicker();
   pollStatus();
   setInterval(pollStatus, 5000);
 }
