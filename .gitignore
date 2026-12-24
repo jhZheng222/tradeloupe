@@ -25,4 +25,4 @@ data/klines/
 data/*.db
 data/*.db-wal
 data/*.db-shm
-data/run.log
+data/run*.log
