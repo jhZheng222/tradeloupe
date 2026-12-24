@@ -82,6 +82,11 @@
   <section>
     <h2>为什么是这样 <span class="sub">最近一次决策，四步走完</span></h2>
     <div class="tabs" id="tabs"></div>
+    <div class="card" style="margin-bottom:10px">
+      <div class="row"><b id="stratlabel"></b><span class="pill" id="stratparams"></span>
+        <span class="pill">策略可插拔：换一个文件即可</span></div>
+      <div class="note" id="stratrules"></div>
+    </div>
     <div class="steps" id="steps"></div>
     <div class="card" style="margin-top:12px">
       <div class="k">最近一个空仓日：为什么没动手</div>
@@ -96,6 +101,7 @@
         <span><i style="background:#1f6feb"></i>策略净值</span>
         <span><i style="background:#9ca3af"></i>买入持有</span>
         <span><i style="background:#f0b3b3"></i>回撤</span>
+        <span class="note" id="ddmax"></span>
       </div>
       <div id="chart"></div>
     </div>
@@ -209,20 +215,21 @@ function renderLayer1(){
 
 function renderSteps(){
   const s = DATA.symbols[current], d = s.last_decision;
+  const gapTxt = (d.gap_pct==null) ? "—" : d.gap_pct.toFixed(2)+"%";
   document.getElementById('steps').innerHTML = `
     <div class="step"><div class="n">第 1 步</div><h3>数据检查</h3>
       <p>最后一根 K 线：${dt(d.bar_ts)}，收盘 ${d.close.toFixed(2)}</p>
       <div class="res ${d.data_ok?"up":"down"}">${d.data_ok?"通过：数据连续，缺口 0":"拦截：数据有缺口"}</div></div>
     <div class="step"><div class="n">第 2 步</div><h3>信号判断${qmark("Donchian 通道")}</h3>
-      <p>20 根最高 ${d.upper?d.upper.toFixed(2):"—"}，收盘 ${d.close.toFixed(2)}<br>
-      差 <b>${d.gap_pct!=null?d.gap_pct.toFixed(2)+"%":"—"}</b></p>
-      <div class="res ${d.signal?"up":"warnc"}">${d.signal?"触发：收盘突破通道上沿":"未触发：没有突破上沿"}</div></div>
+      <p>20 根最高 ${d.upper!=null?d.upper.toFixed(2):"—"}，收盘 ${d.close.toFixed(2)}<br>
+      差 <b>${gapTxt}</b></p>
+      <div class="res ${d.signal?"up":"warnc"}">${d.signal?"触发：条件成立":"未触发：条件不成立"}</div></div>
     <div class="step"><div class="n">第 3 步</div><h3>风控检查</h3>
       <p>单笔风险 ≤1%、总仓位 ≤100%、日亏 ≥3% 停机</p>
       <div class="res ${d.risk_pass?"up":"down"}">${d.risk_pass?"通过：三项都在限内":"拦截："+d.risk_note}</div></div>
     <div class="step"><div class="n">第 4 步</div><h3>执行结果</h3>
-      <p>${d.action}</p>
-      <div class="res">${d.action_note}</div></div>`;
+      <p><b>${d.action}</b></p>
+      <div class="res">${esc(d.reason)}</div></div>`;
   document.getElementById('emptyday').innerHTML = s.empty_day;
 }
 
@@ -237,8 +244,9 @@ function renderChart(){
   const dd = s.drawdown.map(p=>p[1]);
   const ddLo = Math.min(...dd, -0.01), ddHi = 0;
   const H2 = 90;
+  document.getElementById('ddmax').textContent = "最深回撤 " + fmtPct(ddLo) + "（水下越深越难受）";
   document.getElementById('chart').innerHTML = `
-  <svg viewBox="0 0 ${w} ${h+H2+30}" preserveAspectRatio="none" role="img" aria-label="净值与回撤曲线">
+  <svg viewBox="0 0 ${w} ${h+H2+48}" preserveAspectRatio="none" role="img" aria-label="净值与回撤曲线">
     <line x1="${pad}" y1="${h-pad}" x2="${w-pad}" y2="${h-pad}" stroke="#e5e7eb"/>
     <line x1="${pad}" y1="${pad}" x2="${w-pad}" y2="${pad}" stroke="#f3f4f6"/>
     <path d="${linePath(bench,w,h,pad,lo,hi)}" fill="none" stroke="#9ca3af" stroke-width="1.4" stroke-dasharray="4 3"/>
@@ -247,11 +255,10 @@ function renderChart(){
     <text x="${w-pad}" y="${h-pad+18}" font-size="11" fill="#6b7280" text-anchor="end">${dtShort(s.equity[s.equity.length-1][0])}</text>
     <text x="${pad}" y="${pad-8}" font-size="11" fill="#6b7280">净值 ${hi.toFixed(0)}</text>
     <text x="${pad}" y="${h-pad-6}" font-size="11" fill="#6b7280">${lo.toFixed(0)}</text>
-    <g transform="translate(0,${h+18})">
+    <g transform="translate(0,${h+34})">
       <path d="${areaPath(dd,w,H2,10,ddLo,ddHi)}" fill="#f0b3b3" opacity=".55"/>
       <path d="${linePath(dd,w,H2,10,ddLo,ddHi)}" fill="none" stroke="#c62828" stroke-width="1.2"/>
-      <text x="12" y="14" font-size="11" fill="#8b3a3a">回撤 ${fmtPct(ddLo)}</text>
-    </g>
+          </g>
   </svg>`;
 }
 
@@ -268,7 +275,8 @@ function costBar(t){
 function renderTrades(){
   const s = DATA.symbols[current];
   const rows = s.trades.map((t,i)=>{
-    const reason = {"atr_stop":"ATR 止损","donchian_exit":"跌破 10 根低点","open_at_end":"期末仍持仓"}[t.reason]||t.reason;
+    const shortReason = {"atr_stop":"触发止损","strategy_exit":"策略离场","open_at_end":"期末仍持仓"}[t.reason] || t.reason;
+    const reason = t.reason_text || shortReason;
     return `<tr data-i="${i}">
       <td>${dtShort(t.entry_ts)} → ${dtShort(t.exit_ts)}</td>
       <td>${t.entry_px.toFixed(2)} → ${t.exit_px.toFixed(2)}</td>
@@ -276,7 +284,7 @@ function renderTrades(){
       <td class="${t.gross>=0?"up":"down"}">${t.gross.toFixed(2)}</td>
       <td class="down">-${t.fees.toFixed(2)}</td>
       <td class="${t.net>=0?"up":"down"}"><b>${t.net>=0?"+":""}${t.net.toFixed(2)}</b></td>
-      <td>${reason}</td></tr>
+      <td class="r">${shortReason}</td></tr>
       <tr class="detail" id="d${i}" style="display:none"><td colspan="7">
         <div class="k">这笔的账</div>${costBar(t)}
         <div class="note">毛利 = 买卖价差带来的钱；成本 = 手续费 + 滑点。支付成本后净额 ${t.net>=0?"+":""}${t.net.toFixed(2)}。</div>
@@ -307,6 +315,11 @@ function renderTrades(){
 function render(){
   renderTabs(); renderLayer1(); renderSteps(); renderChart(); renderTrades();
   document.getElementById('gen').textContent = "快照生成于 " + dt(DATA.meta.generated_at);
+  const meta = DATA.meta;
+  document.getElementById('stratlabel').textContent = meta.strategy;
+  document.getElementById('stratrules').textContent = meta.rules;
+  document.getElementById('stratparams').textContent =
+    Object.entries(meta.params||{}).map(([k,v])=>k+"="+v).join(" · ") || "无参数";
   document.getElementById('footmeta').textContent =
     " ｜ " + DATA.meta.strategy + " ｜ " + DATA.meta.timeframe + " ｜ " + DATA.meta.window;
 }

@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""离线回测：Donchian 20 + ATR(14)x2，只做多现货 1x，扣手续费与滑点。
-
-只依赖标准库，读本地 Binance 月度 K 线 zip（data.binance.vision 格式）。
+"""离线回测：策略可插拔，撮合与统计只写一次。
 
 用法：
-  python3 scripts/backtest.py
-  python3 scripts/backtest.py --symbols BTCUSDT ETHUSDT --json out.json
+  python3 scripts/backtest.py --strategy donchian_atr
+  python3 scripts/backtest.py --strategy always_flat
+  python3 scripts/backtest.py --list
 """
 
 import argparse
@@ -20,7 +19,7 @@ from datetime import datetime, timezone
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from tradeloupe import costs, strategy  # noqa: E402
+from tradeloupe import costs, strategies  # noqa: E402
 
 DEFAULT_DATA_DIR = "/Users/Shared/projects/搞钱搞钱/交易看板-mvp/data/klines"
 
@@ -51,162 +50,133 @@ def load_bars(data_dir: str, symbol: str):
                             continue
                         bars.append({
                             "ts": _to_ms(int(row[0])),
-                            "open": float(row[1]),
-                            "high": float(row[2]),
-                            "low": float(row[3]),
-                            "close": float(row[4]),
+                            "open": float(row[1]), "high": float(row[2]),
+                            "low": float(row[3]), "close": float(row[4]),
                         })
     bars.sort(key=lambda b: b["ts"])
-    dedup = []
+    out = []
     for b in bars:
-        if dedup and dedup[-1]["ts"] == b["ts"]:
+        if out and out[-1]["ts"] == b["ts"]:
             continue
-        dedup.append(b)
-    return dedup
+        out.append(b)
+    return out
 
 
-def run(bars, initial=10_000.0):
-    atrs = strategy.atr(bars)
-    cash = initial
-    pos = None
-    pending_buy = False
-    pending_sell_reason = None
-    trades = []
-    equity_curve = []
-    max_equity = initial
+def run(bars, strat, initial=10_000.0):
+    """撮合引擎：与策略无关。策略只回答 enter / exit / 止损，其余都在这里。"""
+    cache = strat.prepare(bars)
+    cash, pos = initial, None
+    pending_buy, pending_sell = None, None
+    trades, equity_curve = [], []
 
     for i, b in enumerate(bars):
-        # 1) 先处理挂单（上一根收盘决定的动作，在本根开盘执行）
-        if pending_sell_reason and pos:
+        # 1) 执行上一根收盘决定的动作（本根开盘成交）
+        if pending_sell and pos:
             px = costs.sell_fill(b["open"])
             proceeds = pos["qty"] * px
-            fee = costs.fee(proceeds)
-            cash = proceeds - fee
-            gross = pos["qty"] * (b["open"] - pos["entry_raw"])
+            cash = proceeds - costs.fee(proceeds)
             trades.append({
                 "entry_ts": pos["entry_ts"], "entry_px": pos["entry_px"],
-                "exit_ts": b["ts"], "exit_px": b["open"],
-                "bars": i - pos["entry_i"], "gross": gross,
-                "fees": pos["entry_fee"] + fee,
-                "net": cash - pos["cash_before"],
-                "reason": pending_sell_reason,
+                "exit_ts": b["ts"], "exit_px": b["open"], "bars": i - pos["entry_i"],
+                "gross": pos["qty"] * (b["open"] - pos["entry_raw"]),
+                "fees": pos["entry_fee"] + costs.fee(proceeds),
+                "net": cash - pos["cash_before"], "reason": pending_sell["code"],
+                "reason_text": pending_sell["text"],
+                "upper": pos.get("upper"), "atr": pos.get("atr"),
             })
-            pos = None
-            pending_sell_reason = None
+            pos, pending_sell = None, None
 
         if pending_buy and pos is None:
             px = costs.buy_fill(b["open"])
             qty = cash / (px * (1 + costs.FEE_RATE))
-            notional = qty * px
-            fee = costs.fee(notional)
-            stop = px - strategy.ATR_MULT * (atrs[i - 1] or atrs[max(0, i - 1)] or 0)
+            stop = px - pending_buy["stop_distance"]
             pos = {
-                "qty": qty, "entry_px": px, "entry_raw": b["open"],
-                "entry_ts": b["ts"], "entry_i": i, "stop": stop,
-                "entry_fee": fee, "cash_before": cash,
-                "upper": strategy.donchian_high(bars, i - 1), "atr": atrs[i - 1],
+                "qty": qty, "entry_px": px, "entry_raw": b["open"], "entry_ts": b["ts"],
+                "entry_i": i, "stop": stop, "entry_fee": costs.fee(qty * px),
+                "cash_before": cash, "upper": pending_buy["diag"].get("upper"),
+                "atr": pending_buy["diag"].get("atr"),
             }
-            cash = 0.0
-            pending_buy = False
+            cash, pending_buy = 0.0, None
 
-        # 2) 盘中止损
-        if pos:
-            if b["low"] <= pos["stop"]:
-                px = costs.sell_fill(pos["stop"])
-                proceeds = pos["qty"] * px
-                fee = costs.fee(proceeds)
-                cash = proceeds - fee
-                gross = pos["qty"] * (pos["stop"] - pos["entry_raw"])
-                trades.append({
-                    "entry_ts": pos["entry_ts"], "entry_px": pos["entry_px"],
-                    "exit_ts": b["ts"], "exit_px": pos["stop"],
-                    "bars": i - pos["entry_i"], "gross": gross,
-                    "fees": pos["entry_fee"] + fee,
-                    "net": cash - pos["cash_before"],
-                    "reason": "atr_stop",
-                    "entry_i": pos["entry_i"],
-                    "upper": pos.get("upper"), "atr": pos.get("atr"),
-                })
-                pos = None
-            else:
-                a = atrs[i]
-                if a:
-                    pos["stop"] = max(pos["stop"], b["close"] - strategy.ATR_MULT * a)
+        # 2) 盘中止损（按止损价成交是乐观假设，真实市场会滑）
+        if pos and b["low"] <= pos["stop"]:
+            px = costs.sell_fill(pos["stop"])
+            proceeds = pos["qty"] * px
+            cash = proceeds - costs.fee(proceeds)
+            trades.append({
+                "entry_ts": pos["entry_ts"], "entry_px": pos["entry_px"],
+                "exit_ts": b["ts"], "exit_px": pos["stop"], "bars": i - pos["entry_i"],
+                "gross": pos["qty"] * (pos["stop"] - pos["entry_raw"]),
+                "fees": pos["entry_fee"] + costs.fee(proceeds),
+                "net": cash - pos["cash_before"], "reason": "atr_stop",
+                "reason_text": "触发止损", "upper": pos.get("upper"), "atr": pos.get("atr"),
+            })
+            pos = None
 
-        # 3) 收盘后决策
-        equity = cash + (pos["qty"] * b["close"] if pos else 0.0)
-        equity_curve.append({"ts": b["ts"], "equity": equity, "in_pos": pos is not None})
-        max_equity = max(max_equity, equity)
+        # 3) 收盘后问策略
+        d = strat.on_bar(bars, i, pos is not None, cache)
+        if pos is not None and d.trailing_stop is not None:
+            pos["stop"] = max(pos["stop"], d.trailing_stop)
+        if pos is not None and d.exit:
+            pending_sell = {"code": "strategy_exit", "text": d.reason}
+        if pos is None and d.enter and d.stop_distance:
+            pending_buy = {"stop_distance": d.stop_distance, "diag": d.diag}
 
-        if pos:
-            low = strategy.donchian_low(bars, i)
-            if low is not None and b["close"] < low:
-                pending_sell_reason = "donchian_exit"
-        elif atrs[i]:
-            hit, _ = strategy.entry_signal(bars, i, atrs)
-            if hit:
-                pending_buy = True
+        equity_curve.append({"ts": b["ts"],
+                             "equity": cash + (pos["qty"] * b["close"] if pos else 0.0),
+                             "in_pos": pos is not None})
 
-    # 收尾：仍持仓按最后收盘估值
-    open_pos = None
+    open_at_end = False
     if pos:
         last = bars[-1]
         px = costs.sell_fill(last["close"])
         proceeds = pos["qty"] * px
-        fee = costs.fee(proceeds)
-        cash = proceeds - fee
-        gross = pos["qty"] * (last["close"] - pos["entry_raw"])
+        cash = proceeds - costs.fee(proceeds)
         trades.append({
             "entry_ts": pos["entry_ts"], "entry_px": pos["entry_px"],
             "exit_ts": last["ts"], "exit_px": last["close"],
-            "bars": len(bars) - 1 - pos["entry_i"], "gross": gross,
-            "fees": pos["entry_fee"] + fee,
-            "net": cash - pos["cash_before"],
-            "reason": "open_at_end",
-            "entry_i": pos["entry_i"],
+            "bars": len(bars) - 1 - pos["entry_i"],
+            "gross": pos["qty"] * (last["close"] - pos["entry_raw"]),
+            "fees": pos["entry_fee"] + costs.fee(proceeds),
+            "net": cash - pos["cash_before"], "reason": "open_at_end",
+            "reason_text": "样本结束时仍持仓，按收盘价估值",
             "upper": pos.get("upper"), "atr": pos.get("atr"),
         })
-        open_pos = True
+        open_at_end = True
         equity_curve[-1]["equity"] = cash
 
-    return {"trades": trades, "equity": equity_curve, "final": cash, "initial": initial,
-            "open_at_end": bool(open_pos)}
+    return {"trades": trades, "equity": equity_curve, "final": cash,
+            "initial": initial, "open_at_end": open_at_end}
 
 
 def metrics(res, bars):
     eq = [p["equity"] for p in res["equity"]]
-    final = res["final"]
-    initial = res["initial"]
+    initial, final = res["initial"], res["final"]
     total_ret = final / initial - 1
-
-    peak = initial
-    max_dd = 0.0
+    peak, max_dd = initial, 0.0
     for v in eq:
         peak = max(peak, v)
         max_dd = min(max_dd, v / peak - 1)
 
-    trades = [t for t in res["trades"] if t["reason"] != "open_at_end" or True]
+    trades = res["trades"]
     wins = [t for t in trades if t["net"] > 0]
     losses = [t for t in trades if t["net"] <= 0]
     gp = sum(t["net"] for t in wins)
     gl = -sum(t["net"] for t in losses)
-
     days = (bars[-1]["ts"] - bars[0]["ts"]) / 86400000
     years = days / 365.25
     cagr = (final / initial) ** (1 / years) - 1 if years > 0 else 0.0
-
     in_pos = sum(t["bars"] for t in trades)
-    exposure = in_pos / len(bars) if bars else 0.0
     bh = bars[-1]["close"] / bars[0]["close"] - 1
-
-    fees_total = sum(t["fees"] for t in trades)
     return {
         "initial": initial, "final": final, "total_return": total_ret, "cagr": cagr,
-        "max_dd": max_dd, "trades": len(trades), "win_rate": len(wins) / len(trades) if trades else 0,
+        "max_dd": max_dd, "trades": len(trades),
+        "win_rate": len(wins) / len(trades) if trades else 0,
         "profit_factor": (gp / gl) if gl else float("inf"),
         "avg_hold_bars": (in_pos / len(trades)) if trades else 0,
-        "exposure": exposure, "buy_hold": bh, "alpha": total_ret - bh,
-        "fees_total": fees_total, "days": days,
+        "exposure": in_pos / len(bars) if bars else 0,
+        "buy_hold": bh, "alpha": total_ret - bh,
+        "fees_total": sum(t["fees"] for t in trades), "days": days,
     }
 
 
@@ -218,12 +188,8 @@ def yearly(res, bars):
         pts = [b for b in bars if datetime.fromtimestamp(b["ts"] / 1000, timezone.utc).year == y]
         if len(pts) < 2:
             continue
-        start_eq = eq[pts[0]["ts"]]
-        end_eq = eq[pts[-1]["ts"]]
-        by_year[y] = {
-            "strategy": end_eq / start_eq - 1,
-            "buy_hold": pts[-1]["close"] / pts[0]["close"] - 1,
-        }
+        by_year[y] = {"strategy": eq[pts[-1]["ts"]] / eq[pts[0]["ts"]] - 1,
+                      "buy_hold": pts[-1]["close"] / pts[0]["close"] - 1}
     return by_year
 
 
@@ -235,36 +201,45 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data-dir", default=DEFAULT_DATA_DIR)
     ap.add_argument("--symbols", nargs="+", default=["BTCUSDT", "ETHUSDT"])
+    ap.add_argument("--strategy", default="donchian_atr")
     ap.add_argument("--initial", type=float, default=10_000.0)
     ap.add_argument("--json")
+    ap.add_argument("--list", action="store_true")
     args = ap.parse_args()
 
-    summary = {}
-    print(f"策略：Donchian {strategy.DONCHIAN_ENTRY} 突破 + ATR({strategy.ATR_PERIOD})x{strategy.ATR_MULT} 止损"
-          f" / 跌破 {strategy.DONCHIAN_EXIT} 根低点离场｜只做多、现货 1x、全仓")
+    if args.list:
+        for s in strategies.describe_all():
+            print(f"{s['name']:<16}{s['label']:<28}{s['rules']}")
+        return
+
+    strat = strategies.load(args.strategy)
+    print(f"策略：{strat.label}（{strat.name}）")
+    print(f"规则：{strat.rules}")
+    print(f"参数：{strat.p}")
     print(f"成本：手续费 {costs.FEE_RATE*100:.2f}%/边，滑点 {costs.SLIPPAGE_RATE*10000:.0f}bp/边\n")
 
-    header = f"{'标的':<10}{'区间':<26}{'策略收益':>10}{'买入持有':>10}{'超额':>9}{'最大回撤':>10}{'交易':>5}{'胜率':>7}{'盈亏比':>7}{'费用':>10}"
+    header = (f"{'标的':<10}{'区间':<26}{'策略收益':>10}{'买入持有':>10}{'超额':>9}"
+              f"{'最大回撤':>10}{'交易':>5}{'胜率':>7}{'盈亏比':>7}{'费用':>10}")
     print(header)
-    print("-" * len(header.encode("gbk", errors="ignore")))
 
+    summary = {}
     for sym in args.symbols:
         bars = load_bars(args.data_dir, sym)
-        res = run(bars, args.initial)
+        res = run(bars, strategies.load(args.strategy), args.initial)
         m = metrics(res, bars)
         span = (f"{datetime.fromtimestamp(bars[0]['ts']/1000, timezone.utc):%Y-%m-%d}"
                 f"→{datetime.fromtimestamp(bars[-1]['ts']/1000, timezone.utc):%Y-%m-%d}")
+        pf = m["profit_factor"] if m["profit_factor"] != float("inf") else 99
         print(f"{sym:<10}{span:<26}{fmt_pct(m['total_return']):>10}{fmt_pct(m['buy_hold']):>10}"
               f"{fmt_pct(m['alpha']):>9}{fmt_pct(m['max_dd']):>10}{m['trades']:>5}"
-              f"{m['win_rate']*100:>6.1f}%{(m['profit_factor'] if m['profit_factor']!=float('inf') else 99):>7.2f}"
-              f"{m['fees_total']:>10.0f}")
+              f"{m['win_rate']*100:>6.1f}%{pf:>7.2f}{m['fees_total']:>10.0f}")
         summary[sym] = {"metrics": m, "yearly": yearly(res, bars), "bars": len(bars),
                         "span": span, "trades": res["trades"]}
 
     print("\n分年度（策略 / 买入持有）：")
     for sym, s in summary.items():
-        parts = [f"{y}: {fmt_pct(v['strategy'])} / {fmt_pct(v['buy_hold'])}" for y, v in s["yearly"].items()]
-        print(f"  {sym}: " + " | ".join(parts))
+        print(f"  {sym}: " + " | ".join(f"{y}: {fmt_pct(v['strategy'])} / {fmt_pct(v['buy_hold'])}"
+                                       for y, v in s["yearly"].items()))
 
     if args.json:
         with open(args.json, "w", encoding="utf-8") as fh:
