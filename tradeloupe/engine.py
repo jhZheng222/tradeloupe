@@ -11,6 +11,38 @@ from datetime import datetime, timezone
 from . import costs
 
 
+# 可执行筛选：一条策略信号能不能真的变成买单。这是全项目唯一的一份判断 ——
+# engine.run 用它决定挂不挂买单，snapshot 用它给页面第 3 步，页面照字段显示。
+# 别在别处再写一遍"是否通过"，否则两边口径迟早不一致。
+BLOCK_TEXT = {
+    "already_in_position": "账户里已经有这笔仓位，同一时刻不重复买",
+    "no_stop_distance": "策略没给出止损距离，不知道最坏亏多少，不开仓",
+}
+
+# 页面上要如实列出来的规则（有 code，对应 BLOCK_TEXT 里的人话）
+SCREEN_RULES = (
+    {"code": "already_in_position", "text": "有仓位时不重复买"},
+    {"code": "no_stop_distance", "text": "没给止损距离就不开仓"},
+)
+
+# 现在没有实现的风控，必须写在页面上，别让读者以为有
+SCREEN_LIMITS = "仓位固定全仓 1x 只做多；不按单笔风险 1% 反推仓位；没有日亏 3% 停机。"
+
+
+def screen(decision, has_position):
+    """能不能买：返回 (ok, code, text)。ok=False 且 code 为空表示"这根没出信号"。
+
+    规则只有两条，按顺序判断：已经有仓位 -> 拦；没给止损距离 -> 拦。其余放行。
+    """
+    if not decision.enter:
+        return False, "", ""
+    if has_position:
+        return False, "already_in_position", BLOCK_TEXT["already_in_position"]
+    if not decision.stop_distance:
+        return False, "no_stop_distance", BLOCK_TEXT["no_stop_distance"]
+    return True, "", ""
+
+
 def run(bars, strat, initial=10_000.0):
     """撮合引擎：与策略无关。策略只回答 enter / exit / 止损，其余都在这里。
 
@@ -86,23 +118,20 @@ def run(bars, strat, initial=10_000.0):
         scanned += 1            # 每根收盘都问过策略，就算扫了一次（含最前面的预热期）
         if d.diag:
             scanned_ready += 1  # 其中指标已经热起来、真有数字可比的那部分
+        ok, block_code, block_text = screen(d, pos is not None)
         if d.enter:
             signals.append({
                 "ts": b["ts"], "close": b["close"],
                 "upper": d.diag.get("upper"), "atr": d.diag.get("atr"),
                 "gap_pct": d.diag.get("gap_pct"), "reason": d.reason,
             })
-            if pos is not None:
-                blocks.append({"signal_ts": b["ts"], "code": "already_in_position",
-                               "text": "账户里已经有这笔仓位，同一时刻不重复买"})
-            elif not d.stop_distance:
-                blocks.append({"signal_ts": b["ts"], "code": "no_stop_distance",
-                               "text": "策略没给出止损距离，不知道最坏亏多少，不开仓"})
+            if not ok:
+                blocks.append({"signal_ts": b["ts"], "code": block_code, "text": block_text})
         if pos is not None and d.trailing_stop is not None:
             pos["stop"] = max(pos["stop"], d.trailing_stop)
         if pos is not None and d.exit:
             pending_sell = {"code": "strategy_exit", "text": d.reason}
-        if pos is None and d.enter and d.stop_distance:
+        if ok:
             pending_buy = {"stop_distance": d.stop_distance, "diag": d.diag,
                            "signal_ts": b["ts"], "signal_close": b["close"],
                            "signal_upper": d.diag.get("upper")}

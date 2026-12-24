@@ -35,6 +35,12 @@
 
 ![第一层与决策链](docs/images/page-top.png)
 
+第二层第 3 步"风控检查"（v0.7）只列真正生效的两条规则，结论随最后一根 K 线走：没有信号时灰字"无事可做"，被拦时红字给出拦截码，通过时绿字说明"等下一根开盘成交"。
+
+![风控检查：无事可做](docs/images/page-risk-offline.png)
+
+![风控检查：通过](docs/images/page-risk-pass.png)
+
 第三层：从扫描到平仓（v0.4 信号带）。四个漏斗数说清"多少根 K 线看过、多少次真的买了、多少笔已经落袋"，下面按轮列出来。
 
 ![信号带与漏斗](docs/images/page-tape.png)
@@ -80,6 +86,7 @@ python3 scripts/backtest.py --strategy donchian_atr --db data/tradeloupe.db
 | v0.4 信号带 + 全量漏斗 | ✅ 已通，独立复跑验收 |
 | v0.5 亏损归集（按出场原因分组已落袋交易） | ✅ 已通，与漏斗数字对账一致 |
 | v0.6 页面自选多标的（1~8 个、按需补历史、选择持久化） | ✅ 已通，Chrome 实测加/切/移除；离线页明示不可用 |
+| v0.7 风控检查说真话（第 3 步由真实筛选结果驱动，不再写死"通过") | ✅ 已通，与撮合共用同一份判断 |
 | 连续 7 天无人值守 | 🚧 正在记录，**未满 7 天一律算"未验证"**；进度以 `python3 scripts/uptime_report.py` 当时的输出为准，文档里不写死拍数 |
 | 真人新手计时试跑（≤30 分钟） | ⚠️ **用户 2026-12-24 决定跳过，状态保持"未验证"**（不写作通过；唯一验收判据因此永远停在待验证） |
 | 策略优化 / 找更赚钱的参数 | ❌ 明确排在系统之后 |
@@ -119,7 +126,7 @@ class MyStrategy(Strategy):
 STRATEGY_CLASS = MyStrategy
 ```
 
-**硬约束**：策略除了"买/卖"，必须同时返回 `reason`（人话）和 `diag`（当时的关键数字）。因为页面第二层要回答"为什么没下单"，一个只会返回 True/False 的策略在这里是残缺的。风控不进策略，留在撮合层，所以任何策略都不可能绕过仓位与止损上限。
+**硬约束**：策略除了"买/卖"，必须同时返回 `reason`（人话）和 `diag`（当时的关键数字）。因为页面第二层要回答"为什么没下单"，一个只会返回 True/False 的策略在这里是残缺的。风控不进策略，留在撮合层（`engine.screen()`），所以任何策略都绕不过"同一时刻只持一笔"和"必须给止损距离"这两条。
 
 早期用 freqtrade 做的实验基线（`docker-compose.yml`、`services/`、`user_data/`、`docs/DEPLOYMENT.md`、`docs/MIGRATION.md`、`docs/RESEARCH_GATES.md`）保留作工程参考，**不在新手路径内**，运行它需要 Docker 和 Binance 网络条件。
 
@@ -166,6 +173,10 @@ symbols.<SYM>
   drawdown       [[ts, 回撤], ...]
   trades         逐笔：entry_ts entry_px exit_ts exit_px bars gross fees slippage net reason reason_text upper atr
   last_decision  最近一根的四步诊断
+    risk_state   idle（这根没信号）/ pass（能买）/ blocked（被拦）；risk_pass 只在 pass 时为 true
+    risk_code    blocked 时的拦截码：already_in_position / no_stop_distance
+    risk_rules   真实生效的规则清单（页面照它列，改规则要改 engine.SCREEN_RULES）
+    risk_limits  明确"没有实现"的部分（全仓 1x、不按 1% 风险反推、无日亏停机）
   empty_day      最近一个空仓日"为什么不动"
   tape           rule / funnel / rounds[] / truncated / scan_sample
     funnel       scanned scanned_ready signals bought blocked blocked_detail{...} unfilled closed still_open wins losses net_total fees_total slippage_total

@@ -107,7 +107,7 @@
 <header><div class="wrap">
   <h1>交易放大镜 · TradeLoupe</h1>
   <span class="tag">把每一笔交易放大到新手看得懂</span>
-  <span class="tag" id="vertag">v0.6 · 页面自选多标的</span>
+  <span class="tag" id="vertag">v0.7 · 风控检查说真话</span>
 </div></header>
 <div class="banner"><div class="wrap" id="banner">模拟盘 · 历史回测快照 · 非投资建议</div></div>
 
@@ -469,8 +469,13 @@ function renderSteps(){
              差 <b>${gapTxt}</b></p>
            <div class="res ${d.signal?"up":"warnc"}">${d.signal?"触发：条件成立":"未触发：条件不成立"}</div>`}</div>
     <div class="step"><div class="n">第 3 步</div><h3>风控检查</h3>
-      <p>单笔风险 ≤1%、总仓位 ≤100%、日亏 ≥3% 停机</p>
-      <div class="res ${d.risk_pass?"up":"down"}">${d.risk_pass?"通过：三项都在限内":"拦截："+d.risk_note}</div></div>
+      <p>${(d.risk_rules||[]).map(r=>"· "+esc(r.text)).join("<br>")}</p>
+      ${d.risk_state==="blocked"
+        ? `<div class="res down">拦截：${esc(d.risk_note)}</div>`
+        : d.risk_state==="pass"
+          ? `<div class="res up">通过：${(d.risk_rules||[]).length} 条规则都没拦，等下一根开盘成交</div>`
+          : `<div class="res" style="color:#8b95a1">这根没有买入信号，风控无事可做</div>`}
+      <p style="margin-top:8px;font-size:12px;line-height:1.65;color:#7d8794">补充：${esc(d.risk_limits||"")}</p></div>
     <div class="step"><div class="n">第 4 步</div><h3>执行结果</h3>
       <p><b>${d.action}</b></p>
       <div class="res">${esc(d.reason)}</div></div>`;

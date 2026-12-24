@@ -43,6 +43,16 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
     decision = strat.on_bar(bars, last_i, has_pos, cache)
     open_trade = next((t for t in reversed(res["trades"]) if t["reason"] == "open_at_end"), None)
 
+    # 第 3 步"风控检查"必须由真实的筛选结果驱动：这里调用和 engine.run 同一个 screen()，
+    # 不再写死 risk_pass=True。三种状态要分清 —— 没信号（无事可做）/ 通过 / 被拦。
+    risk_ok, risk_code, risk_note = engine.screen(decision, has_pos)
+    if not decision.enter:
+        risk_state = "idle"
+    elif risk_ok:
+        risk_state = "pass"
+    else:
+        risk_state = "blocked"
+
     if has_pos and open_trade:
         action = "继续持有，不动"
         unreal = last["close"] / open_trade["entry_px"] - 1
@@ -117,7 +127,11 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
             "gap_pct": decision.diag.get("gap_pct"), "signal": decision.enter,
             "reason": decision.reason, "diag": decision.diag,
             "exit_line": decision.diag.get("low10"),
-            "data_ok": gap_free(bars), "risk_pass": True, "risk_note": "",
+            "data_ok": gap_free(bars),
+            "risk_state": risk_state, "risk_pass": risk_state == "pass",
+            "risk_code": risk_code, "risk_note": risk_note,
+            "risk_rules": [dict(r) for r in engine.SCREEN_RULES],
+            "risk_limits": engine.SCREEN_LIMITS,
             "has_position": has_pos, "entry_px": entry_px, "unrealized_pct": unreal,
             "action": action,
         },
