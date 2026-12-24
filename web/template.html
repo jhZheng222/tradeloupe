@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>交易放大镜 · TradeLoupe</title>
+<style>
+  :root{
+    --bg:#f7f8fa; --card:#fff; --ink:#1a1d21; --muted:#6b7280; --line:#e5e7eb;
+    --good:#0f9d58; --warn:#b26a00; --bad:#c62828; --accent:#1f6feb; --chip:#eef2f7;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font:15px/1.65 -apple-system,"PingFang SC","Helvetica Neue",Arial,sans-serif}
+  .wrap{max-width:1180px;margin:0 auto;padding:0 20px 64px}
+  header{background:#111;color:#fff}
+  header .wrap{padding:14px 20px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  header h1{font-size:18px;margin:0;letter-spacing:.5px}
+  header .tag{font-size:12px;background:#2c2f33;color:#c9d1d9;padding:3px 8px;border-radius:999px}
+  .banner{background:#fff8e1;border-bottom:1px solid #f0e0b0;color:#7a5b00;font-size:13px}
+  .banner .wrap{padding:8px 20px}
+  section{margin-top:26px}
+  h2{font-size:15px;margin:0 0 10px;color:var(--muted);font-weight:600;letter-spacing:.5px}
+  h2 b{color:var(--ink)}
+  .grid{display:grid;gap:12px}
+  .g4{grid-template-columns:repeat(4,1fr)}
+  .g3{grid-template-columns:repeat(3,1fr)}
+  .g2{grid-template-columns:repeat(2,1fr)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+  .k{font-size:12px;color:var(--muted);margin-bottom:4px}
+  .v{font-size:22px;font-weight:650;letter-spacing:.3px}
+  .v.sm{font-size:17px}
+  .sub{font-size:12px;color:var(--muted);margin-top:4px}
+  .up{color:var(--good)} .down{color:var(--bad)} .warnc{color:var(--warn)}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .dot{width:9px;height:9px;border-radius:50%;display:inline-block}
+  .pill{font-size:12px;background:var(--chip);border-radius:999px;padding:3px 10px;color:#374151}
+  .tabs{display:flex;gap:8px;margin-bottom:12px}
+  .tab{border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 14px;cursor:pointer;font-size:14px}
+  .tab.on{background:#111;color:#fff;border-color:#111}
+  .q{display:inline-flex;width:16px;height:16px;border-radius:50%;background:var(--chip);color:#4b5563;
+     font-size:11px;align-items:center;justify-content:center;cursor:pointer;margin-left:5px;border:0}
+  .steps{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+  .step{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px;position:relative}
+  .step .n{font-size:11px;color:var(--muted)}
+  .step h3{font-size:14px;margin:4px 0 6px}
+  .step p{margin:0;font-size:13px;color:#374151}
+  .step .res{font-size:12px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)}
+  table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  th,td{padding:9px 10px;text-align:right;font-size:13px;border-bottom:1px solid var(--line);white-space:nowrap}
+  th{background:#fafbfc;color:var(--muted);font-weight:600;font-size:12px}
+  th:first-child,td:first-child{text-align:left}
+  tbody tr:hover{background:#fafcff;cursor:pointer}
+  .detail{background:#fbfcfe;font-size:13px;color:#374151}
+  .detail td{padding:12px 16px;text-align:left;white-space:normal}
+  .cbar{display:flex;height:22px;border-radius:6px;overflow:hidden;margin:8px 0 4px;background:#eee}
+  .cbar span{display:flex;align-items:center;justify-content:center;font-size:11px;color:#fff}
+  .legend{display:flex;gap:14px;font-size:12px;color:var(--muted);flex-wrap:wrap}
+  .legend i{width:10px;height:10px;border-radius:2px;display:inline-block;margin-right:5px}
+  .note{font-size:12px;color:var(--muted);margin-top:8px}
+  svg{display:block;width:100%;height:auto}
+  .tip{position:fixed;max-width:300px;background:#111;color:#fff;font-size:12.5px;line-height:1.6;
+       padding:10px 12px;border-radius:8px;z-index:99;display:none;box-shadow:0 6px 24px rgba(0,0,0,.18)}
+  .tip b{color:#ffd479}
+  footer{margin-top:34px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:14px}
+  @media (max-width:900px){.g4{grid-template-columns:repeat(2,1fr)}.g3,.g2{grid-template-columns:1fr}.steps{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1>交易放大镜 · TradeLoupe</h1>
+  <span class="tag">把每一笔交易放大到新手看得懂</span>
+  <span class="tag">v0.2 P0 预览</span>
+</div></header>
+<div class="banner"><div class="wrap" id="banner">模拟盘 · 历史回测快照 · 非投资建议</div></div>
+
+<div class="wrap">
+  <section>
+    <h2>现在有没有事 <span class="sub" id="gen"></span></h2>
+    <div class="grid g4" id="layer1"></div>
+  </section>
+
+  <section>
+    <h2>为什么是这样 <span class="sub">最近一次决策，四步走完</span></h2>
+    <div class="tabs" id="tabs"></div>
+    <div class="steps" id="steps"></div>
+    <div class="card" style="margin-top:12px">
+      <div class="k">最近一个空仓日：为什么没动手</div>
+      <div id="emptyday" style="font-size:14px"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>净值与回撤 <span class="sub">策略 vs 买入持有</span></h2>
+    <div class="card">
+      <div class="legend">
+        <span><i style="background:#1f6feb"></i>策略净值</span>
+        <span><i style="background:#9ca3af"></i>买入持有</span>
+        <span><i style="background:#f0b3b3"></i>回撤</span>
+      </div>
+      <div id="chart"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>这笔怎么来的 <span class="sub">点任意一行看当时的判断和成本拆解</span></h2>
+    <div id="trades"></div>
+    <div class="card" style="margin-top:12px">
+      <div class="k">成本汇总</div>
+      <div id="costsum"></div>
+    </div>
+  </section>
+
+  <footer>
+    数据：Binance 公开 4h K 线（本地缓存，非实时）｜成本假设：手续费 0.1%/边、滑点 2bp/边<br>
+    本项目是教学与工程练习，不构成投资建议；所有数字均为历史模拟，不代表未来表现。
+    <span id="footmeta"></span>
+  </footer>
+</div>
+
+<div class="tip" id="tip"></div>
+<script id="payload" type="application/json">__DATA_JSON__</script>
+<script>
+const DATA = JSON.parse(document.getElementById('payload').textContent);
+const GLOSSARY = {
+  "净值":"账户里所有钱（现金 + 持仓市值）。起点 10,000，看它变大还是变小。",
+  "累计收益":"净值相对起点的涨跌。负号就是亏了。",
+  "最大回撤":"从历史最高点跌到最低点的幅度。它衡量'最难受的时候有多难受'，比收益更重要。",
+  "胜率":"赚钱的交易占全部交易的比例。低胜率不一定亏，要看每次赚的和亏的谁大。",
+  "盈亏比":"总盈利 ÷ 总亏损。小于 1 说明赚的抵不过亏的。",
+  "手续费":"每次买卖交易所抽的钱。这里按 0.1%/边，一进一出就是 0.2%。交易越频繁，它吃得越多。",
+  "滑点":"你想成交的价和实际成交价的差。这里按 2bp（万分之二）/边，是保守估计。",
+  "ATR":"平均真实波幅，衡量'这段时间价格通常能晃多大'。止损距离用它来定，波动大就放宽。",
+  "Donchian 通道":"过去 N 根 K 线的最高价/最低价。收盘价冲过 N 根最高价，就算'突破'。",
+  "交易次数":"一共开平仓多少次。次数太少（比如个位数）结论不可信，太多则手续费吃掉收益。"
+};
+const ORDER = ["净值","累计收益","最大回撤","胜率","盈亏比","手续费","滑点","ATR","Donchian 通道","交易次数"];
+const fmtPct = v => (v*100).toFixed(2)+"%";
+const fmtSigned = v => (v>=0?"+":"")+(v*100).toFixed(2)+"%";
+const cls = v => v>=0 ? "up" : "down";
+const esc = s => String(s).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const dt = ms => { const d=new Date(ms); const p=n=>String(n).padStart(2,"0");
+  return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())+" "+p(d.getHours())+":"+p(d.getMinutes()); };
+const dtShort = ms => dt(ms).slice(0,10);
+
+const tip = document.getElementById('tip');
+function showTip(evt, term){
+  const txt = GLOSSARY[term]; if(!txt){return;}
+  tip.innerHTML = "<b>"+esc(term)+"</b><br>"+esc(txt);
+  tip.style.display = "block";
+  const r = evt.target.getBoundingClientRect();
+  tip.style.left = Math.min(window.innerWidth-320, r.left) + "px";
+  tip.style.top = (r.bottom + 8 + window.scrollY) + "px";
+}
+function hideTip(){ tip.style.display="none"; }
+document.addEventListener('click', e=>{
+  const t = e.target.closest('[data-term]');
+  if(t){ showTip(e, t.dataset.term); } else if(!e.target.closest('.tip')){ hideTip(); }
+});
+function qmark(term){ return '<button class="q" data-term="'+esc(term)+'">?</button>'; }
+
+function linePath(vals, w, h, pad, lo, hi){
+  if(!vals.length) return "";
+  const n = vals.length, iw = w-pad*2, ih = h-pad*2;
+  const sx = i => pad + (n===1?0:iw*i/(n-1));
+  const sy = v => pad + ih - (hi===lo?ih/2:ih*(v-lo)/(hi-lo));
+  let d = "";
+  for(let i=0;i<n;i++){ d += (i?"L":"M")+sx(i).toFixed(1)+","+sy(vals[i]).toFixed(1); }
+  return d;
+}
+function areaPath(vals, w, h, pad, lo, hi){
+  const p = linePath(vals,w,h,pad,lo,hi);
+  return p + "L"+(w-pad).toFixed(1)+","+(h-pad).toFixed(1)+"L"+pad+","+(h-pad).toFixed(1)+"Z";
+}
+
+let current = Object.keys(DATA.symbols)[0];
+
+function renderTabs(){
+  document.getElementById('tabs').innerHTML = Object.entries(DATA.symbols).map(([sym,s])=>{
+    const on = sym===current ? " on":"";
+    return '<button class="tab'+on+'" data-sym="'+sym+'">'+sym.replace("USDT","/USDT")+
+      ' <span class="'+(s.metrics.total_return>=0?"up":"down")+'">'+fmtSigned(s.metrics.total_return)+'</span></button>';
+  }).join("");
+  document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{ current=b.dataset.sym; render(); });
+}
+
+function renderLayer1(){
+  const s = DATA.symbols[current], m = s.metrics;
+  const lastTs = s.equity[s.equity.length-1][0];
+  const ageH = (DATA.meta.generated_at - lastTs)/3600000;
+  const state = ageH<=24 ? ["正常","var(--good)"] : ageH<=96 ? ["注意：数据不是最新的","var(--warn)"] : ["离线演示数据","var(--bad)"];
+  const posTxt = s.last_decision.has_position
+    ? "持有中 · 成本 "+s.last_decision.entry_px.toFixed(2)
+    : "空仓";
+  document.getElementById('layer1').innerHTML = `
+    <div class="card"><div class="k">数据状态</div>
+      <div class="v sm row"><span class="dot" style="background:${state[1]}"></span>${state[0]}</div>
+      <div class="sub">最后一根 4h K 线 ${dt(lastTs)}，距今 ${ageH<24?ageH.toFixed(1)+" 小时":Math.round(ageH/24)+" 天"}</div></div>
+    <div class="card"><div class="k">当前仓位${qmark("净值")}</div>
+      <div class="v sm">${posTxt}</div>
+      <div class="sub">${s.last_decision.has_position? "浮动 "+(s.last_decision.unrealized_pct>=0?"+":"")+(s.last_decision.unrealized_pct*100).toFixed(2)+"%" : "没有持仓，所以不计浮动盈亏"}</div></div>
+    <div class="card"><div class="k">净值${qmark("累计收益")}</div>
+      <div class="v">${m.final.toLocaleString(undefined,{maximumFractionDigits:0})}</div>
+      <div class="sub ${cls(m.total_return)}">累计 ${fmtSigned(m.total_return)}（起点 ${m.initial.toLocaleString()}）</div>
+      <div class="sub">在场时间仅 ${(m.exposure*100).toFixed(0)}%，其余时间空仓</div></div>
+    <div class="card"><div class="k">最大回撤${qmark("最大回撤")}</div>
+      <div class="v down">${fmtPct(m.max_dd)}</div>
+      <div class="sub">买入持有同期 ${fmtSigned(m.buy_hold)}</div></div>`;
+}
+
+function renderSteps(){
+  const s = DATA.symbols[current], d = s.last_decision;
+  document.getElementById('steps').innerHTML = `
+    <div class="step"><div class="n">第 1 步</div><h3>数据检查</h3>
+      <p>最后一根 K 线：${dt(d.bar_ts)}，收盘 ${d.close.toFixed(2)}</p>
+      <div class="res ${d.data_ok?"up":"down"}">${d.data_ok?"通过：数据连续，缺口 0":"拦截：数据有缺口"}</div></div>
+    <div class="step"><div class="n">第 2 步</div><h3>信号判断${qmark("Donchian 通道")}</h3>
+      <p>20 根最高 ${d.upper?d.upper.toFixed(2):"—"}，收盘 ${d.close.toFixed(2)}<br>
+      差 <b>${d.gap_pct!=null?d.gap_pct.toFixed(2)+"%":"—"}</b></p>
+      <div class="res ${d.signal?"up":"warnc"}">${d.signal?"触发：收盘突破通道上沿":"未触发：没有突破上沿"}</div></div>
+    <div class="step"><div class="n">第 3 步</div><h3>风控检查</h3>
+      <p>单笔风险 ≤1%、总仓位 ≤100%、日亏 ≥3% 停机</p>
+      <div class="res ${d.risk_pass?"up":"down"}">${d.risk_pass?"通过：三项都在限内":"拦截："+d.risk_note}</div></div>
+    <div class="step"><div class="n">第 4 步</div><h3>执行结果</h3>
+      <p>${d.action}</p>
+      <div class="res">${d.action_note}</div></div>`;
+  document.getElementById('emptyday').innerHTML = s.empty_day;
+}
+
+function renderChart(){
+  const s = DATA.symbols[current];
+  const w=1100, h=260, pad=34;
+  const eq = s.equity.map(p=>p[1]);
+  const bench = s.bench.map(p=>p[1]);
+  const m = s.metrics;
+  const lo = Math.min(...eq, ...bench, m.initial)*0.98;
+  const hi = Math.max(...eq, ...bench, m.initial)*1.02;
+  const dd = s.drawdown.map(p=>p[1]);
+  const ddLo = Math.min(...dd, -0.01), ddHi = 0;
+  const H2 = 90;
+  document.getElementById('chart').innerHTML = `
+  <svg viewBox="0 0 ${w} ${h+H2+30}" preserveAspectRatio="none" role="img" aria-label="净值与回撤曲线">
+    <line x1="${pad}" y1="${h-pad}" x2="${w-pad}" y2="${h-pad}" stroke="#e5e7eb"/>
+    <line x1="${pad}" y1="${pad}" x2="${w-pad}" y2="${pad}" stroke="#f3f4f6"/>
+    <path d="${linePath(bench,w,h,pad,lo,hi)}" fill="none" stroke="#9ca3af" stroke-width="1.4" stroke-dasharray="4 3"/>
+    <path d="${linePath(eq,w,h,pad,lo,hi)}" fill="none" stroke="#1f6feb" stroke-width="2"/>
+    <text x="${pad}" y="${h-pad+18}" font-size="11" fill="#6b7280">${dtShort(s.equity[0][0])}</text>
+    <text x="${w-pad}" y="${h-pad+18}" font-size="11" fill="#6b7280" text-anchor="end">${dtShort(s.equity[s.equity.length-1][0])}</text>
+    <text x="${pad}" y="${pad-8}" font-size="11" fill="#6b7280">净值 ${hi.toFixed(0)}</text>
+    <text x="${pad}" y="${h-pad-6}" font-size="11" fill="#6b7280">${lo.toFixed(0)}</text>
+    <g transform="translate(0,${h+18})">
+      <path d="${areaPath(dd,w,H2,10,ddLo,ddHi)}" fill="#f0b3b3" opacity=".55"/>
+      <path d="${linePath(dd,w,H2,10,ddLo,ddHi)}" fill="none" stroke="#c62828" stroke-width="1.2"/>
+      <text x="12" y="14" font-size="11" fill="#8b3a3a">回撤 ${fmtPct(ddLo)}</text>
+    </g>
+  </svg>`;
+}
+
+function costBar(t){
+  const gross = Math.max(t.gross, 0.0001);
+  const feePct = Math.min(100, Math.abs(t.fees)/Math.abs(t.gross||0.0001)*100);
+  const feeW = Math.max(6, Math.min(100, feePct));
+  return `<div class="cbar">
+    <span style="width:${100-feeW}%;background:#9aa7b8">毛利 ${t.gross.toFixed(2)}</span>
+    <span style="width:${feeW}%;background:#c62828">成本 ${t.fees.toFixed(2)}</span>
+  </div>`;
+}
+
+function renderTrades(){
+  const s = DATA.symbols[current];
+  const rows = s.trades.map((t,i)=>{
+    const reason = {"atr_stop":"ATR 止损","donchian_exit":"跌破 10 根低点","open_at_end":"期末仍持仓"}[t.reason]||t.reason;
+    return `<tr data-i="${i}">
+      <td>${dtShort(t.entry_ts)} → ${dtShort(t.exit_ts)}</td>
+      <td>${t.entry_px.toFixed(2)} → ${t.exit_px.toFixed(2)}</td>
+      <td>${Math.max(1,t.bars)}</td>
+      <td class="${t.gross>=0?"up":"down"}">${t.gross.toFixed(2)}</td>
+      <td class="down">-${t.fees.toFixed(2)}</td>
+      <td class="${t.net>=0?"up":"down"}"><b>${t.net>=0?"+":""}${t.net.toFixed(2)}</b></td>
+      <td>${reason}</td></tr>
+      <tr class="detail" id="d${i}" style="display:none"><td colspan="7">
+        <div class="k">这笔的账</div>${costBar(t)}
+        <div class="note">毛利 = 买卖价差带来的钱；成本 = 手续费 + 滑点。支付成本后净额 ${t.net>=0?"+":""}${t.net.toFixed(2)}。</div>
+        <div class="note">持仓 ${t.bars} 根 4h（约 ${(t.bars*4/24).toFixed(1)} 天）｜出场原因：${reason}｜进场时通道上沿 ${t.upper?t.upper.toFixed(2):"—"}，ATR ${t.atr?t.atr.toFixed(2):"—"}</div>
+      </td></tr>`;
+  }).join("");
+  document.getElementById('trades').innerHTML = `<table>
+    <thead><tr><th>时间</th><th>价格</th><th>持有(根)</th><th>毛利</th><th>成本</th><th>净额</th><th>出场原因</th></tr></thead>
+    <tbody>${rows}</tbody></table>
+    <div class="note">一共 ${s.trades.length} 笔，点一行展开成本拆解。</div>`;
+  document.querySelectorAll('tbody tr[data-i]').forEach(tr=>{
+    tr.onclick = ()=>{ const d=document.getElementById('d'+tr.dataset.i);
+      d.style.display = d.style.display==="none" ? "table-row" : "none"; };
+  });
+  const m = s.metrics;
+  document.getElementById('costsum').innerHTML = `
+    <div class="grid g3">
+      <div><div class="k">手续费合计</div><div class="v sm down">${m.fees_total.toFixed(0)}</div>
+        <div class="sub">占初始资金 ${fmtPct(m.fees_total/m.initial)}</div></div>
+      <div><div class="k">交易次数${qmark("交易次数")}</div><div class="v sm">${m.trades}</div>
+        <div class="sub">月均约 ${(m.trades/(m.days/30)).toFixed(1)} 笔</div></div>
+      <div><div class="k">策略 vs 买入持有</div>
+        <div class="v sm ${cls(m.alpha)}">${fmtSigned(m.alpha)}</div>
+        <div class="sub">超额收益，不等于赚钱</div></div>
+    </div>`;
+}
+
+function render(){
+  renderTabs(); renderLayer1(); renderSteps(); renderChart(); renderTrades();
+  document.getElementById('gen').textContent = "快照生成于 " + dt(DATA.meta.generated_at);
+  document.getElementById('footmeta').textContent =
+    " ｜ " + DATA.meta.strategy + " ｜ " + DATA.meta.timeframe + " ｜ " + DATA.meta.window;
+}
+render();
+</script>
+</body>
+</html>

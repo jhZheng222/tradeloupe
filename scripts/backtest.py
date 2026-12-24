@@ -104,6 +104,7 @@ def run(bars, initial=10_000.0):
                 "qty": qty, "entry_px": px, "entry_raw": b["open"],
                 "entry_ts": b["ts"], "entry_i": i, "stop": stop,
                 "entry_fee": fee, "cash_before": cash,
+                "upper": strategy.donchian_high(bars, i - 1), "atr": atrs[i - 1],
             }
             cash = 0.0
             pending_buy = False
@@ -123,6 +124,8 @@ def run(bars, initial=10_000.0):
                     "fees": pos["entry_fee"] + fee,
                     "net": cash - pos["cash_before"],
                     "reason": "atr_stop",
+                    "entry_i": pos["entry_i"],
+                    "upper": pos.get("upper"), "atr": pos.get("atr"),
                 })
                 pos = None
             else:
@@ -132,7 +135,7 @@ def run(bars, initial=10_000.0):
 
         # 3) 收盘后决策
         equity = cash + (pos["qty"] * b["close"] if pos else 0.0)
-        equity_curve.append({"ts": b["ts"], "equity": equity})
+        equity_curve.append({"ts": b["ts"], "equity": equity, "in_pos": pos is not None})
         max_equity = max(max_equity, equity)
 
         if pos:
@@ -160,6 +163,8 @@ def run(bars, initial=10_000.0):
             "fees": pos["entry_fee"] + fee,
             "net": cash - pos["cash_before"],
             "reason": "open_at_end",
+            "entry_i": pos["entry_i"],
+            "upper": pos.get("upper"), "atr": pos.get("atr"),
         })
         open_pos = True
         equity_curve[-1]["equity"] = cash
