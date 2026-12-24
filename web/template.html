@@ -1547,14 +1547,25 @@ async function pollStatus(){
    就把 /api/state 重新拉一次；页面上的器官计数、焦点卡、账本、仪器台都从这里来。
    不能每 5 秒盲拉 —— 两个标的就 ~1.1MB，所以只在"这一拍有事件"时拉，并留最小间隔。 */
 const STATE_KINDS = ["bar", "signal", "pass", "block", "fill", "exit"];
-let _stateBusy = false, _stateAt = 0;
+let _stateBusy = false, _stateAt = 0, _stateWant = false;
 async function refreshState(){
-  if(_stateBusy) return;
-  if(Date.now() - _stateAt < 2000) return;
-  _stateBusy = true; _stateAt = Date.now();
+  // 忙的时候不能把这次请求直接扔掉：扔掉就会出现"这一拍有事、页面没跟上，
+  // 而下一拍又没事所以永远不补"的僵局 —— 那正是 v0.9 冻住的同一种病。
+  // 所以忙/节流期间只记一个"还欠一次"，忙完立刻补上。
+  const now = Date.now();
+  if(_stateBusy){ _stateWant = true; return; }
+  if(now - _stateAt < 2000){
+    _stateWant = true;
+    setTimeout(refreshState, 2000 - (now - _stateAt));
+    return;
+  }
+  _stateBusy = true; _stateAt = now; _stateWant = false;
   try{ await loadState(); }
-  catch(e){ /* 拉不到就等下一拍，别把活动流一起带崩 */ }
-  finally{ _stateBusy = false; }
+  catch(e){ /* 拉不到就等下一次，别把活动流一起带崩 */ }
+  finally{
+    _stateBusy = false;
+    if(_stateWant) refreshState();
+  }
 }
 
 async function pollActivity(){
