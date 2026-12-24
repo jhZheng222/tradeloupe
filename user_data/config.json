@@ -1,0 +1,111 @@
+{
+  "$schema": "https://schema.freqtrade.io/schema.json",
+  "bot_name": "q-trader-binance-dryrun",
+  "initial_state": "running",
+  "dry_run": true,
+  "dry_run_wallet": 1000,
+  "trading_mode": "spot",
+  "margin_mode": "",
+  "max_open_trades": 2,
+  "stake_currency": "USDT",
+  "stake_amount": 20,
+  "tradable_balance_ratio": 0.5,
+  "fiat_display_currency": "USD",
+  "cancel_open_orders_on_exit": false,
+  "force_entry_enable": false,
+  "unfilledtimeout": {
+    "entry": 10,
+    "exit": 10,
+    "exit_timeout_count": 0,
+    "unit": "minutes"
+  },
+  "entry_pricing": {
+    "price_side": "same",
+    "use_order_book": true,
+    "order_book_top": 1,
+    "price_last_balance": 0.0,
+    "check_depth_of_market": {
+      "enabled": false,
+      "bids_to_ask_delta": 1
+    }
+  },
+  "exit_pricing": {
+    "price_side": "same",
+    "use_order_book": true,
+    "order_book_top": 1
+  },
+  "exchange": {
+    "name": "binance",
+    "key": "",
+    "secret": "",
+    "ccxt_config": {
+      "enableRateLimit": true
+    },
+    "ccxt_async_config": {
+      "enableRateLimit": true
+    },
+    "pair_whitelist": [
+      "DOGE/USDT",
+      "PEPE/USDT"
+    ],
+    "pair_blacklist": []
+  },
+  "pairlists": [
+    {
+      "method": "StaticPairList"
+    }
+  ],
+  "api_server": {
+    "enabled": true,
+    "listen_ip_address": "0.0.0.0",
+    "listen_port": 8080,
+    "verbosity": "error",
+    "enable_openapi": false,
+    "jwt_secret_key": "overridden-by-docker-environment",
+    "ws_token": "overridden-by-docker-environment",
+    "CORS_origins": [],
+    "username": "overridden-by-docker-environment",
+    "password": "overridden-by-docker-environment"
+  },
+  "webhook": {
+    "enabled": false,
+    "url": "http://feishu-gateway:8090/freqtrade",
+    "format": "json",
+    "timeout": 5,
+    "retries": 2,
+    "retry_delay": 0.2,
+    "status": {
+      "msg_type": "text",
+      "content": {
+        "text": "[q-trader] 机器人状态: {status}"
+      }
+    },
+    "entry_fill": {
+      "msg_type": "text",
+      "content": {
+        "text": "[q-trader] 模拟买入成交\n交易所: {exchange}\n交易对: {pair}\n方向: {direction}\n成交价: {open_rate}\n金额: {stake_amount} {stake_currency}\n时间: {open_date:%Y-%m-%d %H:%M:%S}"
+      }
+    },
+    "entry_cancel": {
+      "msg_type": "text",
+      "content": {
+        "text": "[q-trader] 买入订单取消\n交易对: {pair}\n方向: {direction}\n订单类型: {order_type}"
+      }
+    },
+    "exit_fill": {
+      "msg_type": "text",
+      "content": {
+        "text": "[q-trader] 模拟卖出成交\n交易所: {exchange}\n交易对: {pair}\n开仓价: {open_rate}\n平仓价: {close_rate}\n盈亏: {profit_amount} {stake_currency} ({profit_ratio:.2%})\n原因: {exit_reason}\n时间: {close_date:%Y-%m-%d %H:%M:%S}"
+      }
+    },
+    "exit_cancel": {
+      "msg_type": "text",
+      "content": {
+        "text": "[q-trader] 卖出订单取消\n交易对: {pair}\n原因: {exit_reason}"
+      }
+    }
+  },
+  "internals": {
+    "process_throttle_secs": 5
+  }
+}
