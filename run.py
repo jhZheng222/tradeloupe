@@ -12,6 +12,8 @@
 只用 Python 标准库。没有 Docker、没有 pip install、没有 API Key。
 """
 
+from __future__ import annotations
+
 import argparse
 import os
 import sys
@@ -22,8 +24,9 @@ from datetime import datetime
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
 
-if sys.version_info < (3, 11):
-    sys.exit(f"这个程序需要 Python 3.11 或更新版本，你现在是 {sys.version.split()[0]}。\n"
+MIN_PY = (3, 9)
+if sys.version_info < MIN_PY:
+    sys.exit(f"这个程序需要 Python 3.9 或更新版本，你现在是 {sys.version.split()[0]}。\n"
              f"去 python.org/downloads 装一个新版，然后在终端重新运行：python3 run.py")
 
 from tradeloupe import datafeed, live, snapshot, store  # noqa: E402
@@ -121,8 +124,9 @@ class Runner:
             with self._lock:
                 self._state_json = None
             return False
+        # 快照里带一份轻量 live（心跳/灯/最后一根），契约与离线页只差这一个顶层字段
         payload = snapshot.build_payload(bars_by_symbol, self.strategy,
-                                         generated_at=now_ms())
+                                         generated_at=now_ms(), live=self.live_block())
         import json
         blob = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         with self._lock:
@@ -130,6 +134,22 @@ class Runner:
         for sym, block in payload["symbols"].items():
             self.store.record_trades(sym, block["trades"])
         return True
+
+    def live_block(self):
+        """给 /api/state 用的轻量 live：只放页面判灯要用的字段，不带仓位。"""
+        last_bar = self._last_bar_ts()
+        if self.offline:
+            base = live.evaluate_status("offline", last_bar, now_ms(), self.feed.last_error)
+        else:
+            base = live.evaluate_status(self.feed.state, last_bar, now_ms(),
+                                        feed_error=self.feed.last_error,
+                                        next_retry_s=self.feed.next_retry_s)
+        keep = ("state", "light", "fresh", "last_bar_ts", "stale_minutes",
+                "next_retry_s", "message")
+        block = {k: base[k] for k in keep if k in base}
+        block["heartbeat_at"] = now_ms()
+        block["poll_seconds"] = self.poll_seconds
+        return block
 
     def state_json(self):
         with self._lock:

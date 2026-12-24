@@ -5,6 +5,8 @@
 快照结构由 tradeloupe/snapshot.py 统一定义，live runner 的 /api/state 用的是同一个函数。
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import os

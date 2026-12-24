@@ -3,6 +3,8 @@
 逻辑与 v0.2 完全一致（未改统计口径），只是从 scripts/backtest.py 搬进来，
 好让 run.py 能从同一个引擎算快照。
 """
+from __future__ import annotations
+
 
 from datetime import datetime, timezone
 

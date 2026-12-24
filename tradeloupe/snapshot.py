@@ -4,6 +4,8 @@
 trades、last_decision、empty_day）。离线生成的 data/demo.json 和 live runner 的
 /api/state 用的是同一个函数，所以两边字段永远一致；live 只多一个顶层 live 字段。
 """
+from __future__ import annotations
+
 
 from datetime import datetime, timezone
 

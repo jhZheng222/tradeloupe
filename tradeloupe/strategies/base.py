@@ -5,6 +5,8 @@
 当时的数字（通道上沿、ATR、差多少）和一句人话理由，页面直接拿来展示。
 不返回理由的策略 = 页面无法解释 = 不符合本项目要求。
 """
+from __future__ import annotations
+
 
 from dataclasses import dataclass, field
 

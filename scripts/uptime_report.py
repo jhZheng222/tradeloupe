@@ -7,6 +7,8 @@
     python3 scripts/uptime_report.py --log /path/to/run.log --interval 60
 """
 
+from __future__ import annotations
+
 import argparse
 import os
 import re

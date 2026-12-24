@@ -1,4 +1,6 @@
 """Donchian 20 突破 + ATR(14)×2 吊灯止损，跌破 10 根低点离场。只做多。"""
+from __future__ import annotations
+
 
 from .base import Decision, Strategy
 from .. import indicators

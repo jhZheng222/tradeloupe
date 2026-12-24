@@ -1,4 +1,6 @@
 """通用指标：所有策略共用，避免每个策略各写一遍。"""
+from __future__ import annotations
+
 
 
 def true_ranges(bars):

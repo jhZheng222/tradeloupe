@@ -2,6 +2,8 @@
 
 只有三张表，都用"主键 + INSERT OR IGNORE"防重复，所以重启、重复拉数据都不会重复记账。
 """
+from __future__ import annotations
+
 
 import os
 import sqlite3

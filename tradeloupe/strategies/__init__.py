@@ -2,6 +2,8 @@
 
 换策略 = 加一个文件 + 改一行 --strategy 参数；撮合、统计、页面都不用动。
 """
+from __future__ import annotations
+
 
 import importlib
 import os

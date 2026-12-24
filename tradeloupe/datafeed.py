@@ -9,6 +9,8 @@
 - 只用收盘 K 线：正在走的那根数据会变，进回测会污染结果
 - 幂等：同一根 K 线重复拿到只按主键覆盖一次，不产生重复记账
 """
+from __future__ import annotations
+
 
 import json
 import time

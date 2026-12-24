@@ -1,4 +1,6 @@
 """成本口径：页面、回测、runner 的唯一来源。"""
+from __future__ import annotations
+
 
 FEE_RATE = 0.001        # 手续费 0.1% / 边
 SLIPPAGE_RATE = 0.0002  # 滑点 2bp / 边

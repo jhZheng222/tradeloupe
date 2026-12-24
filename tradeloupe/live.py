@@ -5,6 +5,8 @@
 - 端口被占自动顺延，不甩错误给用户
 - 页面永远有东西可看：接口出错也返回结构化 JSON，不是 500 白页
 """
+from __future__ import annotations
+
 
 import errno
 import json
@@ -16,6 +18,11 @@ INTERVAL_MS = 4 * 60 * 60 * 1000          # 4h
 STALE_TOLERANCE_MS = 6 * 60 * 1000        # 收盘到落库之间的正常延迟余量
 
 GREEN, YELLOW, RED = "green", "yellow", "red"
+
+
+def _clean(err):
+    """去掉句末标点，好接后续短语，避免出现"重试。，120 秒后再试"。"""
+    return err.rstrip("。．. ").rstrip()
 
 
 def human_age(ms):
@@ -38,9 +45,20 @@ def evaluate_status(feed_state, last_bar_ts, now_ms, feed_error="", next_retry_s
     """
     heartbeat_at = heartbeat_at if heartbeat_at is not None else now_ms
     if last_bar_ts is None:
+        # 一个数据都还没拿到：如果这次是拉取失败，必须把真实原因说出来，
+        # 不能一直挂"正在第一次下载"让人干等（首次启动断网就是这种情况）。
+        if feed_error:
+            state = "offline" if feed_state == "offline" else "retrying"
+            message = _clean(feed_error)
+            if next_retry_s:
+                message += f"，{int(next_retry_s)} 秒后再试"
+        else:
+            state = feed_state if feed_state in ("ok", "retrying", "offline") else "offline"
+            message = "还没拿到任何行情数据，正在第一次下载（首次启动大约需要几秒到一分钟）。"
+            if next_retry_s:
+                message += f"，{int(next_retry_s)} 秒后再试"
         return {
-            "state": "offline", "light": YELLOW, "fresh": False,
-            "message": "还没拿到任何行情数据，正在第一次下载（首次启动大约需要几秒到一分钟）。",
+            "state": state, "light": YELLOW, "fresh": False, "message": message,
             "last_bar_ts": None, "stale_minutes": None, "next_retry_s": int(next_retry_s),
             "heartbeat_at": int(heartbeat_at),
         }
@@ -60,7 +78,7 @@ def evaluate_status(feed_state, last_bar_ts, now_ms, feed_error="", next_retry_s
         }
 
     if feed_error:
-        message = feed_error + f"（最后一次数据 {human_age(stale_ms)}前）"
+        message = _clean(feed_error) + f"（最后一次数据 {human_age(stale_ms)}前）"
     else:
         message = f"行情断了，正在重试，最后一次数据 {human_age(stale_ms)}前"
     if next_retry_s:

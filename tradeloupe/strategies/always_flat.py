@@ -3,6 +3,8 @@
 存在的意义不是赚钱，而是证明"插拔"是真的：
 把它放进这个目录，不改撮合代码、不改页面，就能跑出一份"零交易"的结果。
 """
+from __future__ import annotations
+
 
 from .base import Decision, Strategy
 

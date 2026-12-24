@@ -43,7 +43,7 @@ python3 scripts/backtest.py --list
 python3 scripts/backtest.py --strategy donchian_atr --db data/tradeloupe.db
 ```
 
-需要 Python 3.11+。不需要 Docker、不需要 pip install、不需要 API Key、不需要注册账号。
+需要 Python 3.9 或更新版本（macOS 自带的 `python3` 就是 3.9.6，能直接跑；装了 3.11/3.12 也一样，`start.command` 会自动挑一个够新的）。不需要 Docker、不需要 pip install、不需要 API Key、不需要注册账号。
 
 第一次运行会从 Binance 公开接口下载 4h K 线（两个标的，约 8700 根，几秒到一分钟），存到 `data/tradeloupe.db`；之后再启动只补缺口。
 
@@ -112,12 +112,12 @@ STRATEGY_CLASS = MyStrategy
 ## 当前可验证的部分
 
 ```bash
-python3 -m unittest discover -s tests -v   # 53 个测试（含 P1 运行骨架）
+python3 -m unittest discover -s tests -v   # 56 个测试（含 P1 运行骨架）
 python3 run.py --offline                    # 不联网，只看已缓存的数据
 python3 run.py --port 9000                  # 换端口（默认 8080，被占会自动顺延）
 ```
 
-测试覆盖：缺口补数、只认已收盘 K 线、重启不重复记账、三档状态机、端口顺延、`/api/status` 与 `/api/state` 的 HTTP 契约、上游不可达降级、快照契约、`donchian_atr` 数字回归。
+测试覆盖：缺口补数、只认已收盘 K 线、重启不重复记账、三档状态机、端口顺延、`/api/status` 与 `/api/state` 的 HTTP 契约、空库断网时说真话、上游不可达降级、快照契约、`donchian_atr` 数字回归。
 
 ## 路线
 

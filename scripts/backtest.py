@@ -11,6 +11,8 @@
   python3 scripts/backtest.py --strategy donchian_atr --db data/tradeloupe.db
 """
 
+from __future__ import annotations
+
 import argparse
 import csv
 import io

@@ -2,6 +2,8 @@
 
 都不联网：行情用一个假的 get_json 函数注入，上游不可达用"连一个关着的端口"模拟。
 """
+from __future__ import annotations
+
 
 import json
 import os
@@ -261,6 +263,76 @@ class SnapshotContractTest(unittest.TestCase):
         block = snapshot.build_payload({"BTCUSDT": bars}, "donchian_atr")["symbols"]["BTCUSDT"]
         self.assertAlmostEqual(block["metrics"]["total_return"], direct["total_return"], places=12)
         self.assertEqual(block["metrics"]["trades"], direct["trades"])
+
+
+class RunnerContractTest(unittest.TestCase):
+    """run.py 真实输出：/api/state 顶层必须有 live；新库断网时状态要说真话。"""
+
+    def _bars(self, n=90):
+        return [{"ts": T0 + i * H, "open": 100 + (i % 7), "high": 108 + (i % 5),
+                 "low": 95 - (i % 3), "close": 100 + ((i * 3) % 11),
+                 "close_ts": T0 + i * H + H - 1} for i in range(n)]
+
+    def _runner(self, db, base_url, offline=False):
+        import run as run_mod
+        return run_mod.Runner(db, ["BTCUSDT"], "donchian_atr", base_url,
+                              poll_seconds=5, offline=offline, log=lambda *a, **k: None)
+
+    def test_empty_db_with_dead_upstream_says_why(self):
+        tmp = tempfile.mkdtemp()
+        db = os.path.join(tmp, "t.db")
+        dead = f"http://127.0.0.1:{_closed_port()}"
+        runner = self._runner(db, dead)
+        try:
+            runner.cycle()
+            st = runner.status()
+            self.assertIn("行情服务器", st["message"], "必须把真实原因说出来，不能只说正在下载")
+            self.assertIn(st["state"], ("retrying", "offline"))
+            self.assertGreater(st["next_retry_s"], 0)
+            payload = json.loads(runner.state_json())
+            self.assertIn("error", payload, "一个数据都没有时给结构化提示，不能白页")
+        finally:
+            runner.close()
+
+    def test_state_carries_live_block(self):
+        tmp = tempfile.mkdtemp()
+        db = os.path.join(tmp, "t.db")
+        seed = store.Store(db)
+        seed.upsert_klines("BTCUSDT", self._bars())
+        seed.close()
+        runner = self._runner(db, f"http://127.0.0.1:{_closed_port()}")
+        try:
+            runner.cycle()
+            payload = json.loads(runner.state_json())
+            self.assertIn("live", payload, "/api/state 顶层必须有 live")
+            for key in ("state", "light", "heartbeat_at", "last_bar_ts"):
+                self.assertIn(key, payload["live"])
+            self.assertIn("symbols", payload)
+        finally:
+            runner.close()
+
+    def test_http_state_served_by_runner(self):
+        tmp = tempfile.mkdtemp()
+        db = os.path.join(tmp, "t.db")
+        seed = store.Store(db)
+        seed.upsert_klines("BTCUSDT", self._bars())
+        seed.close()
+        runner = self._runner(db, f"http://127.0.0.1:{_closed_port()}")
+        server = live.LiveServer(port=0, status_fn=runner.status,
+                                 state_fn=runner.state_json,
+                                 page_fn=lambda: "<html>x</html>", log=lambda *a: None)
+        server.start()
+        try:
+            with urllib.request.urlopen(server.url.rstrip("/") + "/api/state", timeout=5) as r:
+                data = json.loads(r.read().decode("utf-8"))
+            self.assertIsInstance(data, dict)
+            self.assertIn("live", data)
+            self.assertIn("BTCUSDT", data["symbols"])
+            # 灯是黄/绿之一，绝不是红（红只在页面连不上时才出现）
+            self.assertIn(data["live"]["light"], ("green", "yellow"))
+        finally:
+            server.stop()
+            runner.close()
 
 
 BASELINE_DIR = os.environ.get(
