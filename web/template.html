@@ -57,6 +57,30 @@
   .legend{display:flex;gap:14px;font-size:12px;color:var(--muted);flex-wrap:wrap}
   .legend i{width:10px;height:10px;border-radius:2px;display:inline-block;margin-right:5px}
   .note{font-size:12px;color:var(--muted);margin-top:8px}
+  .btn{border:1px solid var(--line);background:#fff;border-radius:8px;padding:5px 12px;
+       cursor:pointer;font-size:13px;color:var(--ink)}
+  .btn:hover{background:#f3f4f6}
+  .funnel{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:10px}
+  .fcell{background:#fff;border:1px solid var(--line);border-radius:10px;padding:11px 14px}
+  .fcell .k{font-size:12px;color:var(--muted)}
+  .fcell .v{font-size:20px;font-weight:650}
+  .fcell .sub{margin-top:2px}
+  .tape{display:flex;flex-direction:column;gap:8px}
+  .round{background:#fff;border:1px solid var(--line);border-left:3px solid var(--line);
+         border-radius:10px;padding:10px 14px}
+  .round.win{border-left-color:var(--good)}
+  .round.loss{border-left-color:var(--bad)}
+  .round.open{border-left-color:var(--accent)}
+  .round.blocked{border-left-color:var(--warn)}
+  .round .hd{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+  .round .hd .no{font-weight:700;color:var(--ink)}
+  .round .ln{display:grid;grid-template-columns:70px 1fr;gap:10px;font-size:13px;
+             padding:5px 0;border-bottom:1px dashed #f1f2f4}
+  .round .ln:last-child{border-bottom:0}
+  .round .lb{font-size:12px;color:var(--muted);padding-top:1px}
+  .round .ln.dim{opacity:.55}
+  .round .tiny{font-size:12px;color:var(--muted);display:block;margin-top:2px}
+  @media (max-width:900px){.funnel{grid-template-columns:repeat(2,1fr)}}
   svg{display:block;width:100%;height:auto}
   .tip{position:fixed;max-width:300px;background:#111;color:#fff;font-size:12.5px;line-height:1.6;
        padding:10px 12px;border-radius:8px;z-index:99;display:none;box-shadow:0 6px 24px rgba(0,0,0,.18)}
@@ -69,7 +93,7 @@
 <header><div class="wrap">
   <h1>交易放大镜 · TradeLoupe</h1>
   <span class="tag">把每一笔交易放大到新手看得懂</span>
-  <span class="tag" id="vertag">v0.3 可交付 MVP</span>
+  <span class="tag" id="vertag">v0.4 · 信号带</span>
 </div></header>
 <div class="banner"><div class="wrap" id="banner">模拟盘 · 历史回测快照 · 非投资建议</div></div>
 
@@ -104,6 +128,23 @@
         <span class="note" id="ddmax"></span>
       </div>
       <div id="chart"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>从扫描到平仓 <span class="sub" id="taperule"></span></h2>
+    <div class="row" style="margin-bottom:10px">
+      <button class="btn" id="taperefresh">刷新一次</button>
+      <span class="note" id="tapemsg" style="margin-top:0">页面不会自动滚动这里的内容；要看最新的，点一下左边。</span>
+    </div>
+    <div class="funnel" id="funnel"></div>
+    <div class="tape" id="tape"></div>
+    <div class="card" style="margin-top:12px" id="scansample"></div>
+    <div class="note">
+      这里只列"有动作"的轮次：出了信号、或者被拦下。中间那些没触发信号的 K 线不进清单，
+      以免页面变成刷屏的日志 —— 最近一根没触发的样本单独放在上面那张卡里。
+      "扫描"是"每根收盘都问了一次策略"；开头几根指标还没热起来，问过了但没有数字可比，单独注在格子里。
+      买入那一刻没有盈亏，只有成交金额和手续费；<b>正负号只出现在平仓净额（已落袋）和浮动盈亏（未卖出）上</b>。
     </div>
   </section>
 
@@ -293,14 +334,124 @@ function renderChart(){
   </svg>`;
 }
 
+function costTotal(t){ return (t.fees||0) + (t.slippage||0); }
+
 function costBar(t){
   const gross = Math.max(t.gross, 0.0001);
-  const feePct = Math.min(100, Math.abs(t.fees)/Math.abs(t.gross||0.0001)*100);
+  const feePct = Math.min(100, Math.abs(costTotal(t))/Math.abs(t.gross||0.0001)*100);
   const feeW = Math.max(6, Math.min(100, feePct));
   return `<div class="cbar">
     <span style="width:${100-feeW}%;background:#9aa7b8">毛利 ${t.gross.toFixed(2)}</span>
-    <span style="width:${feeW}%;background:#c62828">成本 ${t.fees.toFixed(2)}</span>
+    <span style="width:${feeW}%;background:#c62828">成本 ${costTotal(t).toFixed(2)}</span>
   </div>`;
+}
+
+const px2 = v => (v==null? "—" : v.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}));
+
+function renderTape(){
+  const s = DATA.symbols[current], t = s.tape;
+  const wrap = document.getElementById('tape');
+  document.getElementById('taperule').textContent = (t && t.rule) || "每 4 小时扫一次，只做多";
+  if(!t || !t.rounds){
+    document.getElementById('funnel').innerHTML = "";
+    document.getElementById('scansample').style.display = "none";
+    wrap.innerHTML = `<div class="card"><div class="v sm">这一份快照里没有信号带</div>
+      <div class="sub">用当前版本的 run.py 或 scripts/build_page.py 重新生成一次就有了。</div></div>`;
+    return;
+  }
+  const f = t.funnel;
+  const pct = (a,b)=> b>0 ? (a/b*100).toFixed(1)+"%" : "—";
+  document.getElementById('funnel').innerHTML = `
+    <div class="fcell"><div class="k">① 扫描</div><div class="v">${f.scanned.toLocaleString()}</div>
+      <div class="sub">根 4h K 线，每根收盘都问一次策略<br>其中 ${(f.scanned_ready||0).toLocaleString()} 根指标已热、有数字可比</div></div>
+    <div class="fcell"><div class="k">② 出信号</div><div class="v">${f.signals}</div>
+      <div class="sub">占扫描的 ${pct(f.signals, f.scanned)}</div></div>
+    <div class="fcell"><div class="k">③ 实际买入</div><div class="v">${f.bought}</div>
+      <div class="sub">占信号的 ${pct(f.bought, f.signals)}｜拦下 ${f.blocked}、末尾未成交 ${f.unfilled}</div></div>
+    <div class="fcell"><div class="k">④ 已平仓（落袋）</div><div class="v">${f.closed}</div>
+      <div class="sub">${f.wins} 胜 / ${f.losses} 负｜仍持仓 ${f.still_open}<br>只算已落袋的输赢</div></div>`;
+
+  const rounds = t.rounds.slice().reverse();      // 数据按时间正序，页面把最新的放最上面
+  if(!rounds.length){
+    wrap.innerHTML = `<div class="card"><div class="v sm">这段时间一次信号都没有</div>
+      <div class="sub">策略一直没等到条件成立 —— 这本身就是一个结论，不是页面坏了。
+      换一个策略（python3 run.py --strategy ...）就能看到另一种结果。</div></div>`;
+    document.getElementById('scansample').style.display = "none";
+    return;
+  }
+  const head = t.truncated>0
+    ? `<div class="note" style="margin:0 0 8px">历史太长，只展示最近 ${t.rounds.length} 轮；上面漏斗里的数字仍是整个窗口的。</div>` : "";
+  wrap.innerHTML = head + rounds.map((r, idx)=>{
+    const n = t.rounds.length - idx + (t.truncated||0);
+    const sig = r.signal;
+    const kind = r.exit ? (r.exit.net>=0?"win":"loss") : r.open ? "open" : "blocked";
+    const pill = r.exit
+      ? `<span class="${r.exit.net>=0?"up":"down"}"><b>${r.exit.net>=0?"+":""}${r.exit.net.toFixed(2)}</b> · 已落袋</span>`
+      : r.open
+        ? `<span class="${r.open.unreal_amount>=0?"up":"down"}">仍持仓 · 浮动 ${r.open.unreal_amount>=0?"+":""}${r.open.unreal_amount.toFixed(2)}</span>`
+        : `<span class="warnc">没买 · ${esc(r.judge.text)}</span>`;
+
+    let html = `<div class="round ${kind}">
+      <div class="hd"><span class="no">第 ${n} 轮</span>
+        <span>${dt(sig.ts)} 收盘</span>
+        <span>${current.replace("USDT","/USDT")}</span>
+        <span style="margin-left:auto">${pill}</span></div>
+      <div class="ln"><div class="lb">扫描</div><div>收盘 <b>${px2(sig.close)}</b> ／ 触发线（前 20 根最高）<b>${px2(sig.upper)}</b> → 冲过了，出信号</div></div>
+      <div class="ln"><div class="lb">能不能买</div><div>${esc(r.judge.text)}</div></div>`;
+
+    if(r.entry){
+      html += `<div class="ln"><div class="lb">已买入</div><div>
+        ${dt(r.entry.ts)} 开盘 @ <b>${px2(r.entry.px)}</b> × ${r.entry.qty.toFixed(4)} = ${px2(r.entry.notional)}，
+        手续费 <span class="down">-${r.entry.fee.toFixed(2)}</span>
+        <span class="tiny">信号在 ${dt(sig.ts)} 收盘确认，成交在下一根 ${dt(r.entry.ts)} 开盘 —— 差一根 K 线，这是规则，不是延迟。</span></div></div>`;
+    }else{
+      html += `<div class="ln dim"><div class="lb">已买入</div><div>没有买入（见上面那条原因）</div></div>`;
+    }
+
+    if(r.exit){
+      html += `<div class="ln"><div class="lb">已平仓</div><div>
+        ${dt(r.exit.ts)} @ <b>${px2(r.exit.px)}</b>，持有 ${r.exit.bars} 根｜
+        毛利 <span class="${r.exit.gross>=0?"up":"down"}">${r.exit.gross>=0?"+":""}${r.exit.gross.toFixed(2)}</span>｜
+        成本 <span class="down">-${(r.exit.cost_total||r.exit.fees).toFixed(2)}</span>｜
+        <b class="${r.exit.net>=0?"up":"down"}">净 ${r.exit.net>=0?"+":""}${r.exit.net.toFixed(2)}</b>（落袋）
+        <span class="tiny">成本 = 手续费 ${r.exit.fees.toFixed(2)} + 滑点 ${(r.exit.slippage||0).toFixed(2)}，毛利减成本就是净额，一分不差。出场原因：${esc(r.exit.reason_text || r.exit.reason)}</span></div></div>`;
+    }else if(r.open){
+      html += `<div class="ln"><div class="lb">仍持仓</div><div>
+        按最新收盘 <b>${px2(r.open.px)}</b> 估值：浮动
+        <span class="${r.open.unreal_amount>=0?"up":"down"}">${r.open.unreal_amount>=0?"+":""}${r.open.unreal_amount.toFixed(2)}</span>
+        （${(r.open.unreal_pct*100).toFixed(2)}%），已持有 ${r.open.bars} 根
+        <span class="tiny">未卖出，不算落袋；也没扣将来卖出的手续费。</span></div></div>`;
+    }
+    return html + `</div>`;
+  }).join("");
+
+  const ss = t.scan_sample;
+  document.getElementById('scansample').style.display = "";
+  document.getElementById('scansample').innerHTML = ss ? `
+    <div class="k">最近一根"扫过、但没触发"的 K 线（人工检查用）</div>
+    <div style="font-size:14px">${dt(ss.ts)} 收盘 <b>${px2(ss.close)}</b>，触发线 ${px2(ss.upper)}，
+      还差 <b>${ss.gap_pct!=null?Math.abs(ss.gap_pct).toFixed(2)+"%":"—"}</b></div>
+    <div class="note">${esc(ss.reason)}</div>
+    <div class="note">绝大多数时间是这种"没动静"的 K 线 —— 页面上看不见，不等于它没在工作。</div>`
+    : `<div class="k">最近一根"扫过、但没触发"的 K 线</div>
+       <div class="note">最近很长一段都在持仓，没有空仓扫描样本。</div>`;
+}
+
+async function refreshOnce(){
+  const msg = document.getElementById('tapemsg');
+  if(!LIVE){
+    msg.textContent = "这是双击打开的静态快照（file://），后台没开，刷不了。运行 python3 run.py 再打开页面就能刷新。";
+    return;
+  }
+  const keep = current;
+  msg.textContent = "正在取一次最新数据…";
+  try{
+    await loadState();
+    if(keep && DATA.symbols[keep]){ current = keep; render(); }
+    msg.textContent = "已刷新 · " + dt(Date.now());
+  }catch(e){
+    msg.textContent = "刷新失败：连不上后台（" + e.message + "）。页面还停在刚才的样子。";
+  }
 }
 
 function renderTrades(){
@@ -313,12 +464,12 @@ function renderTrades(){
       <td>${t.entry_px.toFixed(2)} → ${t.exit_px.toFixed(2)}</td>
       <td>${Math.max(1,t.bars)}</td>
       <td class="${t.gross>=0?"up":"down"}">${t.gross.toFixed(2)}</td>
-      <td class="down">-${t.fees.toFixed(2)}</td>
+      <td class="down">-${costTotal(t).toFixed(2)}</td>
       <td class="${t.net>=0?"up":"down"}"><b>${t.net>=0?"+":""}${t.net.toFixed(2)}</b></td>
       <td class="r">${shortReason}</td></tr>
       <tr class="detail" id="d${i}" style="display:none"><td colspan="7">
         <div class="k">这笔的账</div>${costBar(t)}
-        <div class="note">毛利 = 买卖价差带来的钱；成本 = 手续费 + 滑点。支付成本后净额 ${t.net>=0?"+":""}${t.net.toFixed(2)}。</div>
+        <div class="note">毛利 = 买卖价差带来的钱；成本 = 手续费 ${t.fees.toFixed(2)} + 滑点 ${(t.slippage||0).toFixed(2)}。毛利减成本就是净额 ${t.net>=0?"+":""}${t.net.toFixed(2)}，一分不差。</div>
         <div class="note">持仓 ${t.bars} 根 4h（约 ${(t.bars*4/24).toFixed(1)} 天）｜出场原因：${reason}｜进场时通道上沿 ${t.upper?t.upper.toFixed(2):"—"}，ATR ${t.atr?t.atr.toFixed(2):"—"}</div>
       </td></tr>`;
   }).join("");
@@ -345,7 +496,8 @@ function renderTrades(){
 
 function render(){
   if(!current) current = Object.keys(DATA.symbols)[0];
-  renderTabs(); renderLayer1(); renderSteps(); renderChart(); renderTrades();
+  renderTabs(); renderLayer1(); renderSteps(); renderTape(); renderChart(); renderTrades();
+  document.getElementById('taperefresh').onclick = refreshOnce;
   document.getElementById('gen').textContent = "快照生成于 " + dt(DATA.meta.generated_at);
   const meta = DATA.meta;
   document.getElementById('stratlabel').textContent = meta.strategy;

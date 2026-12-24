@@ -112,18 +112,45 @@ STRATEGY_CLASS = MyStrategy
 ## 当前可验证的部分
 
 ```bash
-python3 -m unittest discover -s tests -v   # 56 个测试（含 P1 运行骨架）
+python3 -m unittest discover -s tests -v   # 64 个测试（含 P1 运行骨架 + 信号带）
 python3 run.py --offline                    # 不联网，只看已缓存的数据
 python3 run.py --port 9000                  # 换端口（默认 8080，被占会自动顺延）
 ```
 
-测试覆盖：缺口补数、只认已收盘 K 线、重启不重复记账、三档状态机、端口顺延、`/api/status` 与 `/api/state` 的 HTTP 契约、空库断网时说真话、上游不可达降级、快照契约、`donchian_atr` 数字回归。
+测试覆盖：缺口补数、只认已收盘 K 线、重启不重复记账、三档状态机、端口顺延、`/api/status` 与 `/api/state` 的 HTTP 契约、空库断网时说真话、上游不可达降级、快照契约、信号带（时间顺序、买卖配对、漏斗自洽、毛利−成本=净额、买入行无盈亏）、`donchian_atr` 数字回归。
 
 ## 路线
 
 - **P0** 静态单页 + 内置演示数据 ✅
 - **P1** 标准库 runner + SQLite：一条命令启动、自动补数、三档状态灯、断网降级 ✅（连续 7 天观察中）
 - **P2** 新手文档 + 一次真实新手试跑记录（≤30 分钟，需要真人）
+- **v0.4 信号带** ✅：把每一轮"扫描 → 能不能买 → 已买入 → 已平仓/仍持仓"摊开看，带全量漏斗；只新增展示字段，不改 schema、不改撮合
+
+## 快照契约（页面唯一数据源）
+
+离线页与 live 页由同一个 `snapshot.build_payload()` 生成，字段永远一致；live 只多一个顶层 `live`。
+
+```
+meta      strategy / slug / rules / params / timeframe / window / generated_at / symbols
+symbols.<SYM>
+  metrics       initial final total_return max_dd trades win_rate profit_factor buy_hold alpha fees_total days exposure
+  equity         [[ts, 净值], ...]
+  bench          [[ts, 买入持有净值], ...]
+  drawdown       [[ts, 回撤], ...]
+  trades         逐笔：entry_ts entry_px exit_ts exit_px bars gross fees slippage net reason reason_text upper atr
+  last_decision  最近一根的四步诊断
+  empty_day      最近一个空仓日"为什么不动"
+  tape           rule / funnel / rounds[] / truncated / scan_sample
+    funnel       scanned scanned_ready signals bought blocked blocked_detail{...} unfilled closed still_open wins losses net_total fees_total
+    rounds[i]    signal{ts close upper reason} judge{code text} entry{ts px qty notional fee} exit{...} open{...}
+live      state light fresh last_bar_ts stale_minutes next_retry_s message heartbeat_at poll_seconds
+```
+
+口径三条，改代码前先读：
+
+- **买入行没有盈亏**。`entry` 只有成交价、数量、手续费；正负号只出现在 `exit.net`（已落袋）和 `open.unreal_amount`（未卖出）。
+- **成本 = 手续费 + 滑点**，`net = gross − fees − slippage` 必须在浮点误差内成立（有测试盯着）。`metrics.fees_total` 仍然只统计手续费。
+- **漏斗按全量算，清单只留最近 400 轮**（`tape.MAX_ROUNDS`），截断时 `truncated` 给出被藏起来的轮数，漏斗数字不随之缩小。
 
 ## 数据与成本口径
 
