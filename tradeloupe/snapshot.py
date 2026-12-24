@@ -19,6 +19,27 @@ def _fmt_day(ts):
     return datetime.fromtimestamp(ts / 1000, timezone.utc).strftime("%Y-%m-%d")
 
 
+# 曲线抽点目标：4335 根 → 约 720 点。1400px 宽的画布上肉眼无损，
+# 体积从单标的 442KB 降到约 74KB。曲线只用来画线，账本数字一律来自 metrics。
+CURVE_POINTS = 720
+
+
+def _downsample(points, target=CURVE_POINTS):
+    """等距抽点，首尾必留。
+
+    首点决定曲线起点、末点必须等于账本终值 —— 否则页面上的曲线末端会和
+    "最终净值"这个数字打架，那正是本项目最不允许的"两处说法不一样"。
+    """
+    n = len(points)
+    if n <= target or target <= 2:
+        return [[p[0], p[1]] for p in points]
+    step = max(1, (n - 1) // (target - 1))
+    out = [[p[0], p[1]] for p in points[::step]]
+    if out[-1][0] != points[-1][0]:
+        out.append([points[-1][0], points[-1][1]])
+    return out
+
+
 def gap_free(bars, step_ms=4 * 3600 * 1000):
     return all(bars[i]["ts"] - bars[i - 1]["ts"] == step_ms for i in range(1, len(bars)))
 
@@ -29,13 +50,18 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
     cache = strat.prepare(bars)
 
     first_close = bars[0]["close"]
-    bench = [[p["ts"], initial * bars[i]["close"] / first_close] for i, p in enumerate(res["equity"])]
-    equity = [[p["ts"], p["equity"]] for p in res["equity"]]
+    full_bench = [[p["ts"], initial * bars[i]["close"] / first_close] for i, p in enumerate(res["equity"])]
+    full_equity = [[p["ts"], p["equity"]] for p in res["equity"]]
 
-    peak, dd = 0.0, []
-    for ts, v in equity:
+    peak, full_dd = 0.0, []
+    for ts, v in full_equity:
         peak = max(peak, v)
-        dd.append([ts, v / peak - 1 if peak else 0.0])
+        full_dd.append([ts, v / peak - 1 if peak else 0.0])
+
+    # 三条曲线都是给画线用的：抽点后上传，首尾必留（末点要等于 metrics.final）
+    equity = _downsample(full_equity)
+    bench = _downsample(full_bench)
+    dd = _downsample(full_dd)
 
     last_i = len(bars) - 1
     last = bars[last_i]
