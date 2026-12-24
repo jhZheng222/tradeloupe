@@ -132,7 +132,8 @@ class Feed:
     """一次进程内共享的行情状态机：ok → retrying/offline，页面读它来点灯。"""
 
     def __init__(self, store, symbols, interval="4h", base_url=BASE_URL,
-                 seed_ms=SEED_MS, timeout=10, get_json=None, clock=time.time):
+                 seed_ms=SEED_MS, timeout=10, get_json=None, clock=time.time,
+                 poll_hint_s=0):
         self.store = store
         self.symbols = list(symbols)
         self.interval = interval
@@ -141,6 +142,9 @@ class Feed:
         self.timeout = timeout
         self.get_json = get_json
         self.clock = clock
+        # 主循环真正多久来一次。页面要写"几秒后再试"，就得按这个数说，
+        # 不能自己编一个 —— 编错了就是"说人话"里最伤人的那种：说得具体但不对。
+        self.poll_hint_s = int(poll_hint_s or 0)
         self.state = "ok"          # ok / retrying / offline
         self.fail_count = 0
         self.last_error = ""
@@ -150,6 +154,11 @@ class Feed:
         self.failed_symbols = []
 
     # ---- 状态 ----
+    def _retry_hint_s(self):
+        """下一拍什么时候来。主循环就是按 poll 间隔重来的，不做指数退避，
+        所以这里报真实轮询间隔；拿不到 poll 值（离线脚本/测试）才退回 30 秒的说法。"""
+        return self.poll_hint_s or 30
+
     def _mark_ok(self, inserted):
         self.state = "ok"
         self.fail_count = 0
@@ -163,7 +172,7 @@ class Feed:
         # 一次失败先当"正在重试"，连续失败 3 次算这一轮"取不到"
         self.state = "retrying" if self.fail_count < 3 or self.last_success_at else "offline"
         self.last_error = HUMAN_ERRORS.get(getattr(exc, "kind", "network"), HUMAN_ERRORS["network"])
-        self.next_retry_s = min(300, 30 * self.fail_count)
+        self.next_retry_s = self._retry_hint_s()
 
     # ---- 同步 ----
     def next_start(self, symbol):
@@ -208,7 +217,7 @@ class Feed:
             # 部分失败：数据照收，但面板要如实说"有几个标的这拍没取到"
             self.fail_count = 0
             self.state = "retrying"
-            self.next_retry_s = 30
+            self.next_retry_s = self._retry_hint_s()
             self.last_success_at = int(self.clock() * 1000)
             self.inserted_last_cycle = inserted
             self.last_error = ("%d/%d 个标的这拍没取到行情（%s），其余照常"

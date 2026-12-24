@@ -80,6 +80,32 @@ class SymbolIsolationTest(unittest.TestCase):
         self.assertNotIn("Traceback", feed.last_error)
         self.assertGreater(feed.next_retry_s, 0)
 
+    def test_partial_failure_retry_hint_equals_real_poll(self):
+        """页面要写"几秒后再试"，那个数必须等于主循环真正的间隔。
+
+        以前部分失败硬写 30 秒，可 --poll 60 时下一拍是 60 秒后，
+        用户等 30 秒没动静就会以为卡死了。
+        """
+        src = SelectiveSource(bad=("BADUSDT",))
+        feed = datafeed.Feed(self.store, ["AAAUSDT", "BADUSDT"], get_json=src,
+                             seed_ms=T0, poll_hint_s=60)
+        feed.sync_once(now_ms=T0 + H * 4)
+        self.assertEqual(feed.next_retry_s, 60)
+
+    def test_retry_hint_falls_back_when_poll_unknown(self):
+        """拿不到 --poll（脚本里手工建 Feed）就退回 30 秒的说法，不能报 0。"""
+        src = SelectiveSource(bad=("BADUSDT",))
+        feed = datafeed.Feed(self.store, ["AAAUSDT", "BADUSDT"], get_json=src, seed_ms=T0)
+        feed.sync_once(now_ms=T0 + H * 4)
+        self.assertEqual(feed.next_retry_s, 30)
+
+    def test_all_bad_also_uses_real_poll(self):
+        src = SelectiveSource(bad=("AAAUSDT", "BBBUSDT"))
+        feed = datafeed.Feed(self.store, ["AAAUSDT", "BBBUSDT"], get_json=src,
+                             seed_ms=T0, poll_hint_s=120)
+        feed.sync_once(now_ms=T0 + H * 4)
+        self.assertEqual(feed.next_retry_s, 120)
+
     def test_all_bad_is_a_real_failure(self):
         src = SelectiveSource(bad=("AAAUSDT", "BBBUSDT"))
         feed = self.make_feed(src, ["AAAUSDT", "BBBUSDT"])

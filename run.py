@@ -75,7 +75,7 @@ class Runner:
 
         # get_json 只为测试留口子：换成假的行情源，就不需要真网络
         self.feed = datafeed.Feed(self.store, list(self.watchlist), base_url=base_url,
-                                  get_json=get_json)
+                                  get_json=get_json, poll_hint_s=poll_seconds)
         if offline:
             self.feed.state = "offline"
             self.feed.last_error = "离线模式：没有联网取行情，页面只显示已缓存的历史数据。"
