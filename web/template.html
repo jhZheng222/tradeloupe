@@ -2,207 +2,401 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>交易放大镜 · TradeLoupe</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TradeLoupe · 纸面交易运行控制台</title>
 <style>
-  :root{
-    --bg:#f7f8fa; --card:#fff; --ink:#1a1d21; --muted:#6b7280; --line:#e5e7eb;
-    --good:#0f9d58; --warn:#b26a00; --bad:#c62828; --accent:#1f6feb; --chip:#eef2f7;
-  }
-  *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--ink);
-       font:15px/1.65 -apple-system,"PingFang SC","Helvetica Neue",Arial,sans-serif}
-  .wrap{max-width:1180px;margin:0 auto;padding:0 20px 64px}
-  header{background:#111;color:#fff}
-  header .wrap{padding:14px 20px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
-  header h1{font-size:18px;margin:0;letter-spacing:.5px}
-  header .tag{font-size:12px;background:#2c2f33;color:#c9d1d9;padding:3px 8px;border-radius:999px}
-  .banner{background:#fff8e1;border-bottom:1px solid #f0e0b0;color:#7a5b00;font-size:13px}
-  .banner .wrap{padding:8px 20px}
-  section{margin-top:26px}
-  h2{font-size:15px;margin:0 0 10px;color:var(--muted);font-weight:600;letter-spacing:.5px}
-  h2 b{color:var(--ink)}
-  .grid{display:grid;gap:12px}
-  .g4{grid-template-columns:repeat(4,1fr)}
-  .g3{grid-template-columns:repeat(3,1fr)}
-  .g2{grid-template-columns:repeat(2,1fr)}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
-  .k{font-size:12px;color:var(--muted);margin-bottom:4px}
-  .v{font-size:22px;font-weight:650;letter-spacing:.3px}
-  .v.sm{font-size:17px}
-  .sub{font-size:12px;color:var(--muted);margin-top:4px}
-  .up{color:var(--good)} .down{color:var(--bad)} .warnc{color:var(--warn)}
-  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-  .dot{width:9px;height:9px;border-radius:50%;display:inline-block}
-  .pill{font-size:12px;background:var(--chip);border-radius:999px;padding:3px 10px;color:#374151}
-  .tabs{display:flex;gap:8px;margin-bottom:12px}
-  .tab{border:1px solid var(--line);background:#fff;border-radius:8px;padding:6px 14px;cursor:pointer;font-size:14px}
-  .tab.on{background:#111;color:#fff;border-color:#111}
-  .q{display:inline-flex;width:16px;height:16px;border-radius:50%;background:var(--chip);color:#4b5563;
-     font-size:11px;align-items:center;justify-content:center;cursor:pointer;margin-left:5px;border:0}
-  .steps{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
-  .step{background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px;position:relative}
-  .step .n{font-size:11px;color:var(--muted)}
-  .step h3{font-size:14px;margin:4px 0 6px}
-  .step p{margin:0;font-size:13px;color:#374151}
-  .step .res{font-size:12px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)}
-  table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden}
-  th,td{padding:9px 10px;text-align:right;font-size:13px;border-bottom:1px solid var(--line);white-space:nowrap}
-  th{background:#fafbfc;color:var(--muted);font-weight:600;font-size:12px}
-  th:first-child,td:first-child{text-align:left}
-  tbody tr:hover{background:#fafcff;cursor:pointer}
-  .detail{background:#fbfcfe;font-size:13px;color:#374151}
-  .detail td{padding:12px 16px;text-align:left;white-space:normal}
-  .cbar{display:flex;height:22px;border-radius:6px;overflow:hidden;margin:8px 0 4px;background:#eee}
-  .cbar span{display:flex;align-items:center;justify-content:center;font-size:11px;color:#fff}
-  .legend{display:flex;gap:14px;font-size:12px;color:var(--muted);flex-wrap:wrap}
-  .legend i{width:10px;height:10px;border-radius:2px;display:inline-block;margin-right:5px}
-  .note{font-size:12px;color:var(--muted);margin-top:8px}
-  .btn{border:1px solid var(--line);background:#fff;border-radius:8px;padding:5px 12px;
-       cursor:pointer;font-size:13px;color:var(--ink)}
-  .btn:hover{background:#f3f4f6}
-  .funnel{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:10px}
-  .fcell{background:#fff;border:1px solid var(--line);border-radius:10px;padding:11px 14px}
-  .fcell .k{font-size:12px;color:var(--muted)}
-  .fcell .v{font-size:20px;font-weight:650}
-  .fcell .sub{margin-top:2px}
-  .tape{display:flex;flex-direction:column;gap:8px}
-  .round{background:#fff;border:1px solid var(--line);border-left:3px solid var(--line);
-         border-radius:10px;padding:10px 14px}
-  .round.win{border-left-color:var(--good)}
-  .round.loss{border-left-color:var(--bad)}
-  .round.open{border-left-color:var(--accent)}
-  .round.blocked{border-left-color:var(--warn)}
-  .round .hd{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--muted)}
-  .round .hd .no{font-weight:700;color:var(--ink)}
-  .round .ln{display:grid;grid-template-columns:70px 1fr;gap:10px;font-size:13px;
-             padding:5px 0;border-bottom:1px dashed #f1f2f4}
-  .round .ln:last-child{border-bottom:0}
-  .round .lb{font-size:12px;color:var(--muted);padding-top:1px}
-  .round .ln.dim{opacity:.55}
-  .round .tiny{font-size:12px;color:var(--muted);display:block;margin-top:2px}
-  @media (max-width:900px){.funnel{grid-template-columns:repeat(2,1fr)}}
-  svg{display:block;width:100%;height:auto}
-  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
-  .chip{border:1px solid var(--line);background:#fff;border-radius:999px;padding:6px 12px;font-size:13px;
-        cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-family:inherit;color:var(--ink)}
-  .chip:hover{background:#f3f4f6}
-  .chip.on{background:#111;color:#fff;border-color:#111}
-  .chip.on:hover{background:#222}
-  .chip .x{font-size:11px;opacity:.55}
-  .chip.busy{border-style:dashed;border-color:var(--accent);color:var(--accent);background:#eef4ff;cursor:progress}
-  .chip.busy .x, .chip.busy.on .x{opacity:.5}
-  .chip.err{border-color:var(--bad);color:var(--bad);background:#fff5f5}
-  .chip.err.on{background:var(--bad);color:#fff;border-color:var(--bad)}
-  .inp{border:1px solid var(--line);border-radius:8px;padding:6px 10px;font-size:13px;width:210px;
-       font-family:inherit;color:var(--ink)}
-  .inp:focus{outline:2px solid #cfe0ff;outline-offset:1px;border-color:var(--accent)}
-  .tip{position:fixed;max-width:300px;background:#111;color:#fff;font-size:12.5px;line-height:1.6;
-       padding:10px 12px;border-radius:8px;z-index:99;display:none;box-shadow:0 6px 24px rgba(0,0,0,.18)}
-  .tip b{color:#ffd479}
-  footer{margin-top:34px;font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:14px}
-  @media (max-width:900px){.g4{grid-template-columns:repeat(2,1fr)}.g3,.g2{grid-template-columns:1fr}.steps{grid-template-columns:1fr 1fr}}
+:root{
+  --bg:#070a0f; --panel:#0e141c; --panel2:#121a24; --line:#1c2632; --line2:#26323f;
+  --ink:#dde6f1; --ink2:#a9b7c8; --muted:#75859a;
+  --accent:#4da3ff; --good:#37d39b; --warn:#f5c451; --bad:#ff5f6d; --violet:#b48bff; --cyan:#38d6e0;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:
+    radial-gradient(1200px 620px at 50% -12%, #11253a 0%, rgba(7,10,15,0) 62%),
+    radial-gradient(700px 400px at 92% 8%, rgba(77,163,255,.07) 0%, rgba(7,10,15,0) 60%),
+    var(--bg);
+  color:var(--ink);
+  font:14px/1.58 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased;
+  min-height:100vh;
+}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+a{color:var(--accent);text-decoration:none}
+.wrap{max-width:1500px;margin:0 auto;padding:0 20px 40px}
+.up{color:var(--good)} .down{color:var(--bad)} .warnc{color:var(--warn)} .mut{color:var(--muted)}
+.k{font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.sub{font-size:12.5px;color:var(--muted);line-height:1.6}
+.note{font-size:12.5px;color:var(--muted);line-height:1.65}
+.tiny{display:block;font-size:11.5px;color:#63748a;margin-top:3px;line-height:1.55}
+.pill{display:inline-block;padding:1px 8px;border:1px solid var(--line2);border-radius:999px;
+  font-size:11.5px;color:var(--ink2);background:rgba(255,255,255,.02)}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);
+  border-radius:12px;padding:14px 16px}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:0 0 8px;
+  box-shadow:0 0 10px currentColor}
+.q{width:16px;height:16px;border-radius:50%;border:1px solid var(--line2);background:transparent;
+  color:var(--muted);font-size:11px;line-height:1;cursor:pointer;padding:0;vertical-align:2px;margin-left:4px}
+.q:hover{color:var(--ink);border-color:var(--accent)}
+
+/* ---------- 顶栏 ---------- */
+header.top{position:sticky;top:0;z-index:20;backdrop-filter:blur(14px);
+  background:linear-gradient(180deg,rgba(8,12,18,.95),rgba(8,12,18,.8));
+  border-bottom:1px solid var(--line)}
+.topin{max-width:1500px;margin:0 auto;padding:12px 20px 10px;
+  display:grid;grid-template-columns:auto auto 1fr auto;gap:18px;align-items:center}
+.brand .logo{font-size:17px;font-weight:700;letter-spacing:.01em}
+.brand .logo span{color:var(--accent)}
+.brand .tag{font-size:11.5px;color:var(--muted);margin-top:1px}
+.paper{border:1px solid rgba(245,196,81,.4);background:rgba(245,196,81,.08);border-radius:8px;
+  padding:4px 10px;text-align:center;line-height:1.2}
+.paper b{display:block;font-size:12.5px;letter-spacing:.14em;color:var(--warn)}
+.paper span{font-size:10.5px;color:rgba(245,196,81,.75)}
+.top .card{border:0;background:transparent;padding:0}
+.heart{min-width:0}
+.heart .v.sm{font-size:13.5px;font-weight:600}
+.clocks{display:flex;gap:22px}
+.clocks>div{text-align:right;white-space:nowrap}
+.clocks b{display:block;font-size:15px;color:var(--ink);margin-top:1px}
+.bannerline{grid-column:1/-1;font-size:11.5px;color:var(--muted);border-top:1px dashed var(--line);
+  padding-top:8px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.bannerline .live{color:var(--good)}
+
+/* 标的行 */
+.pickrow{grid-column:1/-1;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-top:2px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{border:1px solid var(--line2);background:rgba(255,255,255,.02);color:var(--ink2);
+  border-radius:8px;padding:4px 9px;font-size:12px;cursor:pointer;font-family:var(--mono)}
+.chip:hover{border-color:var(--accent);color:var(--ink)}
+.chip.on{background:rgba(77,163,255,.14);border-color:rgba(77,163,255,.5);color:#dbeafe}
+.chip .x{opacity:.55;margin-left:5px}
+.chip.busy{opacity:.6;cursor:progress}
+.chip.err{background:rgba(255,95,109,.12);border-color:rgba(255,95,109,.5);color:#ffd6da}
+.inp{background:#0a1017;border:1px solid var(--line2);border-radius:8px;padding:5px 9px;
+  font-size:12.5px;width:170px;color:var(--ink);font-family:var(--mono)}
+.inp:focus{outline:none;border-color:var(--accent)}
+.btn{background:rgba(255,255,255,.04);border:1px solid var(--line2);color:var(--ink2);
+  border-radius:8px;padding:5px 11px;font-size:12.5px;cursor:pointer;font-family:inherit}
+.btn:hover{border-color:var(--accent);color:var(--ink)}
+
+/* ---------- 器官流水线 ---------- */
+main{max-width:1500px;margin:0 auto;padding:20px}
+.pipewrap{position:relative}
+.flowbar{position:relative;height:2px;margin:0 8px 14px;border-radius:2px;
+  background:linear-gradient(90deg,rgba(77,163,255,0),rgba(77,163,255,.18) 20%,rgba(77,163,255,.18) 80%,rgba(77,163,255,0));
+  overflow:hidden}
+.flowbar::after{content:"";position:absolute;top:-1px;left:-32%;width:32%;height:4px;border-radius:2px;
+  background:linear-gradient(90deg,transparent,rgba(77,163,255,.85),transparent);
+  animation:slide 3.6s linear infinite}
+@keyframes slide{from{left:-32%}to{left:100%}}
+body.offline .flowbar::after{animation:none;opacity:0}
+.pipe{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+.organ{position:relative;background:linear-gradient(180deg,#111924,#0d131a);border:1px solid var(--line);
+  border-radius:12px;padding:11px 12px 12px;min-width:0;transition:border-color .25s,box-shadow .25s,transform .25s}
+.organ .ohead{display:flex;align-items:center;gap:7px;margin-bottom:7px}
+.organ .oidx{width:16px;height:16px;border-radius:5px;background:rgba(255,255,255,.05);
+  color:var(--muted);font-size:10.5px;display:grid;place-items:center;font-family:var(--mono);flex:0 0 16px}
+.organ .oname{font-size:12.5px;font-weight:600;color:var(--ink);white-space:nowrap}
+.organ .olatin{font-size:9.5px;letter-spacing:.1em;color:#556479}
+.organ .odot{margin-left:auto;width:7px;height:7px;border-radius:50%;background:#33414f;flex:0 0 7px}
+.organ .odot[data-s="ok"]{background:var(--good);box-shadow:0 0 9px rgba(55,211,155,.7)}
+.organ .odot[data-s="wait"]{background:var(--warn);box-shadow:0 0 9px rgba(245,196,81,.6)}
+.organ .odot[data-s="bad"]{background:var(--bad);box-shadow:0 0 9px rgba(255,95,109,.6)}
+.organ .onum{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:23px;line-height:1.15;
+  font-weight:600;color:var(--ink);letter-spacing:-.01em}
+.organ .onum small{font-size:11.5px;color:var(--muted);font-weight:400;margin-left:3px}
+.organ .olabel{font-size:11px;color:var(--muted);margin-top:1px;line-height:1.4}
+.organ .onow{margin-top:8px;padding-top:7px;border-top:1px dashed var(--line);font-size:11.5px;
+  color:var(--ink2);line-height:1.5;min-height:36px;word-break:break-word}
+.organ.pulse{border-color:rgba(77,163,255,.75);
+  box-shadow:0 0 0 1px rgba(77,163,255,.35),0 0 26px rgba(77,163,255,.16);transform:translateY(-1px)}
+.organ.pulse .onum{color:#eaf4ff}
+.flash{animation:flash .8s ease-out}
+@keyframes flash{0%{color:#fff;text-shadow:0 0 14px rgba(140,205,255,.85)}100%{text-shadow:none}}
+
+/* ---------- 中部：焦点 + 日志 ---------- */
+.mid{display:grid;grid-template-columns:1.35fr .95fr;gap:14px;margin-top:16px;align-items:start}
+.focus{display:flex;flex-direction:column;gap:12px;min-width:0}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.tab{background:transparent;border:1px solid var(--line);color:var(--ink2);border-radius:9px;
+  padding:6px 12px;font-size:13px;cursor:pointer;font-family:var(--mono)}
+.tab:hover{border-color:var(--line2);color:var(--ink)}
+.tab.on{background:rgba(77,163,255,.12);border-color:rgba(77,163,255,.55);color:#eaf4ff}
+.tab .r{font-size:11.5px;margin-left:6px}
+
+.focuscard{position:relative;overflow:hidden}
+.focuscard::before{content:"";position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(520px 220px at 18% 0%, rgba(77,163,255,.10), transparent 70%)}
+.fhead{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;position:relative}
+.fsym{font-family:var(--mono);font-size:19px;font-weight:700;letter-spacing:-.01em}
+.fstate{font-size:12px;padding:2px 9px;border-radius:999px;border:1px solid}
+.fstate.hold{color:var(--good);border-color:rgba(55,211,155,.45);background:rgba(55,211,155,.1)}
+.fstate.flat{color:var(--muted);border-color:var(--line2);background:rgba(255,255,255,.02)}
+.fstate.warn{color:var(--warn);border-color:rgba(245,196,81,.45);background:rgba(245,196,81,.1)}
+.fstate.bad{color:var(--bad);border-color:rgba(255,95,109,.45);background:rgba(255,95,109,.1)}
+.fprice{margin-left:auto;text-align:right}
+.fprice b{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:29px;font-weight:600;letter-spacing:-.02em}
+.fprice span{display:block;font-size:11.5px;color:var(--muted)}
+.fgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:14px;position:relative}
+.fcell{border-left:2px solid var(--line2);padding-left:9px}
+.fcell .v{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:15px;margin-top:2px}
+.gauge{position:relative;height:48px;margin-top:20px}
+.gauge .track{position:absolute;left:0;right:0;top:20px;height:6px;border-radius:3px;
+  background:linear-gradient(90deg,rgba(255,95,109,.35),rgba(255,255,255,.08) 45%,rgba(55,211,155,.35))}
+.gauge .line{position:absolute;top:13px;width:2px;height:20px;background:var(--ink2)}
+.gauge .px{position:absolute;top:15px;width:10px;height:10px;border-radius:50%;background:var(--accent);
+  box-shadow:0 0 12px rgba(77,163,255,.9);margin-left:-5px}
+.gauge .lb{position:absolute;font-size:10.5px;color:var(--muted);font-family:var(--mono);
+  transform:translateX(-50%);white-space:nowrap}
+.gauge .lb-line{top:33px}
+.gauge .lb-px{top:0;color:#cfe3ff!important}
+.faction{margin-top:16px;padding:10px 12px;border-radius:9px;background:rgba(77,163,255,.07);
+  border:1px solid rgba(77,163,255,.22);font-size:13.5px;position:relative}
+.faction b{color:#dbeafe}
+
+/* 四步链 */
+.steps{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.step{background:linear-gradient(180deg,#101823,#0c1219);border:1px solid var(--line);
+  border-radius:11px;padding:11px 12px}
+.step .n{font-size:10.5px;letter-spacing:.1em;color:#5f7086;font-family:var(--mono)}
+.step h3{margin:3px 0 7px;font-size:13px;font-weight:600}
+.step p{margin:0 0 7px;font-size:12.5px;color:var(--ink2);line-height:1.6}
+.step .res{font-size:12px;padding:5px 8px;border-radius:7px;background:rgba(255,255,255,.03);
+  border:1px solid var(--line);line-height:1.5}
+.step .res.up{color:var(--good);border-color:rgba(55,211,155,.35);background:rgba(55,211,155,.08)}
+.step .res.down{color:var(--bad);border-color:rgba(255,95,109,.35);background:rgba(255,95,109,.08)}
+
+/* 日志流 */
+.logpanel{display:flex;flex-direction:column;min-height:540px;max-height:840px;padding:0;overflow:hidden}
+.loghead{display:flex;align-items:center;gap:9px;padding:11px 14px;border-bottom:1px solid var(--line)}
+.loghead .t{font-size:12.5px;font-weight:600}
+.loghead .livebadge{margin-left:auto;font-size:10.5px;letter-spacing:.1em;color:var(--good);
+  border:1px solid rgba(55,211,155,.35);border-radius:999px;padding:1px 8px}
+.loghead .livebadge::before{content:"";display:inline-block;width:5px;height:5px;border-radius:50%;
+  background:var(--good);margin-right:5px;vertical-align:1px;animation:blink 1.8s infinite}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.25}}
+.scanline{padding:9px 14px;border-bottom:1px solid var(--line);background:rgba(77,163,255,.04);
+  font-size:12px;color:var(--ink2);line-height:1.55}
+.scanline b{color:var(--ink);font-family:var(--mono)}
+.loglist{flex:1;overflow-y:auto;padding:4px 0 10px;scrollbar-width:thin}
+.loglist::-webkit-scrollbar{width:8px}
+.loglist::-webkit-scrollbar-thumb{background:#1e2a37;border-radius:4px}
+.ev{display:grid;grid-template-columns:58px 44px 1fr;gap:9px;padding:7px 14px;
+  border-bottom:1px solid rgba(28,38,50,.6);animation:evIn .4s ease-out;font-size:12.5px}
+@keyframes evIn{from{opacity:0;transform:translateY(-7px)}to{opacity:1;transform:none}}
+.ev .t{font-family:var(--mono);font-size:11px;color:#5f7086;padding-top:2px}
+.ev .tag{font-size:10.5px;text-align:center;border-radius:5px;padding:1px 0;height:17px;line-height:15px;
+  border:1px solid;align-self:start}
+.ev .tx{color:var(--ink2);line-height:1.55;word-break:break-word}
+.ev .tx .sym{font-family:var(--mono);color:var(--ink);font-weight:600;margin-right:5px}
+.ev.k-bar .tag{color:var(--cyan);border-color:rgba(56,214,224,.35);background:rgba(56,214,224,.08)}
+.ev.k-signal .tag{color:var(--warn);border-color:rgba(245,196,81,.4);background:rgba(245,196,81,.1)}
+.ev.k-pass .tag{color:var(--good);border-color:rgba(55,211,155,.4);background:rgba(55,211,155,.1)}
+.ev.k-block .tag{color:var(--bad);border-color:rgba(255,95,109,.4);background:rgba(255,95,109,.1)}
+.ev.k-fill .tag{color:var(--accent);border-color:rgba(77,163,255,.4);background:rgba(77,163,255,.12)}
+.ev.k-exit .tag{color:var(--violet);border-color:rgba(180,139,255,.4);background:rgba(180,139,255,.1)}
+.ev.k-boot .tag{color:var(--ink2);border-color:var(--line2);background:rgba(255,255,255,.03)}
+.ev.k-error .tag{color:var(--bad);border-color:rgba(255,95,109,.4);background:rgba(255,95,109,.1)}
+.ev.k-signal .tx,.ev.k-fill .tx{color:#e8eef7}
+.logempty{padding:26px 16px;text-align:center;color:var(--muted);font-size:12.5px;line-height:1.75}
+.logfoot{padding:8px 14px;border-top:1px solid var(--line);font-size:11px;color:#5f7086;line-height:1.55}
+
+/* 历史证据 */
+details.hist{margin-top:20px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.012)}
+details.hist>summary{cursor:pointer;padding:13px 16px;font-size:13px;font-weight:600;color:var(--ink2);
+  list-style:none;display:flex;align-items:center;gap:10px}
+details.hist>summary::-webkit-details-marker{display:none}
+details.hist>summary::before{content:"▸";color:var(--muted);font-size:11px}
+details.hist[open]>summary::before{content:"▾"}
+details.hist>summary .pill{margin-left:auto;font-weight:400}
+.histbody{padding:0 16px 18px;display:flex;flex-direction:column;gap:16px}
+.sect h2{font-size:13px;font-weight:600;margin:0 0 8px;color:var(--ink)}
+.sect h2 .sub{font-weight:400;margin-left:8px}
+.funnel{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.fcell2{background:rgba(255,255,255,.02);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.fcell2 .v{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:20px;font-weight:600;margin-top:2px}
+.tape{display:flex;flex-direction:column;gap:8px}
+.round{background:rgba(255,255,255,.02);border:1px solid var(--line);border-left:2px solid var(--line2);
+  border-radius:9px;padding:9px 12px}
+.round.win{border-left-color:var(--good)} .round.loss{border-left-color:var(--bad)}
+.round.open{border-left-color:var(--accent)} .round.blocked{border-left-color:var(--warn)}
+.round .hd{display:flex;gap:10px;align-items:center;font-size:11.5px;color:var(--muted);flex-wrap:wrap}
+.round .hd .no{font-family:var(--mono);color:var(--ink2)}
+.round .ln{display:grid;grid-template-columns:78px 1fr;gap:10px;font-size:12.5px;margin-top:6px;
+  color:var(--ink2);line-height:1.6}
+.round .ln .lb{color:#5f7086;font-size:11.5px;padding-top:1px}
+.round .ln.dim{opacity:.6}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th{text-align:left;font-weight:600;color:var(--muted);font-size:11px;letter-spacing:.06em;
+  text-transform:uppercase;padding:6px 8px;border-bottom:1px solid var(--line)}
+td{padding:7px 8px;border-bottom:1px solid rgba(28,38,50,.7);color:var(--ink2);vertical-align:top}
+tbody tr[data-i]{cursor:pointer}
+tbody tr[data-i]:hover{background:rgba(77,163,255,.05)}
+th:nth-child(n+4),td:nth-child(n+4){text-align:right}
+.cbar{display:flex;height:16px;border-radius:4px;overflow:hidden;margin:6px 0 8px;font-size:10.5px}
+.cbar span{display:grid;place-items:center;color:#0b0f14;font-weight:600;white-space:nowrap}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);margin-bottom:6px}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
+.g3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.g4{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+footer{margin-top:24px;padding-top:14px;border-top:1px solid var(--line);font-size:11.5px;
+  color:var(--muted);line-height:1.7}
+.tip{position:fixed;max-width:310px;background:#0d141d;color:var(--ink);font-size:12.5px;line-height:1.65;
+  padding:10px 12px;border-radius:9px;z-index:99;display:none;border:1px solid var(--line2);
+  box-shadow:0 10px 34px rgba(0,0,0,.55)}
+.tip b{color:var(--warn)}
+body.offline .logpanel{min-height:0;max-height:none}
+body.offline .livebadge{color:var(--muted);border-color:var(--line2)}
+body.offline .livebadge::before{background:var(--muted);animation:none}
+
+@media (max-width:1240px){
+  .pipe{grid-template-columns:repeat(3,1fr)}
+  .mid{grid-template-columns:1fr}
+  .steps{grid-template-columns:1fr 1fr}
+  .fgrid{grid-template-columns:repeat(2,1fr)}
+}
+@media (max-width:760px){
+  .topin{grid-template-columns:auto 1fr;gap:10px}
+  .clocks{grid-column:1/-1;justify-content:space-between;gap:10px}
+  .clocks>div{text-align:left}
+  .pipe{grid-template-columns:repeat(2,1fr)}
+  .steps{grid-template-columns:1fr}
+  .funnel{grid-template-columns:repeat(2,1fr)}
+  main{padding:14px}
+  .wrap{padding:0 12px 30px}
+}
 </style>
 </head>
 <body>
-<header><div class="wrap">
-  <h1>交易放大镜 · TradeLoupe</h1>
-  <span class="tag">把每一笔交易放大到新手看得懂</span>
-  <span class="tag" id="vertag">v0.7 · 风控检查说真话</span>
-</div></header>
-<div class="banner"><div class="wrap" id="banner">模拟盘 · 历史回测快照 · 非投资建议</div></div>
-
-<div class="wrap">
-  <section>
-    <h2>现在有没有事 <span class="sub" id="gen"></span></h2>
-    <div class="grid g4" id="layer1"></div>
-  </section>
-
-  <section>
-    <h2>为什么是这样 <span class="sub">最近一次决策，四步走完</span></h2>
-    <div class="card" id="pickwrap" style="margin-bottom:12px">
-      <div class="row" style="justify-content:space-between">
-        <div class="row"><span class="k" style="margin:0">扫描标的</span><span class="pill" id="pickcount">—</span></div>
-        <span class="note" style="margin:0" id="pickhint">点一下加入或移出；新加的会先补历史行情</span>
-      </div>
+<header class="top">
+  <div class="topin">
+    <div class="brand">
+      <div class="logo">Trade<span>Loupe</span></div>
+      <div class="tag">纸面交易运行控制台 · 4h · 只做多</div>
+    </div>
+    <div class="paper"><b>PAPER</b><span>不接真钱</span></div>
+    <div class="heart" id="statuscard"></div>
+    <div class="clocks">
+      <div><span class="k">上次扫描</span><b class="num" id="lastScanAgo">—</b></div>
+      <div><span class="k">下一拍</span><b class="num" id="cdNext">—</b></div>
+      <div><span class="k">下一根 4h 收盘</span><b class="num" id="cdBar">—</b></div>
+    </div>
+    <div class="bannerline">
+      <span id="banner">模拟盘 · 加载中…</span>
+      <span class="pill" id="vertag">v0.8 · 活着的运行控制台</span>
+      <span id="gen"></span>
+    </div>
+    <div class="pickrow">
+      <span class="k" style="margin:0">扫描标的</span><span class="pill" id="pickcount">—</span>
       <div class="chips" id="pickchips"></div>
-      <div class="row" id="pickaddrow" style="margin-top:10px">
+      <div class="row" id="pickaddrow">
         <input class="inp" id="pickinput" placeholder="如 SOLUSDT，回车即加" autocomplete="off" spellcheck="false">
         <button class="btn" id="pickadd">添加</button>
-        <span class="note" style="margin:0" id="pickmsg"></span>
+      </div>
+      <span class="note" id="pickhint" style="margin:0"></span>
+      <span class="note" id="pickmsg" style="margin:0"></span>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="pipewrap">
+    <div class="flowbar"></div>
+    <div class="pipe" id="organs"></div>
+  </section>
+
+  <section class="mid">
+    <div class="focus">
+      <div class="tabs" id="tabs"></div>
+      <div class="card focuscard" id="focusBody"></div>
+      <div class="steps" id="steps"></div>
+      <div class="card"><div class="k">最近一个空仓日：为什么没动手</div>
+        <div id="emptyday" style="font-size:13px;margin-top:4px"></div></div>
+    </div>
+    <aside class="logpanel card">
+      <div class="loghead">
+        <span class="t">实时事件流</span>
+        <span class="pill" id="logcount">0 条</span>
+        <span class="livebadge" id="loglive">LIVE</span>
+      </div>
+      <div class="scanline" id="scanline">等第一拍扫描…</div>
+      <div class="loglist" id="loglist"></div>
+      <div class="logfoot" id="logfoot">只在真的发生变化时记一条：新 K 线 / 信号 / 放行 / 拦下 / 成交 / 平仓。没变化就不刷屏 —— 上面的"第 N 拍"照样每拍更新。</div>
+    </aside>
+  </section>
+
+  <details class="hist" id="hist">
+    <summary>历史证据 · 曲线、漏斗、归因、逐笔成本<span class="pill" id="histpill">收起来的，不影响上面的实时视图</span></summary>
+    <div class="histbody">
+      <div class="sect">
+        <h2>净值与回撤 <span class="sub">策略 vs 买入持有</span></h2>
+        <div class="card">
+          <div class="legend">
+            <span><i style="background:#4da3ff"></i>策略净值</span>
+            <span><i style="background:#7b8a9d"></i>买入持有</span>
+            <span><i style="background:#7a2b34"></i>回撤</span>
+            <span class="note" id="ddmax"></span>
+          </div>
+          <div id="chart"></div>
+        </div>
+      </div>
+
+      <div class="sect">
+        <h2>从扫描到平仓 <span class="sub" id="taperule"></span></h2>
+        <div class="row" style="margin-bottom:10px">
+          <button class="btn" id="taperefresh">刷新一次</button>
+          <span class="note" id="tapemsg" style="margin-top:0">这里不会自己滚动；要看最新的，点左边。</span>
+        </div>
+        <div class="funnel" id="funnel"></div>
+        <div class="card" id="byexit" style="margin:12px 0"></div>
+        <div class="tape" id="tape"></div>
+        <div class="card" style="margin-top:12px" id="scansample"></div>
+        <div class="note" style="margin-top:10px">
+          这里只列"有动作"的轮次：出了信号、或者被拦下。中间没触发信号的 K 线不进清单，
+          免得页面变成刷屏日志 —— 最近一根没触发的样本单独放在上面那张卡里。
+          "扫描"是"每根收盘都问一次策略"；开头几根指标还没热起来，问过了但没有数字可比。
+          买入那一刻没有盈亏，只有成交金额和手续费；<b>正负号只出现在平仓净额（已落袋）和浮动盈亏（未卖出）上</b>。
+        </div>
+      </div>
+
+      <div class="sect">
+        <h2>这笔怎么来的 <span class="sub">点任意一行看当时的判断和成本拆解</span></h2>
+        <div id="trades"></div>
+        <div class="card" style="margin-top:12px">
+          <div class="k">成本汇总</div>
+          <div id="costsum"></div>
+        </div>
       </div>
     </div>
-    <div class="tabs" id="tabs"></div>
-    <div class="card" style="margin-bottom:10px">
+  </details>
+
+  <div class="sect" style="margin-top:16px">
+    <div class="card">
       <div class="row"><b id="stratlabel"></b><span class="pill" id="stratparams"></span>
         <span class="pill">策略可插拔：换一个文件即可</span></div>
-      <div class="note" id="stratrules"></div>
+      <div class="note" id="stratrules" style="margin-top:4px"></div>
     </div>
-    <div class="steps" id="steps"></div>
-    <div class="card" style="margin-top:12px">
-      <div class="k">最近一个空仓日：为什么没动手</div>
-      <div id="emptyday" style="font-size:14px"></div>
-    </div>
-  </section>
-
-  <section>
-    <h2>净值与回撤 <span class="sub">策略 vs 买入持有</span></h2>
-    <div class="card">
-      <div class="legend">
-        <span><i style="background:#1f6feb"></i>策略净值</span>
-        <span><i style="background:#9ca3af"></i>买入持有</span>
-        <span><i style="background:#f0b3b3"></i>回撤</span>
-        <span class="note" id="ddmax"></span>
-      </div>
-      <div id="chart"></div>
-    </div>
-  </section>
-
-  <section>
-    <h2>从扫描到平仓 <span class="sub" id="taperule"></span></h2>
-    <div class="row" style="margin-bottom:10px">
-      <button class="btn" id="taperefresh">刷新一次</button>
-      <span class="note" id="tapemsg" style="margin-top:0">页面不会自动滚动这里的内容；要看最新的，点一下左边。</span>
-    </div>
-    <div class="funnel" id="funnel"></div>
-    <div class="card" id="byexit" style="margin-bottom:10px"></div>
-    <style>
-      #byexit table{width:100%;table-layout:fixed}
-      #byexit th:first-child,#byexit td:first-child{width:32%}
-      #byexit th:nth-child(2),#byexit td:nth-child(2){width:9%}
-      #byexit th:nth-child(3),#byexit td:nth-child(3){width:15%}
-      #byexit th:nth-child(n+4),#byexit td:nth-child(n+4){text-align:right}
-    </style>
-    <div class="tape" id="tape"></div>
-    <div class="card" style="margin-top:12px" id="scansample"></div>
-    <div class="note">
-      这里只列"有动作"的轮次：出了信号、或者被拦下。中间那些没触发信号的 K 线不进清单，
-      以免页面变成刷屏的日志 —— 最近一根没触发的样本单独放在上面那张卡里。
-      "扫描"是"每根收盘都问了一次策略"；开头几根指标还没热起来，问过了但没有数字可比，单独注在格子里。
-      买入那一刻没有盈亏，只有成交金额和手续费；<b>正负号只出现在平仓净额（已落袋）和浮动盈亏（未卖出）上</b>。
-    </div>
-  </section>
-
-  <section>
-    <h2>这笔怎么来的 <span class="sub">点任意一行看当时的判断和成本拆解</span></h2>
-    <div id="trades"></div>
-    <div class="card" style="margin-top:12px">
-      <div class="k">成本汇总</div>
-      <div id="costsum"></div>
-    </div>
-  </section>
+  </div>
 
   <footer>
-    数据：Binance 公开 4h K 线（本地缓存，非实时）｜成本假设：手续费 0.1%/边、滑点 2bp/边<br>
-    本项目是教学与工程练习，不构成投资建议；所有数字均为历史模拟，不代表未来表现。
+    数据：Binance 公开 4h K 线（本地缓存）｜成本假设：手续费 0.1%/边、滑点 2bp/边<br>
+    TradeLoupe 只做纸面模拟，不接真钱、不下真单，不构成投资建议；所有数字均为历史模拟，不代表未来表现。
     <span id="footmeta"></span>
   </footer>
-</div>
+</main>
 
 <div class="tip" id="tip"></div>
 <script id="payload" type="application/json">__DATA_JSON__</script>
 <script>
 let DATA = JSON.parse(document.getElementById("payload").textContent || "null");
-let LIVE = false, LIVE_STATUS = null, missCount = 0;
+let LIVE = false, LIVE_STATUS = null, ACT = null, missCount = 0, actMiss = 0;
+let current = null;
+let SYMS = null;          // GET /api/symbols 的结果：可选目录、当前选择、下载进度
+let pickBusy = false;
+
 const GLOSSARY = {
   "净值":"账户里所有钱（现金 + 持仓市值）。起点 10,000，看它变大还是变小。",
   "累计收益":"净值相对起点的涨跌。负号就是亏了。",
@@ -215,14 +409,40 @@ const GLOSSARY = {
   "Donchian 通道":"过去 N 根 K 线的最高价/最低价。收盘价冲过 N 根最高价，就算'突破'。",
   "交易次数":"一共开平仓多少次。次数太少（比如个位数）结论不可信，太多则手续费吃掉收益。"
 };
-const ORDER = ["净值","累计收益","最大回撤","胜率","盈亏比","手续费","滑点","ATR","Donchian 通道","交易次数"];
 const fmtPct = v => (v*100).toFixed(2)+"%";
 const fmtSigned = v => (v>=0?"+":"")+(v*100).toFixed(2)+"%";
 const cls = v => v>=0 ? "up" : "down";
-const esc = s => String(s).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const dt = ms => { const d=new Date(ms); const p=n=>String(n).padStart(2,"0");
-  return d.getFullYear()+"-"+p(d.getMonth()+1)+"-"+p(d.getDate())+" "+p(d.getHours())+":"+p(d.getMinutes()); };
+const esc = s => String(s==null?"":s).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const p2 = n => String(n).padStart(2,"0");
+const dt = ms => { const d=new Date(ms);
+  return d.getFullYear()+"-"+p2(d.getMonth()+1)+"-"+p2(d.getDate())+" "+p2(d.getHours())+":"+p2(d.getMinutes()); };
 const dtShort = ms => dt(ms).slice(0,10);
+const hms = ms => { const d=new Date(ms); return p2(d.getHours())+":"+p2(d.getMinutes())+":"+p2(d.getSeconds()); };
+const px2 = v => (v==null? "—" : v.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}));
+const sgn2 = v => (v>0?"+":"") + v.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v));
+
+function fmtDur(ms){
+  const s = Math.max(0, Math.round(ms/1000));
+  if(s < 60) return s + " 秒";
+  const m = Math.floor(s/60), r = s%60;
+  if(m < 60) return m + " 分 " + p2(r) + " 秒";
+  const h = Math.floor(m/60);
+  return h + " 时 " + p2(m%60) + " 分";
+}
+function agoText(ms){
+  if(ms == null) return "—";
+  const s = Math.max(0, ms/1000);
+  if(s < 60) return Math.round(s) + " 秒前";
+  if(s < 3600) return Math.round(s/60) + " 分钟前";
+  return (s/3600).toFixed(1) + " 小时前";
+}
+function ageText(minutes){
+  if(minutes==null) return "—";
+  if(minutes<60) return minutes.toFixed(0)+" 分钟";
+  if(minutes<48*60) return (minutes/60).toFixed(1)+" 小时";
+  return (minutes/1440).toFixed(1)+" 天";
+}
 
 const tip = document.getElementById('tip');
 function showTip(evt, term){
@@ -230,7 +450,7 @@ function showTip(evt, term){
   tip.innerHTML = "<b>"+esc(term)+"</b><br>"+esc(txt);
   tip.style.display = "block";
   const r = evt.target.getBoundingClientRect();
-  tip.style.left = Math.min(window.innerWidth-320, r.left) + "px";
+  tip.style.left = Math.min(window.innerWidth-330, r.left) + "px";
   tip.style.top = (r.bottom + 8 + window.scrollY) + "px";
 }
 function hideTip(){ tip.style.display="none"; }
@@ -254,10 +474,7 @@ function areaPath(vals, w, h, pad, lo, hi){
   return p + "L"+(w-pad).toFixed(1)+","+(h-pad).toFixed(1)+"L"+pad+","+(h-pad).toFixed(1)+"Z";
 }
 
-let current = null;
-let SYMS = null;          // GET /api/symbols 的结果：可选目录、当前选择、下载进度
-let pickBusy = false;
-
+/* ================= 标的（自选） ================= */
 function pickData(){
   const fallback = {
     catalog: [],
@@ -284,8 +501,7 @@ function renderPick(){
   document.getElementById('pickcount').textContent = wl.length + " / " + (p.max || 8) + " 个";
 
   if(!LIVE){
-    el.innerHTML = `<div class="note" style="margin:0">离线快照里只有 ${esc(wl.join("、") || "—")}。
-      运行 <b>python3 run.py</b> 打开 live 页后，这里可以自己加标的（任意 USDT 现货对，最多 ${p.max || 8} 个）。</div>`;
+    el.innerHTML = `<span class="note" style="margin:0">离线快照里只有 ${esc(wl.join("、") || "—")}。</span>`;
     document.getElementById('pickaddrow').style.display = 'none';
     document.getElementById('pickhint').textContent = '';
     return;
@@ -293,29 +509,28 @@ function renderPick(){
   document.getElementById('pickaddrow').style.display = '';
   document.getElementById('pickhint').textContent = "点一下加入或移出；新加的会先补历史行情";
 
-  // 「正在补历史行情」那句在数据到位后要改口，不能一直挂着
   const msgEl = document.getElementById('pickmsg');
   if(msgEl && !pending.length && wl.length && wl.every(x => ready.indexOf(x) >= 0)
      && msgEl.textContent.indexOf("正在补历史行情") >= 0){
-    msgEl.textContent = "新标的的历史行情已经到位，点上面的标的看它的账。";
+    msgEl.textContent = "新标的的历史行情已经到位。";
   }
 
   const list = (p.catalog || []).slice();
-  wl.forEach(x => { if(list.indexOf(x) < 0) list.push(x); });   // 自定义加进来的也显示
+  wl.forEach(x => { if(list.indexOf(x) < 0) list.push(x); });
 
   el.innerHTML = list.map(sym=>{
     const on = wl.indexOf(sym) >= 0;
     const busy = on && pending.indexOf(sym) >= 0;
     const bad = on && !!errors[sym];
     const offlineOne = on && !busy && !bad && ready.indexOf(sym) < 0;
-    const cls = "chip" + (on?" on":"") + (busy?" busy":"") + (bad?" err":"") + (offlineOne?" busy":"");
+    const kls = "chip" + (on?" on":"") + (busy?" busy":"") + (bad?" err":"") + (offlineOne?" busy":"");
     const title = bad ? errors[sym]
       : busy ? "正在补历史行情，下好会自动出现在页面上"
       : offlineOne ? "还没有数据，正在补历史行情"
       : on ? "点一下从扫描里移出" : "点一下加入扫描";
     const mark = (busy || offlineOne) ? "<span class='x'>…</span>" : (on ? "<span class='x'>×</span>" : "");
-    return `<button class="${cls}" data-sym="${sym}" title="${esc(title)}">${esc(sym.replace("USDT",""))}
-      <span style="font-size:11px;opacity:.6">/USDT</span>${mark}</button>`;
+    return `<button class="${kls}" data-sym="${sym}" title="${esc(title)}">${esc(sym.replace("USDT",""))}
+      <span style="font-size:10.5px;opacity:.55">/USDT</span>${mark}</button>`;
   }).join("");
 
   el.querySelectorAll('.chip').forEach(b=>{
@@ -354,7 +569,7 @@ async function submitSymbols(list){
     });
     let obj = null;
     try{ obj = await r.json(); }catch(e){ obj = null; }
-    if(obj && obj.watchlist) SYMS = obj;          // 失败时后端返回的是"原来的列表"，等于回滚
+    if(obj && obj.watchlist) SYMS = obj;
     if(!r.ok) setPickMsg((obj && (obj.error || obj.hint)) || "这次没改成，稍后再试", true);
     else setPickMsg((obj && obj.message) || "已更新");
     renderPick();
@@ -374,99 +589,262 @@ function symbolsChanged(st){
       || JSON.stringify(st.symbol_errors || {}) !== JSON.stringify(SYMS.errors || {});
 }
 
-// 把一份 /api/status 落到页面上：新标的补完行情后自己长出一个 tab，不用手动刷新
 async function applyStatus(st){
   LIVE_STATUS = st; LIVE = true;
   if(!DATA) return;
   const want = (st.symbols || []).join(",");
   const have = Object.keys(DATA.symbols || {}).join(",");
   if(want && want !== have){
-    await new Promise(r => setTimeout(r, 600));   // 给后端一次重算的时间
+    await new Promise(r => setTimeout(r, 600));
     await loadState();
   }
   if(symbolsChanged(st)) await loadSymbols();
 }
 
-// 标的变了就让快照跟上：页面上少一个/多一个 tab，不需要用户手动刷新
 async function syncState(){
   try{
     await applyStatus(await getJson('/api/status'));
   }catch(e){ /* 下一轮再试 */ }
 }
 
-function renderTabs(){
-  document.getElementById('tabs').innerHTML = Object.entries(DATA.symbols).map(([sym,s])=>{
-    const on = sym===current ? " on":"";
-    return '<button class="tab'+on+'" data-sym="'+sym+'">'+sym.replace("USDT","/USDT")+
-      ' <span class="'+(s.metrics.total_return>=0?"up":"down")+'">'+fmtSigned(s.metrics.total_return)+'</span></button>';
-  }).join("");
-  document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{ current=b.dataset.sym; render(); });
-}
-
+/* ================= 顶部状态 ================= */
 const LIGHT = {"green":"var(--good)","yellow":"var(--warn)","red":"var(--bad)"};
 
-function ageText(minutes){
-  if(minutes==null) return "—";
-  if(minutes<60) return minutes.toFixed(0)+" 分钟";
-  if(minutes<48*60) return (minutes/60).toFixed(1)+" 小时";
-  return (minutes/1440).toFixed(1)+" 天";
-}
-
 function statusInner(){
-  // 后台在跑：灯由 /api/status 决定
   if(LIVE && LIVE_STATUS){
     const st = LIVE_STATUS;
     const label = st.light==="green" ? "正常"
       : st.state==="offline" ? "还没拿到行情数据" : "注意：行情没更新";
-    return `<div class="card" id="statuscard"><div class="k">数据状态</div>
-      <div class="v sm row"><span class="dot" style="background:${LIGHT[st.light]||"var(--warn)"}"></span>${label}</div>
+    return `<div class="card" id="statuscard"><div class="row" style="gap:8px">
+        <span class="dot" style="background:${LIGHT[st.light]||"var(--warn)"};color:${LIGHT[st.light]||"var(--warn)"}"></span>
+        <span class="v sm" style="font-size:13.5px;font-weight:600">${label}</span>
+        <span class="pill">${esc(st.mode||"paper")}</span></div>
       <div class="sub">最后一根 4h K 线 ${st.last_bar_ts?dt(st.last_bar_ts):"—"}，距今 ${ageText(st.stale_minutes)}</div>
-      ${st.message? '<div class="sub warnc" style="margin-top:4px">'+esc(st.message)+'</div>':''}
-      <div class="sub">后台心跳 ${dt(st.heartbeat_at)}（每 ${st.poll_seconds||60} 秒一次）</div></div>`;
+      ${st.message? '<div class="sub warnc" style="margin-top:2px">'+esc(st.message)+'</div>':''}
+    </div>`;
   }
-  // 双击文件打开（离线演示）
-  const s = DATA.symbols[current];
+  if(!DATA) return `<div class="card" id="statuscard"><div class="sub">正在连接本地后台…</div></div>`;
+  const s = DATA.symbols[current] || DATA.symbols[Object.keys(DATA.symbols)[0]];
   const lastTs = s.equity[s.equity.length-1][0];
   const ageH = (DATA.meta.generated_at - lastTs)/3600000;
-  const state = ageH<=24 ? ["正常","var(--good)"] : ageH<=96 ? ["注意：数据不是最新的","var(--warn)"] : ["离线演示数据","var(--bad)"];
-  return `<div class="card" id="statuscard"><div class="k">数据状态</div>
-      <div class="v sm row"><span class="dot" style="background:${state[1]}"></span>${state[0]}</div>
-      <div class="sub">最后一根 4h K 线 ${dt(lastTs)}，距今 ${ageH<24?ageH.toFixed(1)+" 小时":Math.round(ageH/24)+" 天"}</div>
-      <div class="sub">这是双击打开的静态快照；要实时数据请运行 python3 run.py</div></div>`;
+  const state = ageH<=24 ? ["离线快照 · 数据还算新","var(--good)"]
+              : ageH<=96 ? ["离线快照 · 数据不是最新的","var(--warn)"]
+              : ["离线快照 · 演示数据","var(--bad)"];
+  return `<div class="card" id="statuscard"><div class="row" style="gap:8px">
+      <span class="dot" style="background:${state[1]};color:${state[1]}"></span>
+      <span style="font-size:13.5px;font-weight:600">${state[0]}</span></div>
+    <div class="sub">最后一根 4h K 线 ${dt(lastTs)}，距今 ${ageH<24?ageH.toFixed(1)+" 小时":Math.round(ageH/24)+" 天"}</div>
+    <div class="sub">双击打开的静态页面：数字是真的，但不会动。</div></div>`;
 }
 
-function renderLayer1(){
-  const s = DATA.symbols[current], m = s.metrics;
-  const posTxt = s.last_decision.has_position
-    ? "持有中 · 成本 "+s.last_decision.entry_px.toFixed(2)
-    : "空仓";
-  document.getElementById('layer1').innerHTML = statusInner() + `
-    <div class="card"><div class="k">当前仓位${qmark("净值")}</div>
-      <div class="v sm">${posTxt}</div>
-      <div class="sub">${s.last_decision.has_position? "浮动 "+(s.last_decision.unrealized_pct>=0?"+":"")+(s.last_decision.unrealized_pct*100).toFixed(2)+"%" : "没有持仓，所以不计浮动盈亏"}</div></div>
-    <div class="card"><div class="k">净值${qmark("累计收益")}</div>
-      <div class="v">${m.final.toLocaleString(undefined,{maximumFractionDigits:0})}</div>
-      <div class="sub ${cls(m.total_return)}">累计 ${fmtSigned(m.total_return)}（起点 ${m.initial.toLocaleString()}）</div>
-      <div class="sub">在场时间仅 ${(m.exposure*100).toFixed(0)}%，其余时间空仓</div></div>
-    <div class="card"><div class="k">最大回撤${qmark("最大回撤")}</div>
-      <div class="v down">${fmtPct(m.max_dd)}</div>
-      <div class="sub">买入持有同期 ${fmtSigned(m.buy_hold)}</div></div>`;
+/* ================= 六个器官 ================= */
+const ORGAN_DEFS = [
+  {id:"scan",  idx:1, name:"扫描行情", latin:"SCAN"},
+  {id:"signal",idx:2, name:"策略信号", latin:"SIGNAL"},
+  {id:"screen",idx:3, name:"可交易筛选", latin:"SCREEN"},
+  {id:"exec",  idx:4, name:"模拟执行", latin:"EXEC"},
+  {id:"pos",   idx:5, name:"持仓与平仓", latin:"POSITION"},
+  {id:"book",  idx:6, name:"账本", latin:"LEDGER"}
+];
+
+function organFacts(){
+  const s = DATA ? (DATA.symbols[current] || DATA.symbols[Object.keys(DATA.symbols)[0]]) : null;
+  const d = s ? s.last_decision : {};
+  const m = s ? s.metrics : {};
+  const f = (s && s.tape && s.tape.funnel) ? s.tape.funnel : null;
+  const act = ACT || {};
+  const newBars = (act.new_bars==null) ? null : act.new_bars;
+  const posCount = (LIVE_STATUS && LIVE_STATUS.positions)
+    ? Object.keys(LIVE_STATUS.positions).filter(k=>LIVE_STATUS.positions[k].has_position).length : null;
+  const rs = d.risk_state;
+  const nowSig = d.has_position
+    ? (d.exit_line!=null ? "持仓中：看离场线 " + px2(d.exit_line) : "持仓中")
+    : d.signal ? "触发成立：收盘过了前 20 根最高" : "未触发：还没突破";
+
+  return {
+    scan: {
+      num: f ? f.scanned.toLocaleString() : "—", unit: "根",
+      label: "当前标的累计问过策略的 4h K 线",
+      now: (newBars!=null && newBars>0) ? "本拍新增 " + newBars + " 根 K 线，已入库"
+         : (LIVE ? "本拍没有新 K 线，等下一根收盘" : "离线快照：不会自己扫"),
+      light: LIVE ? ((LIVE_STATUS && LIVE_STATUS.light==="red") ? "bad" : "ok") : "none"
+    },
+    signal: {
+      num: f ? String(f.signals) : "—", unit: "次",
+      label: "当前标的累计出过的买入信号",
+      now: nowSig,
+      light: d.has_position ? "none" : (d.signal ? "ok" : "none")
+    },
+    screen: {
+      num: f ? String(f.blocked) : "—", unit: "次",
+      label: "当前标的：风控拦下（另放行 " + (f?f.bought:"—") + " 次）",
+      now: rs==="blocked" ? "拦下：" + (d.risk_note||d.risk_code||"")
+         : rs==="pass" ? "通过：两条规则都没拦，等下一根开盘"
+         : "无事可做：这根没有买入信号",
+      light: rs==="pass" ? "ok" : rs==="blocked" ? "bad" : "none"
+    },
+    exec: {
+      num: f ? String(f.bought) : "—", unit: "笔",
+      label: "当前标的累计模拟买入成交",
+      now: d.action ? "当前动作：" + d.action : "—",
+      light: "none"
+    },
+    pos: {
+      num: d.has_position ? "1" : "0", unit: "仓",
+      label: posCount!=null ? (posCount + " 个标的持仓中") : "当前标的仓位",
+      now: d.has_position
+        ? "成本 " + px2(d.entry_px) + " · 浮动 " + (d.unrealized_pct>=0?"+":"") + (d.unrealized_pct*100).toFixed(2) + "%"
+        : "空仓，不计浮动盈亏",
+      light: d.has_position ? "ok" : "none"
+    },
+    book: {
+      num: m.final!=null ? Math.round(m.final).toLocaleString() : "—", unit: "",
+      label: m.initial!=null ? "净值（起点 " + m.initial.toLocaleString() + "）" : "净值",
+      now: m.total_return!=null
+        ? "累计 " + fmtSigned(m.total_return) + " · 最大回撤 " + fmtPct(m.max_dd) : "—",
+      light: m.total_return!=null ? (LIVE ? "ok" : "none") : "none"
+    }
+  };
+}
+
+function renderOrgans(){
+  const facts = organFacts();
+  document.getElementById('organs').innerHTML = ORGAN_DEFS.map(o=>{
+    const f = facts[o.id] || {};
+    const s = (f.light && f.light!=="none") ? ` data-s="${f.light}"` : '';
+    return `<div class="organ" id="og-${o.id}">
+      <div class="ohead"><span class="oidx">${o.idx}</span><span class="oname">${o.name}</span>
+        <span class="olatin">${o.latin}</span><span class="odot"${s}></span></div>
+      <div class="onum" id="num-${o.id}">${f.num}${f.unit?'<small>'+f.unit+'</small>':''}</div>
+      <div class="olabel" id="lab-${o.id}">${f.label||""}</div>
+      <div class="onow" id="now-${o.id}">${esc(f.now||"—")}</div>
+    </div>`;
+  }).join("");
+}
+
+let _prevNums = {};
+function updateOrgans(){
+  const facts = organFacts();
+  ORGAN_DEFS.forEach(o=>{
+    const f = facts[o.id] || {};
+    const numEl = document.getElementById('num-'+o.id);
+    const nowEl = document.getElementById('now-'+o.id);
+    const dotEl = document.querySelector('#og-'+o.id+' .odot');
+    if(numEl){
+      numEl.innerHTML = f.num + (f.unit?'<small>'+f.unit+'</small>':"");
+      if(_prevNums[o.id] !== undefined && _prevNums[o.id] !== f.num){
+        numEl.classList.remove('flash'); void numEl.offsetWidth; numEl.classList.add('flash');
+      }
+      _prevNums[o.id] = f.num;
+    }
+    if(nowEl && nowEl.textContent !== (f.now||"—")) nowEl.textContent = f.now || "—";
+    if(dotEl){
+      const l = (f.light && f.light!=="none") ? f.light : "";
+      if(l) dotEl.setAttribute('data-s', l); else dotEl.removeAttribute('data-s');
+    }
+  });
+}
+
+/* 一拍走完：让流水线按"扫描→信号→筛选→执行"真的亮一遍 */
+const STAGE_ORDER = ["scan","signal","screen","exec","pos","book"];
+let pulseTimers = [];
+function runPulse(events){
+  pulseTimers.forEach(t=>clearTimeout(t)); pulseTimers = [];
+  const kinds = new Set((events||[]).map(e=>e.kind));
+  let upto = 2;                                   // 默认：扫描 → 信号 → 筛选
+  if(kinds.has('fill') || kinds.has('exit')) upto = 5;
+  else if(kinds.has('signal')) upto = 3;
+  const seq = STAGE_ORDER.slice(0, upto+1);
+  seq.forEach((id, i)=>{
+    pulseTimers.push(setTimeout(()=>{
+      const el = document.getElementById('og-'+id);
+      if(!el) return;
+      el.classList.add('pulse');
+      setTimeout(()=>el.classList.remove('pulse'), 950);
+    }, i*150));
+  });
+}
+
+/* ================= 焦点卡 ================= */
+function renderTabs(){
+  document.getElementById('tabs').innerHTML = Object.entries(DATA.symbols).map(([sym,s])=>{
+    const on = sym===current ? " on":"";
+    return '<button class="tab'+on+'" data-sym="'+sym+'">'+sym.replace("USDT","/USDT")+
+      '<span class="r '+(s.metrics.total_return>=0?"up":"down")+'">'+fmtSigned(s.metrics.total_return)+'</span></button>';
+  }).join("");
+  document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{ current=b.dataset.sym; render(); });
+}
+
+function renderFocus(){
+  const s = DATA.symbols[current], d = s.last_decision;
+  const has = d.has_position;
+  const lineV = has ? d.exit_line : d.upper;
+  const stateTxt = has ? "持仓中" : (d.signal ? "信号成立 · 待成交" : "空仓观察");
+  const stateCls = has ? "hold" : (d.risk_state==="blocked" ? "warn" : (d.signal ? "warn" : "flat"));
+
+  let gauge = "";
+  if(lineV && d.close){
+    const span = 0.05;
+    const posPx = clamp(50 + ((d.close-lineV)/lineV)/span*50, 6, 94);
+    const lb = has ? "离场线" : "触发线";
+    gauge = `<div class="gauge">
+      <div class="track"></div>
+      <div class="line" style="left:50%"></div>
+      <div class="px" style="left:${posPx.toFixed(1)}%"></div>
+      <div class="lb lb-line" style="left:${clamp(50,12,88)}%">${lb} ${px2(lineV)}</div>
+      <div class="lb lb-px" style="left:${clamp(posPx,12,88).toFixed(0)}%">收盘 ${px2(d.close)}</div>
+    </div>`;
+  }
+
+  document.getElementById('focusBody').innerHTML = `
+    <div class="fhead">
+      <span class="fsym">${current.replace("USDT","/USDT")}</span>
+      <span class="fstate ${stateCls}">${stateTxt}</span>
+      ${d.data_ok===false ? '<span class="fstate bad">数据有缺口</span>' : ''}
+      <div class="fprice"><b>${px2(d.close)}</b>
+        <span>最后一根 4h K 线：${dt(d.bar_ts)} 开 · 收 ${px2(d.close)}</span></div>
+    </div>
+    <div class="fgrid">
+      <div class="fcell"><div class="k">${has?"离场线（前 10 根最低）":"触发线（前 20 根最高）"}</div>
+        <div class="v">${px2(lineV)}</div>
+        <div class="sub">${has
+          ? "跌破就平仓，还差 " + Math.abs((d.close-d.exit_line)/d.exit_line*100).toFixed(2) + "%"
+          : (d.gap_pct==null ? "指标还没热够"
+             : d.signal ? "已经冲过 " + Math.abs(d.gap_pct).toFixed(2) + "%，等下一根开盘成交"
+             : "还差 " + Math.abs(d.gap_pct).toFixed(2) + "% 才突破")}</div></div>
+      <div class="fcell"><div class="k">${has?"持仓成本":"仓位"}</div>
+        <div class="v">${has?px2(d.entry_px):"空仓"}</div>
+        <div class="sub">${has
+          ? "浮动 <span class='" + cls(d.unrealized_pct) + "'>" + (d.unrealized_pct>=0?"+":"") + (d.unrealized_pct*100).toFixed(2) + "%</span>（未卖出）"
+          : "没有买入，所以不计浮动盈亏"}</div></div>
+      <div class="fcell"><div class="k">风控</div>
+        <div class="v ${d.risk_state==='blocked'?'down':(d.risk_state==='pass'?'up':'')}">${
+          d.risk_state==="blocked"?"拦下":(d.risk_state==="pass"?"通过":"无事可做")}</div>
+        <div class="sub">${esc(d.risk_note || (d.risk_state==="pass" ? "两条规则都没拦" : "这根没有买入信号"))}</div></div>
+      <div class="fcell"><div class="k">净值 / 累计</div>
+        <div class="v">${Math.round(s.metrics.final).toLocaleString()}</div>
+        <div class="sub ${cls(s.metrics.total_return)}">${fmtSigned(s.metrics.total_return)} · 回撤 ${fmtPct(s.metrics.max_dd)}</div></div>
+    </div>
+    ${gauge}
+    <div class="faction">此刻的动作：<b>${esc(d.action||"—")}</b>
+      <span class="sub"> · ${esc(d.reason||"")}</span></div>`;
 }
 
 function renderSteps(){
   const s = DATA.symbols[current], d = s.last_decision;
-  const gapTxt = (d.gap_pct==null) ? "—" : d.gap_pct.toFixed(2)+"%";
+  const gapTxt = (d.gap_pct==null) ? "—"
+    : (d.signal ? "已超过 "+Math.abs(d.gap_pct).toFixed(2)+"%" : "还差 "+Math.abs(d.gap_pct).toFixed(2)+"%");
   document.getElementById('steps').innerHTML = `
     <div class="step"><div class="n">第 1 步</div><h3>数据检查</h3>
-      <p>最后一根 K 线：${dt(d.bar_ts)}，收盘 ${d.close.toFixed(2)}</p>
+      <p>最后一根 K 线在 ${dt(d.bar_ts)} 开盘，收盘价 ${d.close.toFixed(2)}</p>
       <div class="res ${d.data_ok?"up":"down"}">${d.data_ok?"通过：数据连续，缺口 0":"拦截：数据有缺口"}</div></div>
     <div class="step"><div class="n">第 2 步</div><h3>信号判断${qmark("Donchian 通道")}</h3>
       ${d.has_position && d.exit_line!=null
         ? `<p>离场线（前 10 根最低）${d.exit_line.toFixed(2)}，收盘 ${d.close.toFixed(2)}<br>
              还差 <b>${((d.close-d.exit_line)/d.exit_line*100).toFixed(2)}%</b> 才跌破</p>
-           <div class="res up">持仓中：看的是离场线，不是突破</div>`
+           <div class="res" style="color:var(--accent);border-color:rgba(77,163,255,.35);background:rgba(77,163,255,.08)">持仓中：看的是离场线，不是突破</div>`
         : `<p>20 根最高 ${d.upper!=null?d.upper.toFixed(2):"—"}，收盘 ${d.close.toFixed(2)}<br>
-             差 <b>${gapTxt}</b></p>
+             <b>${gapTxt}</b></p>
            <div class="res ${d.signal?"up":"warnc"}">${d.signal?"触发：条件成立":"未触发：条件不成立"}</div>`}</div>
     <div class="step"><div class="n">第 3 步</div><h3>风控检查</h3>
       <p>${(d.risk_rules||[]).map(r=>"· "+esc(r.text)).join("<br>")}</p>
@@ -475,16 +853,69 @@ function renderSteps(){
         : d.risk_state==="pass"
           ? `<div class="res up">通过：${(d.risk_rules||[]).length} 条规则都没拦，等下一根开盘成交</div>`
           : `<div class="res" style="color:#8b95a1">这根没有买入信号，风控无事可做</div>`}
-      <p style="margin-top:8px;font-size:12px;line-height:1.65;color:#7d8794">补充：${esc(d.risk_limits||"")}</p></div>
+      <p style="margin-top:8px;font-size:11.5px;line-height:1.65;color:#7d8794">补充：${esc(d.risk_limits||"")}</p></div>
     <div class="step"><div class="n">第 4 步</div><h3>执行结果</h3>
       <p><b>${d.action}</b></p>
       <div class="res">${esc(d.reason)}</div></div>`;
   document.getElementById('emptyday').innerHTML = s.empty_day;
 }
 
+/* ================= 实时事件流 ================= */
+const EV_LABEL = {bar:"K线", signal:"信号", pass:"放行", block:"拦截",
+                  fill:"成交", exit:"平仓", boot:"启动", error:"报错"};
+
+let logSeen = 0;
+function appendEvents(events){
+  const list = document.getElementById('loglist');
+  if(!list) return;
+  const fresh = (events||[]).filter(e=>e.seq > logSeen);
+  if(!fresh.length) return;
+  fresh.forEach(e=>{ if(e.seq > logSeen) logSeen = e.seq; });
+  const html = fresh.map(e=>{
+    const kind = EV_LABEL[e.kind] ? e.kind : 'bar';
+    return `<div class="ev k-${kind}">
+      <span class="t">${hms(e.ts)}</span>
+      <span class="tag">${EV_LABEL[kind]}</span>
+      <span class="tx">${e.symbol?'<span class="sym">'+esc(e.symbol.replace("USDT",""))+'</span>':''}${esc(e.text)}</span>
+    </div>`;
+  }).join("");
+  list.insertAdjacentHTML('afterbegin', html);
+  while(list.querySelectorAll('.ev').length > 200) list.lastElementChild.remove();
+  document.getElementById('logcount').textContent = logSeen + " 条";
+}
+
+function renderScanLine(){
+  const el = document.getElementById('scanline');
+  if(!el) return;
+  if(!LIVE){
+    el.innerHTML = `离线快照：<b>非实时</b>。这张页面的数字都是真的，但不会自己动；` +
+      `要看系统在扫描、在下判断，运行 <b>python3 run.py</b> 打开在线页。`;
+    return;
+  }
+  if(!ACT || !ACT.scan){
+    el.textContent = "等第一拍扫描…";
+    return;
+  }
+  const sc = ACT.scan;
+  const per = (sc.per||[]).map(x=>esc(x.text)).join("；");
+  el.innerHTML = `<b>第 ${sc.cycle} 拍</b> ${hms(sc.ts)} · 新增 ${sc.new_bars} 根 K 线 · 检查 ${sc.bars} 个标的` +
+    (per? `<div style="margin-top:3px;color:var(--muted)">${per}</div>` : "");
+}
+
+function renderLogEmpty(){
+  const list = document.getElementById('loglist');
+  if(!list) return;
+  if(!LIVE){
+    list.innerHTML = `<div class="logempty">离线快照没有实时事件流。<br>
+      这一栏在 <b>python3 run.py</b> 打开的页面里，会随每一次扫描往下走：<br>
+      新 K 线到了、出了信号、被风控拦下、模拟成交、平仓落袋 —— 一条条真事。</div>`;
+  }
+}
+
+/* ================= 历史证据（曲线/漏斗/带/归因/成交） ================= */
 function renderChart(){
   const s = DATA.symbols[current];
-  const w=1100, h=260, pad=34;
+  const w=1100, h=250, pad=34;
   const eq = s.equity.map(p=>p[1]);
   const bench = s.bench.map(p=>p[1]);
   const m = s.metrics;
@@ -492,38 +923,35 @@ function renderChart(){
   const hi = Math.max(...eq, ...bench, m.initial)*1.02;
   const dd = s.drawdown.map(p=>p[1]);
   const ddLo = Math.min(...dd, -0.01), ddHi = 0;
-  const H2 = 90;
+  const H2 = 86;
   document.getElementById('ddmax').textContent = "最深回撤 " + fmtPct(ddLo) + "（水下越深越难受）";
   document.getElementById('chart').innerHTML = `
-  <svg viewBox="0 0 ${w} ${h+H2+48}" preserveAspectRatio="none" role="img" aria-label="净值与回撤曲线">
-    <line x1="${pad}" y1="${h-pad}" x2="${w-pad}" y2="${h-pad}" stroke="#e5e7eb"/>
-    <line x1="${pad}" y1="${pad}" x2="${w-pad}" y2="${pad}" stroke="#f3f4f6"/>
-    <path d="${linePath(bench,w,h,pad,lo,hi)}" fill="none" stroke="#9ca3af" stroke-width="1.4" stroke-dasharray="4 3"/>
-    <path d="${linePath(eq,w,h,pad,lo,hi)}" fill="none" stroke="#1f6feb" stroke-width="2"/>
-    <text x="${pad}" y="${h-pad+18}" font-size="11" fill="#6b7280">${dtShort(s.equity[0][0])}</text>
-    <text x="${w-pad}" y="${h-pad+18}" font-size="11" fill="#6b7280" text-anchor="end">${dtShort(s.equity[s.equity.length-1][0])}</text>
-    <text x="${pad}" y="${pad-8}" font-size="11" fill="#6b7280">净值 ${hi.toFixed(0)}</text>
-    <text x="${pad}" y="${h-pad-6}" font-size="11" fill="#6b7280">${lo.toFixed(0)}</text>
-    <g transform="translate(0,${h+34})">
-      <path d="${areaPath(dd,w,H2,10,ddLo,ddHi)}" fill="#f0b3b3" opacity=".55"/>
+  <svg viewBox="0 0 ${w} ${h+H2+44}" preserveAspectRatio="none" role="img" aria-label="净值与回撤曲线" style="width:100%;height:auto">
+    <line x1="${pad}" y1="${h-pad}" x2="${w-pad}" y2="${h-pad}" stroke="#1f2a37"/>
+    <line x1="${pad}" y1="${pad}" x2="${w-pad}" y2="${pad}" stroke="#182230"/>
+    <path d="${linePath(bench,w,h,pad,lo,hi)}" fill="none" stroke="#6b7a8d" stroke-width="1.4" stroke-dasharray="4 3"/>
+    <path d="${linePath(eq,w,h,pad,lo,hi)}" fill="none" stroke="#4da3ff" stroke-width="2"/>
+    <text x="${pad}" y="${h-pad+16}" font-size="10" fill="#5f7086">${dtShort(s.equity[0][0])}</text>
+    <text x="${w-pad}" y="${h-pad+16}" font-size="10" fill="#5f7086" text-anchor="end">${dtShort(s.equity[s.equity.length-1][0])}</text>
+    <text x="${pad}" y="${pad-8}" font-size="10" fill="#5f7086">净值 ${hi.toFixed(0)}</text>
+    <text x="${pad}" y="${h-pad-6}" font-size="10" fill="#5f7086">${lo.toFixed(0)}</text>
+    <g transform="translate(0,${h+30})">
+      <path d="${areaPath(dd,w,H2,10,ddLo,ddHi)}" fill="#7a2b34" opacity=".55"/>
       <path d="${linePath(dd,w,H2,10,ddLo,ddHi)}" fill="none" stroke="#c62828" stroke-width="1.2"/>
-          </g>
+    </g>
   </svg>`;
 }
 
 function costTotal(t){ return (t.fees||0) + (t.slippage||0); }
 
 function costBar(t){
-  const gross = Math.max(t.gross, 0.0001);
   const feePct = Math.min(100, Math.abs(costTotal(t))/Math.abs(t.gross||0.0001)*100);
   const feeW = Math.max(6, Math.min(100, feePct));
   return `<div class="cbar">
-    <span style="width:${100-feeW}%;background:#9aa7b8">毛利 ${t.gross.toFixed(2)}</span>
+    <span style="width:${100-feeW}%;background:#8b9aad">毛利 ${t.gross.toFixed(2)}</span>
     <span style="width:${feeW}%;background:#c62828">成本 ${costTotal(t).toFixed(2)}</span>
   </div>`;
 }
-
-const px2 = v => (v==null? "—" : v.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}));
 
 function renderTape(){
   const s = DATA.symbols[current], t = s.tape;
@@ -539,16 +967,16 @@ function renderTape(){
   const f = t.funnel;
   const pct = (a,b)=> b>0 ? (a/b*100).toFixed(1)+"%" : "—";
   document.getElementById('funnel').innerHTML = `
-    <div class="fcell"><div class="k">① 扫描</div><div class="v">${f.scanned.toLocaleString()}</div>
+    <div class="fcell2"><div class="k">① 扫描</div><div class="v">${f.scanned.toLocaleString()}</div>
       <div class="sub">根 4h K 线，每根收盘都问一次策略<br>其中 ${(f.scanned_ready||0).toLocaleString()} 根指标已热、有数字可比</div></div>
-    <div class="fcell"><div class="k">② 出信号</div><div class="v">${f.signals}</div>
+    <div class="fcell2"><div class="k">② 出信号</div><div class="v">${f.signals}</div>
       <div class="sub">占扫描的 ${pct(f.signals, f.scanned)}</div></div>
-    <div class="fcell"><div class="k">③ 实际买入</div><div class="v">${f.bought}</div>
+    <div class="fcell2"><div class="k">③ 实际买入</div><div class="v">${f.bought}</div>
       <div class="sub">占信号的 ${pct(f.bought, f.signals)}｜拦下 ${f.blocked}、末尾未成交 ${f.unfilled}</div></div>
-    <div class="fcell"><div class="k">④ 已平仓（落袋）</div><div class="v">${f.closed}</div>
+    <div class="fcell2"><div class="k">④ 已平仓（落袋）</div><div class="v">${f.closed}</div>
       <div class="sub">${f.wins} 胜 / ${f.losses} 负｜仍持仓 ${f.still_open}<br>只算已落袋的输赢</div></div>`;
 
-  const rounds = t.rounds.slice().reverse();      // 数据按时间正序，页面把最新的放最上面
+  const rounds = t.rounds.slice().reverse();
   if(!rounds.length){
     wrap.innerHTML = `<div class="card"><div class="v sm">这段时间一次信号都没有</div>
       <div class="sub">策略一直没等到条件成立 —— 这本身就是一个结论，不是页面坏了。
@@ -557,7 +985,7 @@ function renderTape(){
     return;
   }
   const head = t.truncated>0
-    ? `<div class="note" style="margin:0 0 8px">历史太长，只展示最近 ${t.rounds.length} 轮；上面漏斗里的数字仍是整个窗口的。</div>` : "";
+    ? `<div class="note" style="margin:0 0 4px">历史太长，只展示最近 ${t.rounds.length} 轮；上面漏斗里的数字仍是整个窗口的。</div>` : "";
   wrap.innerHTML = head + rounds.map((r, idx)=>{
     const n = t.rounds.length - idx + (t.truncated||0);
     const sig = r.signal;
@@ -606,15 +1034,13 @@ function renderTape(){
   document.getElementById('scansample').style.display = "";
   document.getElementById('scansample').innerHTML = ss ? `
     <div class="k">最近一根"扫过、但没触发"的 K 线（人工检查用）</div>
-    <div style="font-size:14px">${dt(ss.ts)} 收盘 <b>${px2(ss.close)}</b>，触发线 ${px2(ss.upper)}，
+    <div style="font-size:13px;margin-top:2px">${dt(ss.ts)} 收盘 <b>${px2(ss.close)}</b>，触发线 ${px2(ss.upper)}，
       还差 <b>${ss.gap_pct!=null?Math.abs(ss.gap_pct).toFixed(2)+"%":"—"}</b></div>
     <div class="note">${esc(ss.reason)}</div>
     <div class="note">绝大多数时间是这种"没动静"的 K 线 —— 页面上看不见，不等于它没在工作。</div>`
     : `<div class="k">最近一根"扫过、但没触发"的 K 线</div>
        <div class="note">最近很长一段都在持仓，没有空仓扫描样本。</div>`;
 }
-
-const sgn2 = v => (v>0?"+":"") + v.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
 
 function renderByExit(){
   const s = DATA.symbols[current], b = s.by_exit;
@@ -631,7 +1057,7 @@ function renderByExit(){
   }
   const t = b.total;
   const rows = b.groups.map(g=>`<tr>
-      <td>${esc(g.label)}<div class="note" style="margin:1px 0 0;font-size:12px">${esc(g.note||"")}</div></td>
+      <td>${esc(g.label)}<div class="note" style="margin:1px 0 0;font-size:11.5px">${esc(g.note||"")}</div></td>
       <td>${g.count}</td>
       <td>${g.wins} 胜 / ${g.losses} 负</td>
       <td class="${g.net_total>=0?"up":"down"}"><b>${sgn2(g.net_total)}</b></td>
@@ -655,7 +1081,7 @@ function renderByExit(){
           <td>${t.cost_total.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</td></tr>
       </tbody>
     </table>
-    <div class="note" style="margin-top:10px;color:var(--ink);font-size:13.5px">${esc(b.verdict)}</div>
+    <div class="note" style="margin-top:10px;color:var(--ink);font-size:13px">${esc(b.verdict)}</div>
     <div class="note">"成本合计" = 手续费 + 滑点，已经从净额里扣掉。这一栏只是账，不是改进建议。</div>
     ${openRow}`;
 }
@@ -689,7 +1115,7 @@ function renderTrades(){
       <td class="${t.gross>=0?"up":"down"}">${t.gross.toFixed(2)}</td>
       <td class="down">-${costTotal(t).toFixed(2)}</td>
       <td class="${t.net>=0?"up":"down"}"><b>${t.net>=0?"+":""}${t.net.toFixed(2)}</b></td>
-      <td class="r">${shortReason}</td></tr>
+      <td>${shortReason}</td></tr>
       <tr class="detail" id="d${i}" style="display:none"><td colspan="7">
         <div class="k">这笔的账</div>${costBar(t)}
         <div class="note">毛利 = 买卖价差带来的钱；成本 = 手续费 ${t.fees.toFixed(2)} + 滑点 ${(t.slippage||0).toFixed(2)}。毛利减成本就是净额 ${t.net>=0?"+":""}${t.net.toFixed(2)}，一分不差。</div>
@@ -699,27 +1125,30 @@ function renderTrades(){
   document.getElementById('trades').innerHTML = `<table>
     <thead><tr><th>时间</th><th>价格</th><th>持有(根)</th><th>毛利</th><th>成本</th><th>净额</th><th>出场原因</th></tr></thead>
     <tbody>${rows}</tbody></table>
-    <div class="note">一共 ${s.trades.length} 笔，点一行展开成本拆解。</div>`;
+    <div class="note" style="margin-top:6px">一共 ${s.trades.length} 笔，点一行展开成本拆解。</div>`;
   document.querySelectorAll('tbody tr[data-i]').forEach(tr=>{
     tr.onclick = ()=>{ const d=document.getElementById('d'+tr.dataset.i);
       d.style.display = d.style.display==="none" ? "table-row" : "none"; };
   });
   const m = s.metrics;
   document.getElementById('costsum').innerHTML = `
-    <div class="grid g3">
-      <div><div class="k">手续费合计</div><div class="v sm down">${m.fees_total.toFixed(0)}</div>
+    <div class="g3" style="margin-top:6px">
+      <div><div class="k">手续费合计</div><div class="down" style="font-family:var(--mono);font-size:16px">${m.fees_total.toFixed(0)}</div>
         <div class="sub">占初始资金 ${fmtPct(m.fees_total/m.initial)}</div></div>
-      <div><div class="k">交易次数${qmark("交易次数")}</div><div class="v sm">${m.trades}</div>
+      <div><div class="k">交易次数${qmark("交易次数")}</div><div style="font-family:var(--mono);font-size:16px">${m.trades}</div>
         <div class="sub">月均约 ${(m.trades/(m.days/30)).toFixed(1)} 笔</div></div>
       <div><div class="k">策略 vs 买入持有</div>
-        <div class="v sm ${cls(m.alpha)}">${fmtSigned(m.alpha)}</div>
+        <div class="${cls(m.alpha)}" style="font-family:var(--mono);font-size:16px">${fmtSigned(m.alpha)}</div>
         <div class="sub">超额收益，不等于赚钱</div></div>
     </div>`;
 }
 
+/* ================= 总渲染 ================= */
 function render(){
-  if(!current) current = Object.keys(DATA.symbols)[0];
-  renderTabs(); renderPick(); renderLayer1(); renderSteps(); renderTape(); renderByExit(); renderChart(); renderTrades();
+  if(!current || !DATA.symbols[current]) current = Object.keys(DATA.symbols)[0];
+  renderTabs(); renderPick(); renderOrgans(); renderFocus(); renderSteps();
+  renderTape(); renderByExit(); renderChart(); renderTrades();
+  renderScanLine(); renderLogEmpty();
   document.getElementById('taperefresh').onclick = refreshOnce;
   document.getElementById('gen').textContent = "快照生成于 " + dt(DATA.meta.generated_at);
   const meta = DATA.meta;
@@ -728,9 +1157,39 @@ function render(){
   document.getElementById('stratparams').textContent =
     Object.entries(meta.params||{}).map(([k,v])=>k+"="+v).join(" · ") || "无参数";
   document.getElementById('footmeta').textContent =
-    " ｜ " + DATA.meta.strategy + " ｜ " + DATA.meta.timeframe + " ｜ " + DATA.meta.window;
+    " ｜ " + meta.strategy + " ｜ " + meta.timeframe + " ｜ " + meta.window;
+  _prevNums = {};
+  updateOrgans();
+  tickClock();
 }
-// ---- live 模式：每 5 秒问一次后台状态 ----
+
+/* ================= 时钟：每秒一次，只算真实的量 ================= */
+function setText(id, v){
+  const el = document.getElementById(id);
+  if(el && el.textContent !== v) el.textContent = v;
+}
+
+function tickClock(){
+  const now = Date.now();
+  if(!LIVE){
+    setText('lastScanAgo', "非实时");
+    setText('cdNext', "—");
+    setText('cdBar', "—");
+    return;
+  }
+  if(ACT && ACT.last_cycle_at){
+    setText('lastScanAgo', agoText(now - ACT.last_cycle_at));
+    // 下一拍的绝对时刻由后端给（它知道这一拍算了多久），页面只负责每秒递减
+    const nextAt = ACT.next_cycle_at || (ACT.last_cycle_at + (ACT.poll_seconds||60)*1000);
+    const left = nextAt - now;
+    setText('cdNext', left <= 0 ? "正在扫…" : fmtDur(left));
+  }
+  if(LIVE_STATUS && LIVE_STATUS.next_bar_close_at){
+    setText('cdBar', fmtDur(Math.max(0, LIVE_STATUS.next_bar_close_at - now)));
+  }
+}
+
+/* ================= live 轮询 ================= */
 async function getJson(url){
   const r = await fetch(url, {cache:"no-store"});
   if(!r.ok) throw new Error("HTTP "+r.status);
@@ -743,34 +1202,60 @@ function paintStatus(){
 }
 
 function paintProcessDown(){
-  const html = `<div class="card" id="statuscard"><div class="k">数据状态</div>
-    <div class="v sm row"><span class="dot" style="background:${LIGHT.red}"></span>后台进程已停</div>
+  const html = `<div class="card" id="statuscard"><div class="row" style="gap:8px">
+      <span class="dot" style="background:var(--bad);color:var(--bad)"></span>
+      <span style="font-size:13.5px;font-weight:600">后台进程已停</span></div>
     <div class="sub">页面连不上后台接口。行情和账都还在本地数据库里，重新打开一次就好。</div>
-    <div class="sub"><b>怎么办：</b>在项目目录运行 python3 run.py（或双击 start.command），然后刷新本页</div></div>`;
+    <div class="sub"><b>怎么办：</b>在项目目录运行 python3 run.py，然后刷新本页</div></div>`;
   const el = document.getElementById('statuscard');
   if(el) el.outerHTML = html;
   document.getElementById('banner').textContent = "模拟盘 · 后台已断开 · 页面停留在最后一次成功的样子";
+  setText('cdNext', "—");
   if(!DATA) showFatal("后台进程已停", "重新运行 python3 run.py 就能继续");
 }
 
 function showFatal(msg, hint){
-  document.getElementById('layer1').innerHTML =
-    `<div class="card" style="grid-column:1/-1"><div class="k">页面还没数据</div>
-     <div class="v sm down">${esc(msg)}</div><div class="sub">${esc(hint||"")}</div></div>`;
+  document.getElementById('focusBody').innerHTML =
+    `<div class="k">页面还没数据</div>
+     <div style="font-size:15px;color:var(--bad);margin-top:4px">${esc(msg)}</div>
+     <div class="sub">${esc(hint||"")}</div>`;
 }
 
 async function pollStatus(){
   try{
     const st = await getJson('/api/status');
-    missCount = 0; LIVE_STATUS = st; LIVE = true;
-    document.getElementById('banner').textContent = "模拟盘 · 后台运行中 · 非投资建议";
-    if(DATA){ paintStatus(); }
-    else if(st.last_bar_ts){ await loadState(); }
-    else { paintStatus(); }
+    missCount = 0; LIVE = true;
+    document.getElementById('banner').innerHTML =
+      '模拟盘 · <span class="live">后台运行中</span> · 只记纸面账，不接真钱 · 非投资建议';
+    document.body.classList.remove('offline');
+    if(DATA){ LIVE_STATUS = st; paintStatus(); }
+    else if(st.last_bar_ts){ LIVE_STATUS = st; await loadState(); }
+    else { LIVE_STATUS = st; paintStatus(); }
     if(DATA) await applyStatus(st);
   }catch(e){
     missCount++;
     if(missCount>=3) paintProcessDown();
+  }
+}
+
+async function pollActivity(){
+  if(!LIVE) return;
+  try{
+    const a = await getJson('/api/activity?since=' + logSeen + '&limit=80');
+    actMiss = 0;
+    const prevCycles = ACT ? ACT.cycles : null;
+    ACT = a;
+    renderScanLine();
+    appendEvents(a.events);
+    updateOrgans();
+    if(prevCycles !== null && a.cycles > prevCycles) runPulse(a.events);
+    tickClock();
+  }catch(e){
+    actMiss++;
+    if(actMiss >= 4 && LIVE){
+      const el = document.getElementById('scanline');
+      if(el) el.textContent = "活动流暂时连不上（后台可能刚重启），每秒还在重试…";
+    }
   }
 }
 
@@ -806,13 +1291,24 @@ function bindPicker(){
 }
 
 async function boot(){
-  if(DATA && DATA.symbols){ render(); return; }   // 双击文件打开：离线演示，不轮询
-  document.getElementById('banner').textContent = "模拟盘 · 正在连接本地后台…";
+  if(DATA && DATA.symbols){          // 双击文件打开：离线快照
+    document.body.classList.add('offline');
+    document.getElementById('banner').innerHTML =
+      '<b>离线快照 · 非实时</b> · 数字是真的，但不会自己动';
+    document.getElementById('loglive').textContent = "SNAPSHOT";
+    document.getElementById('histpill').textContent = "离线也能看，这些是历史账";
+    render();
+    return;
+  }
+  document.body.classList.add('offline');
   try{ await loadState(); await loadSymbols(); }
   catch(e){ showFatal("连不上本地后台", "确认 python3 run.py 正在运行，然后刷新这个页面"); }
   bindPicker();
-  pollStatus();
+  await pollStatus();
+  await pollActivity();
   setInterval(pollStatus, 5000);
+  setInterval(pollActivity, 1500);
+  setInterval(tickClock, 1000);
 }
 boot();
 </script>

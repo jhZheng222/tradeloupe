@@ -115,7 +115,8 @@ class LiveServer:
     """把 status / state / 页面 三个路由架在一个 ThreadingHTTPServer 上。"""
 
     def __init__(self, host="127.0.0.1", port=8080, status_fn=None, state_fn=None,
-                 page_fn=None, symbols_fn=None, set_symbols_fn=None, log=print):
+                 page_fn=None, symbols_fn=None, set_symbols_fn=None,
+                 activity_fn=None, log=print):
         self.host = host
         self.port = port
         self.status_fn = status_fn or (lambda: {})
@@ -124,6 +125,9 @@ class LiveServer:
         self.symbols_fn = symbols_fn or (lambda: {"error": "这个版本不支持改标的"})
         self.set_symbols_fn = set_symbols_fn or (lambda body: (
             400, {"error": "这个版本不支持改标的", "hint": "用 python3 run.py 启动后再试"}))
+        # /api/activity：轻量、只读内存，页面 1~2 秒轮询一次靠它
+        self.activity_fn = activity_fn or (lambda limit=80, since=0: {
+            "events": [], "cycles": 0, "hint": "这个版本没有活动流"})
         self.log = log
         self.httpd = None
         self.thread = None
@@ -133,7 +137,7 @@ class LiveServer:
         server = self
 
         class Handler(BaseHTTPRequestHandler):
-            server_version = "TradeLoupe/0.7"
+            server_version = "TradeLoupe/0.8"
 
             def log_message(self, fmt, *args):  # 静默默认日志，避免刷屏
                 return
@@ -166,11 +170,27 @@ class LiveServer:
                         self._json(200, server.state_fn())
                     elif path == "/api/symbols":
                         self._json(200, server.symbols_fn())
+                    elif path == "/api/activity":
+                        q = self.path.split("?", 1)[1] if "?" in self.path else ""
+                        limit, since = 80, 0
+                        for part in q.split("&"):
+                            if "=" not in part:
+                                continue
+                            k, v = part.split("=", 1)
+                            try:
+                                if k == "limit":
+                                    limit = max(1, min(200, int(v)))
+                                elif k == "since":
+                                    since = max(0, int(v))
+                            except ValueError:
+                                pass
+                        self._json(200, server.activity_fn(limit=limit, since=since))
                     elif path == "/favicon.ico":
                         self._send(204, b"", "image/x-icon")
                     else:
                         self._json(404, {"error": "没有这个地址",
-                                         "hint": "首页是 /，接口是 /api/status、/api/state、/api/symbols"})
+                                         "hint": ("首页是 /，接口是 /api/status、/api/state、"
+                                     "/api/activity、/api/symbols")})
                 except Exception as exc:  # 任何内部错误都翻译成人话，绝不给白页
                     self._json(500, {"error": "页面这里出了点问题", "detail": f"{type(exc).__name__}",
                                      "hint": "数据没丢，重启 python3 run.py 通常就好"})

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import collections
 import json
 import os
 import sys
@@ -89,6 +90,16 @@ class Runner:
         self._status = self._empty_status()
         self.cycles = 0
 
+        # 每拍的生命周期与"有意义的事件"：只放内存，不进 SQLite。
+        # 页面靠这些知道系统"此刻在干什么"，而不是只知道最后长什么样。
+        self._events = collections.deque(maxlen=400)
+        self._event_seq = 0
+        self._last_event_key = {}
+        self._last_scan = None
+        self.last_cycle_at = None
+        self.last_cycle_ms = None
+        self.new_bars = 0
+
     # ---- 状态 ----
     def _empty_status(self):
         return live.evaluate_status("offline", None, now_ms(), self.feed.last_error)
@@ -123,14 +134,156 @@ class Runner:
             }
         return out
 
+    def _decisions(self):
+        """从已算好的快照里取每个标的的 last_decision，用来生成"这一拍看到了什么"。"""
+        with self._lock:
+            blob = self._state_json
+        if not blob:
+            return {}
+        try:
+            payload = json.loads(blob)
+        except ValueError:
+            return {}
+        out = {}
+        for sym, block in payload.get("symbols", {}).items():
+            d = block.get("last_decision")
+            if d:
+                out[sym] = d
+        return out
+
+    def _push_event(self, kind, symbol, text, data=None):
+        """记一条真实发生的事。kind 只有这几种：bar / signal / pass / block / fill / exit / position / error。"""
+        self._event_seq += 1
+        ev = {"seq": self._event_seq, "ts": now_ms(), "kind": kind,
+              "symbol": symbol or "", "text": text, "data": data or {}}
+        with self._lock:
+            self._events.append(ev)
+        return ev
+
+    @staticmethod
+    def _money(v):
+        return "—" if v is None else f"{v:,.2f}"
+
+    def _record_cycle(self, inserted):
+        """每拍结束时记下"本拍扫描"摘要 + 有意义的变化。
+
+        整拍都记一条摘要（页面顶部那行），但只有状态真的变了才追加进事件流，
+        否则每 60 秒两条一模一样的"未突破"会把真正重要的事埋掉。
+        """
+        defs = self._decisions()
+        if self.cycles == 1:
+            self._push_event("boot", "",
+                             f"系统启动：扫描 {len(defs)} 个标的，每根 4h K 线问一次策略；"
+                             f"每 {self.poll_seconds} 秒醒一次看有没有新 K 线",
+                             {"poll_seconds": self.poll_seconds, "symbols": sorted(defs)})
+        per = []
+        for sym, d in defs.items():
+            close = d.get("close")
+            upper = d.get("upper")
+            exit_line = d.get("exit_line")
+            gap = d.get("gap_pct")
+            if d.get("has_position"):
+                line = f"{sym} 持仓中，看离场线 {self._money(exit_line)}，收盘 {self._money(close)}"
+                if exit_line:
+                    line += f"（离跌破还有 {abs((close - exit_line) / exit_line * 100):.2f}%）"
+            elif d.get("signal"):
+                line = f"{sym} 收盘 {self._money(close)} 冲过触发线 {self._money(upper)}"
+                if gap is not None:
+                    line += f"（超过 {abs(gap):.2f}%）"
+            elif upper:
+                line = (f"{sym} 收盘 {self._money(close)}，触发线 {self._money(upper)}，"
+                        f"还差 {abs(gap or 0):.2f}% 没突破")
+            else:
+                line = f"{sym} 收盘 {self._money(close)}，指标还没热够"
+            per.append({"symbol": sym, "text": line,
+                        "has_position": bool(d.get("has_position")),
+                        "signal": bool(d.get("signal")),
+                        "risk_state": d.get("risk_state"),
+                        "action": d.get("action")})
+        self._last_scan = {
+            "ts": now_ms(), "cycle": self.cycles, "new_bars": inserted,
+            "bars": len(per), "per": per,
+            "text": f"第 {self.cycles} 拍：新增 {inserted} 根 K 线，检查 {len(per)} 个标的",
+        }
+
+        for sym, d in defs.items():
+            key = (d.get("bar_ts"), d.get("risk_state"), bool(d.get("has_position")),
+                   bool(d.get("signal")), d.get("action"))
+            prev = self._last_event_key.get(sym)
+            changed = prev != key
+            self._last_event_key[sym] = key
+            close = d.get("close")
+            # "来了新 K 线"是独立事实，跟状态有没有变无关，所以放在去重之前
+            if inserted:
+                self._push_event("bar", sym,
+                                 f"收到 {inserted} 根新的 4h K 线，最新一根收盘 {self._money(close)}",
+                                 {"bar_ts": d.get("bar_ts"), "inserted": inserted})
+            if not changed:
+                continue
+
+            was_pos = prev[2] if prev else None
+            # 仓位翻转：只在这两拍之间真的变了才报，别的都不算"开仓/平仓"
+            if was_pos is False and d.get("has_position"):
+                self._push_event("fill", sym,
+                                 f"模拟买入成交 @ {self._money(d.get('entry_px'))}（下一根开盘价，含滑点）",
+                                 {"entry_px": d.get("entry_px")})
+            elif was_pos is True and not d.get("has_position"):
+                self._push_event("exit", sym, "已平仓，落袋（亏损照实记）",
+                                 {"close": close})
+            if d.get("signal") and not d.get("has_position"):
+                self._push_event("signal", sym,
+                                 f"收盘 {self._money(close)} 突破前 20 根最高 "
+                                 f"{self._money(d.get('upper'))}，条件成立",
+                                 {"close": close, "upper": d.get("upper"), "gap": d.get("gap_pct")})
+            if d.get("risk_state") == "pass":
+                self._push_event("pass", sym,
+                                 "空仓、止损距离有值 → 通过，下一根开盘成交",
+                                 {"action": d.get("action")})
+            elif d.get("risk_state") == "blocked":
+                self._push_event("block", sym,
+                                 f"被拦下：{d.get('risk_note') or d.get('risk_code')}",
+                                 {"code": d.get("risk_code")})
+        if not per:
+            self._push_event("error", "", "这一拍没有可用数据（还在补历史行情？）", {"inserted": inserted})
+
+    def activity(self, limit=80, since=0):
+        """给 GET /api/activity：轻量、只在内存里读，够页面每秒轮询。"""
+        with self._lock:
+            events = [e for e in self._events if e["seq"] > since]
+        if limit and limit > 0:
+            events = events[-limit:]
+        now = now_ms()
+        next_at = None
+        next_in = None
+        if self.last_cycle_at:
+            # 一拍的真实周期 = 这一拍自己算的时间 + 算完之后的等待，
+            # 只拿 poll_seconds 当周期会永远显示"正在扫"，因为算账那几秒被漏掉了。
+            span_ms = (self.last_cycle_ms or 0) + self.poll_seconds * 1000
+            next_at = self.last_cycle_at + span_ms
+            next_in = max(0, int((next_at - now) / 1000))
+        return {
+            "now": now,
+            "cycles": self.cycles,
+            "poll_seconds": self.poll_seconds,
+            "last_cycle_at": self.last_cycle_at,
+            "cycle_ms": self.last_cycle_ms,
+            "new_bars": self.new_bars,
+            "next_cycle_at": next_at,
+            "next_cycle_in_s": next_in,
+            "seq": self._event_seq,
+            "scan": self._last_scan,
+            "events": events,
+        }
+
     def status(self):
         ready = self._scan_symbols()
         with self._lock:
             watch = list(self.watchlist)
             loading = sorted(self._loading)
             errors = dict(self._errors)
+        last_bar = self._last_bar_ts()          # 只查一次库，下面复用
         base = live.evaluate_status(
-            self.feed.state, self._last_bar_ts(), now_ms(),
+            self.feed.state, last_bar, now_ms(),
             feed_error=self.feed.last_error,
             next_retry_s=self.feed.next_retry_s,
         )
@@ -139,6 +292,12 @@ class Runner:
             "heartbeat_at": now_ms(),
             "cycles": self.cycles,
             "poll_seconds": self.poll_seconds,
+            # 这一拍是什么时候开始算的、算了多久、拿到几根新 K 线
+            "last_cycle_at": self.last_cycle_at,
+            "cycle_ms": self.last_cycle_ms,
+            "new_bars": self.new_bars,
+            # 下一根 4h K 线收盘的真实时刻（last_bar_ts 是这根 K 线的开盘时刻，要再走两格）
+            "next_bar_close_at": ((last_bar + 2 * live.INTERVAL_MS) if last_bar else None),
             # symbols = 已经在扫的；watchlist = 用户选的（可能还有几个正在下载）
             "symbols": ready,
             "watchlist": watch,
@@ -361,7 +520,9 @@ class Runner:
 
     # ---- 主循环 ----
     def cycle(self):
+        started = now_ms()
         self.cycles += 1
+        self.last_cycle_at = started      # 一拍开始就记时间，页面才知道"这一拍是什么时候开始的"
         self._kick_pending()
         ready = self._scan_symbols()
         if self.offline:
@@ -375,6 +536,13 @@ class Runner:
             inserted, ok = res["inserted"], res["ok"]
         if inserted or self._state_json is None:
             self.rebuild_state()
+        # 这一拍的生命周期与事件：页面靠它显示"系统此刻在干什么"
+        self.last_cycle_ms = now_ms() - started
+        self.new_bars = inserted
+        try:
+            self._record_cycle(inserted)
+        except Exception as exc:      # 记事件失败绝不能拖垮主循环
+            self.log(f"  记事件时出了点问题（已跳过）：{type(exc).__name__}: {exc}")
         last_bar = self._last_bar_ts()
         state = self.feed.state if not self.offline else "offline"
         pos = self._position_summary()
@@ -458,7 +626,8 @@ def main(argv=None):
                              state_fn=runner.state_json,
                              page_fn=lambda: page_html,
                              symbols_fn=runner.symbols_block,
-                             set_symbols_fn=runner.apply_symbols)
+                             set_symbols_fn=runner.apply_symbols,
+                             activity_fn=runner.activity)
     server.start()
 
     print()
