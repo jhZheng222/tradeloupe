@@ -25,6 +25,8 @@ class Strategy:
     name = "base"
     label = "未命名策略"
     rules = "一句话说清规则"
+    # 页面"从扫描到平仓"的副标题：策略每个周期到底在比什么。写不出就留空，页面退回 rules。
+    scan_note = ""
     params: dict = {}
 
     def __init__(self, **overrides):

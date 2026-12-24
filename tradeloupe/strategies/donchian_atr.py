@@ -10,6 +10,7 @@ class DonchianATR(Strategy):
     name = "donchian_atr"
     label = "Donchian 20 突破 + ATR×2 止损"
     rules = "收盘冲出前 20 根最高价就买；止损跟着最高价上移（2 倍 ATR）；跌破前 10 根最低价就卖。"
+    scan_note = "每 4 小时比较一次前 20 根最高价（收盘价冲过才算），只做多、2 个标的各看各的，不预测方向。"
     params = {"entry": 20, "exit": 10, "atr_period": 14, "atr_mult": 2.0}
 
     def prepare(self, bars):

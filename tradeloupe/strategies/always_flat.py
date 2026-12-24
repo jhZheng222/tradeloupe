@@ -13,6 +13,7 @@ class AlwaysFlat(Strategy):
     name = "always_flat"
     label = "从不交易（对照组）"
     rules = "永远空仓。用来对照：策略到底有没有跑赢'什么都不做'。"
+    scan_note = "每 4 小时扫一次，但本策略永远不动手 —— 扫描结果为 0 才是它该有的样子。"
     params = {}
 
     def on_bar(self, bars, i, has_position, cache):

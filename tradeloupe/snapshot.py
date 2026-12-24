@@ -1,15 +1,18 @@
 """快照：把 K 线 + 策略跑成页面要的 JSON。
 
 页面契约在这里定死（meta / symbols / 每个标的的 metrics、equity、bench、drawdown、
-trades、last_decision、empty_day）。离线生成的 data/demo.json 和 live runner 的
+trades、last_decision、empty_day、tape）。离线生成的 data/demo.json 和 live runner 的
 /api/state 用的是同一个函数，所以两边字段永远一致；live 只多一个顶层 live 字段。
+
+tape（信号带）的派生全部在 tradeloupe/tape.py 里只算一次，这里只负责把策略的
+"扫描口径"和"最近一根没触发的样本"装配进去 —— 不在页面里第二次算账。
 """
 from __future__ import annotations
 
 
 from datetime import datetime, timezone
 
-from . import engine, strategies
+from . import engine, strategies, tape
 
 
 def _fmt_day(ts):
@@ -69,11 +72,31 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
     else:
         empty_day = "样本期内几乎一直持仓，没有典型空仓日。"
 
+    # 最近一根"扫描过、但没触发"的空仓 K 线，给信号带当人工检查样本；
+    # 跳过最后一根，避免和第 2 层"最近一次决策"重复。
+    scan_sample = None
+    for i in range(len(bars) - 2, max(0, len(bars) - 600), -1):
+        if res["equity"][i]["in_pos"]:
+            continue
+        cd = strat.on_bar(bars, i, False, cache)
+        if cd.diag and not cd.enter:
+            scan_sample = {
+                "ts": bars[i]["ts"], "close": bars[i]["close"],
+                "upper": cd.diag.get("upper"), "gap_pct": cd.diag.get("gap_pct"),
+                "reason": cd.reason,
+            }
+            break
+
+    tape_data = tape.build_tape(res, bars, rule=getattr(strat, "scan_note", "") or strat.rules,
+                               initial=initial)
+    tape_data["scan_sample"] = scan_sample
+
     m = engine.metrics(res, bars)
     trades = [{
         "entry_ts": t["entry_ts"], "entry_px": t["entry_px"],
         "exit_ts": t["exit_ts"], "exit_px": t["exit_px"], "bars": t["bars"],
-        "gross": t["gross"], "fees": t["fees"], "net": t["net"],
+        "gross": t["gross"], "fees": t["fees"], "slippage": t.get("slippage", 0.0),
+        "net": t["net"],
         "reason": t["reason"], "reason_text": t.get("reason_text", ""),
         "upper": t.get("upper"), "atr": t.get("atr"),
     } for t in res["trades"]]
@@ -98,6 +121,7 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
             "action": action,
         },
         "empty_day": empty_day,
+        "tape": tape_data,
     }
 
 

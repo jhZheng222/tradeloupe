@@ -335,6 +335,121 @@ class RunnerContractTest(unittest.TestCase):
             runner.close()
 
 
+class TapeTest(unittest.TestCase):
+    """信号带：时间顺序、买卖配对、漏斗自洽、成本等式、买入行不许有盈亏。"""
+
+    def _bars(self, n=160):
+        # 造一段有涨有跌的序列，保证既有突破也有止损，能覆盖"已平仓"和"仍持仓"两类
+        out = []
+        px = 100.0
+        for i in range(n):
+            px = px * (1.02 if (i // 6) % 2 == 0 else 0.985)
+            out.append({"ts": T0 + i * H, "open": px, "high": px * 1.01,
+                        "low": px * 0.99, "close": px})
+        return out
+
+    def _tape(self, n=160, strategy="donchian_atr"):
+        bars = self._bars(n)
+        block = snapshot.build_payload({"BTCUSDT": bars}, strategy)["symbols"]["BTCUSDT"]
+        return bars, block["tape"], block
+
+    def test_rounds_are_in_time_order(self):
+        _, tape, _ = self._tape()
+        self.assertGreater(len(tape["rounds"]), 0, "这段数据必须至少有一轮，否则测试没意义")
+        tss = [r["signal"]["ts"] for r in tape["rounds"]]
+        self.assertEqual(tss, sorted(tss), "信号带必须按时间正序")
+        for r in tape["rounds"]:
+            if r["entry"]:
+                self.assertGreaterEqual(r["entry"]["ts"], r["signal"]["ts"], "成交不可能早于信号")
+
+    def test_entry_and_exit_are_paired(self):
+        _, tape, _ = self._tape()
+        self.assertGreater(len(tape["rounds"]), 0)
+        for r in tape["rounds"]:
+            if r["exit"]:
+                self.assertIsNotNone(r["entry"], "有平仓就必须有买入")
+                self.assertGreater(r["exit"]["ts"], r["entry"]["ts"], "平仓必须晚于买入")
+            if r["open"]:
+                self.assertIsNotNone(r["entry"], "有浮盈浮亏就必须有买入")
+                self.assertIsNone(r["exit"], "仍持仓的轮次不能同时有平仓记录")
+
+    def test_funnel_is_self_consistent(self):
+        _, tape, block = self._tape()
+        f = tape["funnel"]
+        self.assertEqual(f["signals"], len(tape["rounds"]), "每轮对应一个信号")
+        self.assertEqual(f["signals"], f["bought"] + f["blocked"] + f["unfilled"],
+                         "出信号 = 买入 + 被拦 + 末尾未成交")
+        self.assertEqual(f["bought"], f["closed"] + f["still_open"],
+                         "实际买入 = 已平仓 + 仍持仓")
+        self.assertEqual(f["blocked"],
+                         f["blocked_detail"]["already_in_position"] + f["blocked_detail"]["no_stop_distance"])
+        self.assertEqual(f["wins"] + f["losses"], f["closed"], "输赢只算已落袋的")
+        self.assertEqual(f["bought"], block["metrics"]["trades"],
+                         "买入次数必须等于逐笔表的笔数（含期末仍持仓那笔）")
+
+    def test_net_equals_gross_minus_cost(self):
+        _, tape, block = self._tape()
+        for r in tape["rounds"]:
+            if not r["exit"]:
+                continue
+            e = r["exit"]
+            self.assertAlmostEqual(e["net"], e["gross"] - e["cost_total"], places=6,
+                                   msg="毛利 - 成本 必须精确等于净额，页面才敢让新手自己算")
+            self.assertAlmostEqual(e["cost_total"], e["fees"] + e["slippage"], places=9)
+            self.assertGreaterEqual(e["slippage"], 0, "滑点是成本，不会是负数")
+        for t in block["trades"]:
+            self.assertAlmostEqual(t["net"], t["gross"] - t["fees"] - t["slippage"], places=6,
+                                   msg="逐笔表用的是同一个口径")
+
+    def test_buy_row_has_no_pnl(self):
+        _, tape, _ = self._tape()
+        for r in tape["rounds"]:
+            if not r["entry"]:
+                continue
+            for banned in ("net", "gross", "pnl", "profit", "unreal_amount"):
+                self.assertNotIn(banned, r["entry"], "买入那一刻没有盈亏，不许出现盈亏字段")
+
+    def test_still_open_is_not_reported_as_closed(self):
+        n = len(self._bars())
+        # 造一根"最后一根正好突破"的尾巴，必然出现在最末仍未成交或已买入未平仓
+        bars = self._bars()
+        top = max(b["high"] for b in bars[-30:])
+        bars.append({"ts": T0 + n * H, "open": top * 1.01, "high": top * 1.02,
+                     "low": top, "close": top * 1.015})
+        block = snapshot.build_payload({"BTCUSDT": bars}, "donchian_atr")["symbols"]["BTCUSDT"]
+        tape = block["tape"]
+        opens = [r for r in tape["rounds"] if r["open"]]
+        for r in opens:
+            self.assertIsNone(r["exit"], "仍持仓不能有 exit 字段，否则页面会写成已平仓")
+            self.assertNotIn("net", r["open"], "未卖出不能给已实现净额")
+            self.assertIn("unreal_amount", r["open"])
+            self.assertIn("unreal_pct", r["open"])
+
+    def test_scan_sample_explains_a_quiet_bar(self):
+        _, tape, _ = self._tape()
+        ss = tape["scan_sample"]
+        if ss is None:
+            self.assertGreater(tape["funnel"]["still_open"], 0,
+                               "没有空仓扫描样本时，必须是全程持仓，不能是别的原因")
+            return
+        self.assertIn("reason", ss)
+        self.assertTrue(ss["reason"], "样本必须带一句人话")
+        self.assertIsNotNone(ss["upper"], "样本要给出当时的触发线，才谈得上'差多少'")
+
+    def test_truncation_keeps_funnel_full(self):
+        import tradeloupe.tape as tape_mod
+        old = tape_mod.MAX_ROUNDS
+        try:
+            tape_mod.MAX_ROUNDS = 3
+            _, tape, block = self._tape()
+            self.assertLessEqual(len(tape["rounds"]), 3)
+            self.assertEqual(tape["truncated"], tape["funnel"]["signals"] - len(tape["rounds"]))
+            self.assertEqual(tape["funnel"]["bought"], block["metrics"]["trades"],
+                             "截断只管清单，漏斗必须还是全量")
+        finally:
+            tape_mod.MAX_ROUNDS = old
+
+
 BASELINE_DIR = os.environ.get(
     "TRADELOUPE_BASELINE_DIR",
     "/Users/Shared/projects/搞钱搞钱/交易看板-mvp/data/klines")
