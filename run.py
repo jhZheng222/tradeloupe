@@ -32,6 +32,8 @@ if sys.version_info < MIN_PY:
     sys.exit(f"这个程序需要 Python 3.9 或更新版本，你现在是 {sys.version.split()[0]}。\n"
              f"去 python.org/downloads 装一个新版，然后在终端重新运行：python3 run.py")
 
+BOOKS = ["regime_portfolio", "donchian_atr"]   # 页面策略矩阵要看的几本账：主策略 + 对照组
+
 from tradeloupe import datafeed, live, snapshot, store, watchlist  # noqa: E402
 
 BANNER = "模拟盘（paper）· 不接真钱 · 不发任何真实交易请求"
@@ -481,7 +483,8 @@ class Runner:
             return False
         # 快照里带一份轻量 live（心跳/灯/最后一根），契约与离线页只差这一个顶层字段
         payload = snapshot.build_payload(bars_by_symbol, self.strategy,
-                                         generated_at=now_ms(), live=self.live_block())
+                                         generated_at=now_ms(), live=self.live_block(),
+                                         books=BOOKS)
         blob = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         with self._lock:
             self._state_json = blob
@@ -587,7 +590,7 @@ def main(argv=None):
     ap.add_argument("--symbols", nargs="+", default=None,
                     help="要扫描的标的（XXXUSDT）。不给就沿用上次在页面里选的，"
                          "第一次启动默认 BTCUSDT、ETHUSDT")
-    ap.add_argument("--strategy", default="donchian_atr")
+    ap.add_argument("--strategy", default="regime_portfolio")
     ap.add_argument("--db", default=os.path.join(ROOT, "data", "tradeloupe.db"))
     ap.add_argument("--template", default=os.path.join(ROOT, "web", "template.html"))
     ap.add_argument("--base-url", default=datafeed.BASE_URL, help="行情地址（测试时可换成假服务）")

@@ -28,7 +28,7 @@ OUT_HTML = os.path.join(ROOT, "web", "index.html")
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--strategy", default="donchian_atr")
+    ap.add_argument("--strategy", default="regime_portfolio")
     ap.add_argument("--data-dir", default=bt.DEFAULT_DATA_DIR)
     ap.add_argument("--db", default=None, help="改用 SQLite 里的 K 线（live runner 写的那个）")
     ap.add_argument("--symbols", nargs="+", default=SYMBOLS)
@@ -41,7 +41,8 @@ def main():
             bars_by_symbol[sym] = bars
 
     payload = snapshot.build_payload(bars_by_symbol, args.strategy,
-                                     generated_at=int(datetime.now(timezone.utc).timestamp() * 1000))
+                                     generated_at=int(datetime.now(timezone.utc).timestamp() * 1000),
+                                     books=["regime_portfolio", "donchian_atr"])
 
     os.makedirs(os.path.dirname(OUT_JSON), exist_ok=True)
     with open(OUT_JSON, "w", encoding="utf-8") as fh:

@@ -36,6 +36,54 @@ a{color:var(--accent);text-decoration:none}
 .row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);
   border-radius:12px;padding:14px 16px}
+
+/* ===== 制度开关条：一行说清"今天让不让开仓" ===== */
+.rbar{display:grid;grid-template-columns:auto 1fr;margin:14px 0 0;border:1px solid var(--line);
+  border-radius:12px;overflow:hidden;background:linear-gradient(180deg,var(--panel2),var(--panel))}
+.rbar[hidden]{display:none}
+.rbar .rstate{padding:11px 18px;border-right:1px solid var(--line);min-width:210px;
+  display:flex;flex-direction:column;justify-content:center;gap:2px}
+.rbar .rstate b{font-size:16.5px;letter-spacing:.01em;font-weight:700}
+.rbar .rstate .dot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:7px;vertical-align:2px}
+.rbar .rstate .sub{font-size:12px;margin-left:14px}
+.r-trend_up .rstate{background:linear-gradient(90deg,rgba(55,211,155,.14),rgba(55,211,155,0))}
+.r-trend_up .dot{background:var(--good);box-shadow:0 0 9px var(--good)}
+.r-trend_down .rstate{background:linear-gradient(90deg,rgba(255,95,109,.14),rgba(255,95,109,0))}
+.r-trend_down .dot{background:var(--bad);box-shadow:0 0 9px var(--bad)}
+.r-range .rstate{background:linear-gradient(90deg,rgba(245,196,81,.13),rgba(245,196,81,0))}
+.r-range .dot{background:var(--warn);box-shadow:0 0 9px var(--warn)}
+.r-high_vol .rstate{background:linear-gradient(90deg,rgba(180,139,255,.14),rgba(180,139,255,0))}
+.r-high_vol .dot{background:var(--violet);box-shadow:0 0 9px var(--violet)}
+.r-unknown .dot{background:var(--muted)}
+.rbar .rnums{display:flex;flex-wrap:wrap;align-items:center;gap:4px 22px;padding:11px 18px}
+.rbar .rnums span{font-size:12px;color:var(--muted);white-space:nowrap}
+.rbar .rnums b{font-family:var(--mono);font-size:12.5px;color:var(--ink);font-weight:600;margin-left:5px}
+.rbar .rnote{grid-column:1/-1;border-top:1px solid var(--line);padding:9px 18px;
+  font-size:12.5px;color:var(--ink2);line-height:1.6}
+
+/* ===== 策略矩阵：谁在跑、谁停用、各自什么账 ===== */
+.bookrow{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:12px;margin:12px 0 0}
+.bookrow[hidden]{display:none}
+.bk{border:1px solid var(--line);border-radius:12px;padding:12px 16px 11px;position:relative;
+  background:linear-gradient(180deg,var(--panel2),var(--panel))}
+.bk.off{opacity:.74}
+.bk .bkhead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:2px}
+.bk .bkhead b{font-size:14.5px;font-weight:700}
+.bk .bklamp{width:6px;height:6px;border-radius:50%;background:var(--muted);flex:0 0 auto}
+.bk.on .bklamp{background:var(--good);box-shadow:0 0 9px var(--good)}
+.bk .bkst{font-size:12px;color:var(--muted);margin-left:auto}
+.bk.on .bkst{color:var(--good)}
+.bk .bkgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px 10px;margin:9px 0 0}
+.bk .bkgrid .k{font-size:10.5px;margin-bottom:1px}
+.bk .bkgrid b{font-family:var(--mono);font-size:13.5px;font-variant-numeric:tabular-nums}
+.bk .bkrule{font-size:11.5px;color:#63748a;border-top:1px solid var(--line);
+  padding-top:7px;margin-top:9px;line-height:1.5}
+@media (max-width:760px){
+  .rbar{grid-template-columns:1fr}
+  .rbar .rstate{border-right:0;border-bottom:1px solid var(--line)}
+  .bk .bkgrid{grid-template-columns:repeat(2,1fr)}
+}
+
 .dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:0 0 8px;
   box-shadow:0 0 10px currentColor}
 .q{width:16px;height:16px;border-radius:50%;border:1px solid var(--line2);background:transparent;
@@ -311,7 +359,7 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
     </div>
     <div class="bannerline">
       <span id="banner">模拟盘 · 加载中…</span>
-      <span class="pill" id="vertag">v0.10 · 会自己动的运行台</span>
+      <span class="pill" id="vertag">v1.0 · 多策略 + 制度开关</span>
       <span id="gen"></span>
     </div>
     <div class="pickrow">
@@ -328,6 +376,8 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
 </header>
 
 <main>
+  <section class="rbar r-unknown" id="rbar" hidden></section>
+  <section class="bookrow" id="bookrow" hidden></section>
   <section class="pipewrap">
     <div class="flowbar"></div>
     <div class="pipe" id="organs"></div>
@@ -1457,8 +1507,81 @@ function renderTrades(){
 }
 
 /* ================= 总渲染 ================= */
+
+/* ================= 制度开关条 ================= */
+function renderRegime(){
+  const box = document.getElementById('rbar');
+  if(!box) return;
+  const r = DATA && DATA.regime;
+  if(!r){ box.hidden = true; return; }
+  box.hidden = false;
+  const n = r.numbers || {};
+  const st = r.state || 'unknown';
+  box.className = 'rbar r-' + st;
+  const allowed = r.allowed || [];
+  const allowText = allowed.length
+    ? '允许开新仓：' + allowed.map(a => (DATA.books && DATA.books[a] ? DATA.books[a].label : a)).join('、')
+    : '今天不允许开新仓';
+  const cell = (k, v) => v == null ? "" : '<span>' + k + '<b>' + v + '</b></span>';
+  box.innerHTML =
+    '<div class="rstate">' +
+      '<div class="k">制度开关 · 全系统按 ' + esc(r.by_symbol || '—') + ' 已收盘日线判</div>' +
+      '<div><span class="dot"></span><b>' + esc(r.text || st) + '</b></div>' +
+      '<div class="sub">' + esc(allowText) + '</div>' +
+    '</div>' +
+    '<div class="rnums">' +
+      cell('日线收盘', n.close == null ? null : px2(n.close)) +
+      cell('50 日均线', n.ma50 == null ? null : px2(n.ma50)) +
+      cell('均线斜率', n.ma_slope_pct == null ? null : sgn2(n.ma_slope_pct) + '%') +
+      cell('波动倍数', n.vol_multiple == null ? null : n.vol_multiple.toFixed(2) + '× / 阈值 ' + (n.vol_threshold || 1.5) + '×') +
+      cell('判据样本', n.days == null ? null : n.days + ' 个交易日') +
+    '</div>' +
+    '<div class="rnote">' + esc(r.note || '') + '</div>';
+}
+
+/* ================= 策略矩阵 ================= */
+function renderBooks(){
+  const box = document.getElementById('bookrow');
+  if(!box) return;
+  const books = DATA && DATA.books;
+  const keys = books ? Object.keys(books) : [];
+  if(!keys.length){ box.hidden = true; return; }
+  box.hidden = false;
+  box.innerHTML = keys.map(function(k){
+    const b = books[k], L = b.ledger || {};
+    const on = !!b.active, isMain = b.role === 'main';
+    const stText = isMain ? (on ? '运行中 · 允许开新仓' : '运行中 · 今日不开仓')
+                          : '对照组 · 不参与交易';
+    const nSym = Object.keys(b.symbols || {}).length;
+    // 大数字给"当前标的"——那是用户正在看、也能逐笔验证的那本账；
+    // 多标的合计放小字，并写明是几个标的，避免和上方六器官的单一标的账对不上。
+    const row = (b.symbols || {})[current] || {};
+    const nowRet = row.total_return == null ? null : row.total_return;
+    const nowTrades = row.trades == null ? null : row.trades;
+    const nowWin = row.win_rate == null ? null : row.win_rate;
+    const held = row.has_position ? 1 : 0;
+    return '<div class="bk ' + (on ? 'on' : 'off') + '">' +
+      '<div class="bkhead"><span class="bklamp"></span><b>' + esc(b.label || k) + '</b>' +
+        '<span class="pill">' + (isMain ? '主策略' : '对照') + '</span>' +
+        '<span class="bkst">' + esc(stText) + '</span></div>' +
+      '<div class="bkgrid">' +
+        '<div><div class="k">' + esc(current || '—') + (isMain ? ' 收益' : ' 回测') + '</div><b class="' +
+          (nowRet == null ? '' : cls(nowRet)) + '">' + (nowRet == null ? '—' : fmtSigned(nowRet)) + '</b></div>' +
+        '<div><div class="k">成交笔数</div><b>' + (nowTrades == null ? '—' : nowTrades) + '</b></div>' +
+        '<div><div class="k">胜率</div><b>' + (nowWin == null ? '—' : (nowWin * 100).toFixed(1) + '%') + '</b></div>' +
+        '<div><div class="k">' + (isMain ? '当前持仓' : '回测末尾') + '</div><b>' +
+          (held ? '有仓' : '空仓') + '</b></div>' +
+      '</div>' +
+      '<div class="bkrule">' + nSym + ' 个标的合计 ' + fmtSigned(L.net_return || 0) +
+        ' · ' + (L.trades || 0) + ' 笔 · 胜率 ' + ((L.win_rate || 0) * 100).toFixed(1) + '%' +
+        ' ｜ ' + esc(b.rules || '') + '</div>' +
+    '</div>';
+  }).join('');
+}
+
 function render(){
   if(!current || !DATA.symbols[current]) current = Object.keys(DATA.symbols)[0];
+  renderRegime(); renderBooks();
   renderTabs(); renderPick(); renderOrgans(); renderFocus(); renderSteps();
   renderTape(); renderByExit(); renderChart(); renderTrades();
   renderScanLine(); renderLogEmpty(); renderInstr();

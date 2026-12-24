@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from . import costs, engine, strategies, tape
+from . import costs, engine, regime, strategies, tape
 
 
 def _fmt_day(ts):
@@ -44,9 +44,10 @@ def gap_free(bars, step_ms=4 * 3600 * 1000):
     return all(bars[i]["ts"] - bars[i - 1]["ts"] == step_ms for i in range(1, len(bars)))
 
 
-def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""):
+def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol="", res=None):
     strat = strategies.load(strategy_name)
-    res = engine.run(bars, strat, initial)
+    if res is None:                 # 允许复用外部已经算过的回测结果，避免同一份数据跑两遍
+        res = engine.run(bars, strat, initial)
     cache = strat.prepare(bars)
 
     first_close = bars[0]["close"]
@@ -181,15 +182,74 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
     }
 
 
+def build_books(bars_by_symbol, names, initial=10_000.0, regime_state=None,
+                runs=None, main_name=None):
+    """每个策略一行账本。只给页面"谁在用、谁停用、各自什么成绩"，不重复给曲线。
+
+    口径纪律：这里的数字**来自同一份 engine.run 结果**，和 symbols 里同策略同标的的
+    metrics 必须一致（tests/test_books.py 会钉住这一条）。页面不许拿两处数字相加。
+    """
+    books = {}
+    for name in names:
+        strat = strategies.load(name)
+        rows, finals, wins, trades_all, dd_worst = {}, 0.0, 0, 0, 0.0
+        for sym, bars in bars_by_symbol.items():
+            if not bars:
+                continue
+            res = (runs or {}).get((name, sym))
+            if res is None:
+                res = engine.run(bars, strat, initial)
+            m = engine.metrics(res, bars)
+            rows[sym] = {
+                "total_return": m["total_return"], "trades": m["trades"],
+                "win_rate": m["win_rate"], "max_dd": m["max_dd"],
+                "has_position": bool(res["open_at_end"]),
+            }
+            finals += m["final"]
+            trades_all += m["trades"]
+            wins += int(round(m["win_rate"] * m["trades"]))
+            dd_worst = min(dd_worst, m["max_dd"])
+        n = len(rows)
+        books[name] = {
+            "slug": name, "label": strat.label, "rules": strat.rules, "params": strat.p,
+            # role: main = 当前在跑的调度层；control = 留作对照、按制度永远不上场
+            "role": "main" if name == main_name else "control",
+            "active": (regime_state is None) or (name in regime.REGIME_ALLOWED.get(regime_state, ())),
+            "ledger": {
+                "initial_total": initial * n, "final_total": finals,
+                "net_return": (finals / (initial * n) - 1) if n else 0.0,
+                "trades": trades_all, "win_rate": (wins / trades_all) if trades_all else 0.0,
+                "max_dd": dd_worst, "open_positions": sum(1 for r in rows.values() if r["has_position"]),
+            },
+            "symbols": rows,
+        }
+    return books
+
+
 def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
-                  window=None, generated_at=None, initial=10_000.0, live=None):
+                  window=None, generated_at=None, initial=10_000.0, live=None,
+                  books=None, regime_symbol="BTCUSDT"):
     strat = strategies.load(strategy_name)
     generated_at = generated_at or int(datetime.now(timezone.utc).timestamp() * 1000)
+    needed = [strategy_name] + [n for n in (books or []) if n != strategy_name]
+    runs = {}
+    for name in needed:
+        strat_name = strategies.load(name)
+        for sym, bars in bars_by_symbol.items():
+            if bars:
+                runs[(name, sym)] = engine.run(bars, strat_name, initial)
     symbols = {}
     for sym, bars in bars_by_symbol.items():
         if not bars:
             continue
-        symbols[sym] = build_symbol(bars, strategy_name, initial, sym)
+        symbols[sym] = build_symbol(bars, strategy_name, initial, sym, runs.get((strategy_name, sym)))
+
+    # 制度开关：用 BTC 的 4h 判（没有 BTC 就用第一个标的），一天只变一次
+    ref_bars = bars_by_symbol.get(regime_symbol) or next((b for b in bars_by_symbol.values() if b), None)
+    reg = regime.evaluate(ref_bars) if ref_bars else {"state": "unknown", "text": regime.REGIME_TEXT["unknown"],
+                                                      "note": regime.REGIME_NOTE["unknown"],
+                                                      "allowed": [], "numbers": {}}
+    reg["by_symbol"] = regime_symbol if regime_symbol in bars_by_symbol else (list(bars_by_symbol)[:1] or [""])[0]
 
     if window is None:
         spans = [(b[0]["ts"], b[-1]["ts"]) for b in bars_by_symbol.values() if b]
@@ -202,8 +262,12 @@ def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
             "generated_at": generated_at, "symbols": list(symbols.keys()),
             "cost": costs.describe(),
         },
+        "regime": reg,
         "symbols": symbols,
     }
+    if books:
+        payload["books"] = build_books(bars_by_symbol, books, initial, reg.get("state"),
+                                       runs=runs, main_name=strategy_name)
     if live is not None:
         payload["live"] = live
     return payload
