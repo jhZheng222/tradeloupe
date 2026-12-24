@@ -19,3 +19,10 @@ user_data/hyperopts/*
 user_data/*.sqlite*
 user_data/*.db*
 
+
+# live runner 的本地数据：K 线缓存与数据库不进 git
+data/klines/
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/run.log

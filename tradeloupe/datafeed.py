@@ -1,0 +1,185 @@
+"""行情数据：从 Binance 公开接口取 4h K 线，只用已收盘的那一根。
+
+只用标准库（urllib）。接口实测：
+  https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=4h&limit=1000
+无代理直连可用（约 0.4~1.5s）。`api.binance.com` 在国内常被拦，所以默认不碰它。
+
+设计原则（新手友好优先）：
+- 失败不崩：网络错误只把状态标成 retrying，页面转黄灯，不清空已有数据
+- 只用收盘 K 线：正在走的那根数据会变，进回测会污染结果
+- 幂等：同一根 K 线重复拿到只按主键覆盖一次，不产生重复记账
+"""
+
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BASE_URL = "https://data-api.binance.vision"
+KLINES_PATH = "/api/v3/klines"
+
+INTERVAL_MS = {
+    "1h": 60 * 60 * 1000,
+    "4h": 4 * 60 * 60 * 1000,
+    "1d": 24 * 60 * 60 * 1000,
+}
+
+# 2025-01-01T00:00:00Z，和回测文档的样本窗口对齐
+SEED_MS = 1735689600000
+
+HUMAN_ERRORS = {
+    "network": "连不上行情服务器（可能断网，或这台机器访问不了 Binance）。已缓存的历史数据还能看，程序会自动重试。",
+    "http": "行情服务器返回了错误，程序会自动重试；已缓存的历史数据不受影响。",
+    "parse": "行情返回的格式和预期不一样，程序会自动重试。",
+}
+
+
+class FeedError(Exception):
+    def __init__(self, kind, detail=""):
+        self.kind = kind
+        self.detail = detail
+        super().__init__(f"{kind}: {detail}")
+
+
+def _default_get_json(url, timeout=10):
+    req = urllib.request.Request(url, headers={"User-Agent": "tradeloupe/0.3 (+paper)"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def build_url(symbol, interval="4h", start_ms=None, limit=1000, base_url=BASE_URL):
+    q = {"symbol": symbol, "interval": interval, "limit": str(limit)}
+    if start_ms is not None:
+        q["startTime"] = str(int(start_ms))
+    return base_url.rstrip("/") + KLINES_PATH + "?" + urllib.parse.urlencode(q)
+
+
+def parse_rows(rows, symbol):
+    """把 Binance 原始数组转成内部结构。坏数据直接跳过，不让整个同步失败。"""
+    out = []
+    for r in rows:
+        try:
+            out.append({
+                "symbol": symbol,
+                "ts": int(r[0]),
+                "open": float(r[1]),
+                "high": float(r[2]),
+                "low": float(r[3]),
+                "close": float(r[4]),
+                "close_ts": int(r[6]),
+            })
+        except (IndexError, TypeError, ValueError):
+            continue
+    return out
+
+
+def is_closed(bar, now_ms):
+    """收盘时间早于现在，才算这根 K 线走完了。"""
+    return int(bar["close_ts"]) < int(now_ms)
+
+
+def only_closed(bars, now_ms):
+    return [b for b in bars if is_closed(b, now_ms)]
+
+
+def fetch_page(symbol, interval="4h", start_ms=None, limit=1000,
+               base_url=BASE_URL, timeout=10, get_json=None):
+    get_json = get_json or _default_get_json
+    url = build_url(symbol, interval, start_ms, limit, base_url)
+    try:
+        raw = get_json(url, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        raise FeedError("http", f"HTTP {exc.code}") from exc
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        raise FeedError("network", str(getattr(exc, "reason", exc))) from exc
+    except json.JSONDecodeError as exc:
+        raise FeedError("parse", str(exc)) from exc
+    if not isinstance(raw, list):
+        raise FeedError("parse", "返回的不是 K 线数组")
+    return parse_rows(raw, symbol)
+
+
+def fetch_since(symbol, start_ms, now_ms, interval="4h", base_url=BASE_URL,
+                timeout=10, get_json=None, max_pages=50, limit=1000):
+    """从 start_ms 往后一直翻页，直到追上现在。只返回已收盘的 K 线。"""
+    bars, cursor, pages = [], int(start_ms), 0
+    while pages < max_pages:
+        page = fetch_page(symbol, interval, cursor, limit, base_url, timeout, get_json)
+        pages += 1
+        if not page:
+            break
+        bars.extend(page)
+        last_ts = max(b["ts"] for b in page)
+        if len(page) < limit or last_ts <= cursor:
+            break
+        cursor = last_ts + INTERVAL_MS.get(interval, INTERVAL_MS["4h"])
+        if cursor > now_ms:
+            break
+    # 去掉重复（翻页边界可能重叠）与未收盘的
+    seen, clean = set(), []
+    for b in sorted(bars, key=lambda x: x["ts"]):
+        if b["ts"] in seen:
+            continue
+        seen.add(b["ts"])
+        clean.append(b)
+    return only_closed(clean, now_ms)
+
+
+class Feed:
+    """一次进程内共享的行情状态机：ok → retrying/offline，页面读它来点灯。"""
+
+    def __init__(self, store, symbols, interval="4h", base_url=BASE_URL,
+                 seed_ms=SEED_MS, timeout=10, get_json=None, clock=time.time):
+        self.store = store
+        self.symbols = list(symbols)
+        self.interval = interval
+        self.base_url = base_url
+        self.seed_ms = seed_ms
+        self.timeout = timeout
+        self.get_json = get_json
+        self.clock = clock
+        self.state = "ok"          # ok / retrying / offline
+        self.fail_count = 0
+        self.last_error = ""
+        self.last_success_at = None
+        self.next_retry_s = 0
+        self.inserted_last_cycle = 0
+
+    # ---- 状态 ----
+    def _mark_ok(self, inserted):
+        self.state = "ok"
+        self.fail_count = 0
+        self.last_error = ""
+        self.next_retry_s = 0
+        self.last_success_at = int(self.clock() * 1000)
+        self.inserted_last_cycle = inserted
+
+    def _mark_fail(self, exc):
+        self.fail_count += 1
+        # 一次失败先当"正在重试"，连续失败 3 次算这一轮"取不到"
+        self.state = "retrying" if self.fail_count < 3 or self.last_success_at else "offline"
+        self.last_error = HUMAN_ERRORS.get(getattr(exc, "kind", "network"), HUMAN_ERRORS["network"])
+        self.next_retry_s = min(300, 30 * self.fail_count)
+
+    # ---- 同步 ----
+    def next_start(self, symbol):
+        last = self.store.last_open_time(symbol)
+        if last is None:
+            return self.seed_ms
+        return last + INTERVAL_MS.get(self.interval, INTERVAL_MS["4h"])
+
+    def sync_once(self, now_ms=None):
+        now_ms = int(now_ms if now_ms is not None else self.clock() * 1000)
+        inserted = 0
+        try:
+            for sym in self.symbols:
+                bars = fetch_since(sym, self.next_start(sym), now_ms, self.interval,
+                                   self.base_url, self.timeout, self.get_json)
+                if bars:
+                    inserted += self.store.upsert_klines(sym, bars)
+        except FeedError as exc:
+            self._mark_fail(exc)
+            return {"ok": False, "inserted": 0, "error": self.last_error}
+        self._mark_ok(inserted)
+        return {"ok": True, "inserted": inserted, "error": ""}

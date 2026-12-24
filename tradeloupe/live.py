@@ -1,0 +1,181 @@
+"""Live 部分：状态机、端口选择、HTTP 服务。
+
+三条新手友好的硬要求写在这一层：
+- 灯只有三档，文案只有一种人话写法，不出现 traceback
+- 端口被占自动顺延，不甩错误给用户
+- 页面永远有东西可看：接口出错也返回结构化 JSON，不是 500 白页
+"""
+
+import errno
+import json
+import socket
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+INTERVAL_MS = 4 * 60 * 60 * 1000          # 4h
+STALE_TOLERANCE_MS = 6 * 60 * 1000        # 收盘到落库之间的正常延迟余量
+
+GREEN, YELLOW, RED = "green", "yellow", "red"
+
+
+def human_age(ms):
+    minutes = max(0, int(ms // 60000))
+    if minutes < 60:
+        return f"{minutes} 分钟"
+    hours = minutes / 60
+    if hours < 48:
+        return f"{hours:.1f} 小时"
+    return f"{hours / 24:.1f} 天"
+
+
+def evaluate_status(feed_state, last_bar_ts, now_ms, feed_error="", next_retry_s=0,
+                    heartbeat_at=None, interval_ms=INTERVAL_MS, stale_tolerance_ms=STALE_TOLERANCE_MS):
+    """把"行情状态 + 最后一根 K 线时间"翻译成页面能直接用的三档状态。
+
+    绿：数据新鲜且最近一次拉取成功
+    黄：进程活着，但数据超期或拉取失败（页面文案统一走这里）
+    红：这里不返回 —— 红是"进程已停/页面连不上接口"，由前端判定
+    """
+    heartbeat_at = heartbeat_at if heartbeat_at is not None else now_ms
+    if last_bar_ts is None:
+        return {
+            "state": "offline", "light": YELLOW, "fresh": False,
+            "message": "还没拿到任何行情数据，正在第一次下载（首次启动大约需要几秒到一分钟）。",
+            "last_bar_ts": None, "stale_minutes": None, "next_retry_s": int(next_retry_s),
+            "heartbeat_at": int(heartbeat_at),
+        }
+
+    # last_bar_ts 是"开盘时间"，一根 4h K 线的收盘时间是 开盘 + 4h。
+    # 数据是否新鲜，要看"离最后一根收盘过了多久"，否则每次都在最后一小时误报黄灯。
+    last_close_ts = int(last_bar_ts) + interval_ms
+    stale_ms = max(0, now_ms - last_close_ts)
+    fresh = stale_ms <= interval_ms + stale_tolerance_ms and feed_state == "ok"
+
+    if fresh:
+        return {
+            "state": "ok", "light": GREEN, "fresh": True, "message": "",
+            "last_bar_ts": int(last_bar_ts),
+            "stale_minutes": round(stale_ms / 60000, 1), "next_retry_s": 0,
+            "heartbeat_at": int(heartbeat_at),
+        }
+
+    if feed_error:
+        message = feed_error + f"（最后一次数据 {human_age(stale_ms)}前）"
+    else:
+        message = f"行情断了，正在重试，最后一次数据 {human_age(stale_ms)}前"
+    if next_retry_s:
+        message += f"，{int(next_retry_s)} 秒后再试"
+
+    return {
+        "state": feed_state if feed_state in ("ok", "retrying", "offline") else "retrying",
+        "light": YELLOW, "fresh": False, "message": message,
+        "last_bar_ts": int(last_bar_ts),
+        "stale_minutes": round(stale_ms / 60000, 1), "next_retry_s": int(next_retry_s),
+        "heartbeat_at": int(heartbeat_at),
+    }
+
+
+def port_is_free(host, port):
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((host, port))
+        except OSError:
+            return False
+    return True
+
+
+def pick_port(host="127.0.0.1", start=8080, tries=20):
+    """从 start 开始找一个能用的端口。全被占就返回 None（上层给人话提示）。"""
+    for port in range(start, start + tries):
+        if port_is_free(host, port):
+            return port
+    return None
+
+
+class LiveServer:
+    """把 status / state / 页面 三个路由架在一个 ThreadingHTTPServer 上。"""
+
+    def __init__(self, host="127.0.0.1", port=8080, status_fn=None, state_fn=None,
+                 page_fn=None, log=print):
+        self.host = host
+        self.port = port
+        self.status_fn = status_fn or (lambda: {})
+        self.state_fn = state_fn or (lambda: {})
+        self.page_fn = page_fn or (lambda: "<h1>TradeLoupe</h1>")
+        self.log = log
+        self.httpd = None
+        self.thread = None
+
+    # ---- 生命周期 ----
+    def start(self):
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            server_version = "TradeLoupe/0.3"
+
+            def log_message(self, fmt, *args):  # 静默默认日志，避免刷屏
+                return
+
+            def _send(self, code, body, ctype):
+                data = body.encode("utf-8") if isinstance(body, str) else body
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            def _json(self, code, obj):
+                # state_fn 可能已经返回序列化好的字符串（缓存好的大 JSON），别再包一层引号
+                body = obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False)
+                self._send(code, body, "application/json; charset=utf-8")
+
+            def do_GET(self):
+                path = self.path.split("?")[0].rstrip("/") or "/"
+                try:
+                    if path == "/":
+                        self._send(200, server.page_fn(), "text/html; charset=utf-8")
+                    elif path == "/api/status":
+                        self._json(200, server.status_fn())
+                    elif path == "/api/state":
+                        self._json(200, server.state_fn())
+                    elif path == "/favicon.ico":
+                        self._send(204, b"", "image/x-icon")
+                    else:
+                        self._json(404, {"error": "没有这个地址", "hint": "首页是 /，接口是 /api/status 和 /api/state"})
+                except Exception as exc:  # 任何内部错误都翻译成人话，绝不给白页
+                    self._json(500, {"error": "页面这里出了点问题", "detail": f"{type(exc).__name__}",
+                                     "hint": "数据没丢，重启 python3 run.py 通常就好"})
+
+        self.httpd = ThreadingHTTPServer((self.host, self.port), Handler)
+        if self.port == 0:            # 测试用：让系统分配一个空闲端口
+            self.port = self.httpd.server_address[1]
+        self.httpd.daemon_threads = True
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    @property
+    def url(self):
+        return f"http://{self.host}:{self.port}/"
+
+    def stop(self):
+        if self.httpd:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+            self.httpd = None
+
+
+def bind_or_explain(host="127.0.0.1", start=8080, tries=20, log=print):
+    """返回 (port, warning)。找不到端口时返回 (None, 人话)。"""
+    port = pick_port(host, start, tries)
+    if port is None:
+        return None, (f"从 {start} 到 {start + tries - 1} 的端口都被占用了。\n"
+                      f"换个端口再试：python3 run.py --port 9000")
+    if port != start:
+        log(f"端口 {start} 已被占用，自动改用 {port}。")
+    return port, ""

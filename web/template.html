@@ -69,7 +69,7 @@
 <header><div class="wrap">
   <h1>交易放大镜 · TradeLoupe</h1>
   <span class="tag">把每一笔交易放大到新手看得懂</span>
-  <span class="tag">v0.2 P0 预览</span>
+  <span class="tag" id="vertag">v0.3 可交付 MVP</span>
 </div></header>
 <div class="banner"><div class="wrap" id="banner">模拟盘 · 历史回测快照 · 非投资建议</div></div>
 
@@ -126,7 +126,8 @@
 <div class="tip" id="tip"></div>
 <script id="payload" type="application/json">__DATA_JSON__</script>
 <script>
-const DATA = JSON.parse(document.getElementById('payload').textContent);
+let DATA = JSON.parse(document.getElementById("payload").textContent || "null");
+let LIVE = false, LIVE_STATUS = null, missCount = 0;
 const GLOSSARY = {
   "净值":"账户里所有钱（现金 + 持仓市值）。起点 10,000，看它变大还是变小。",
   "累计收益":"净值相对起点的涨跌。负号就是亏了。",
@@ -178,7 +179,7 @@ function areaPath(vals, w, h, pad, lo, hi){
   return p + "L"+(w-pad).toFixed(1)+","+(h-pad).toFixed(1)+"L"+pad+","+(h-pad).toFixed(1)+"Z";
 }
 
-let current = Object.keys(DATA.symbols)[0];
+let current = null;
 
 function renderTabs(){
   document.getElementById('tabs').innerHTML = Object.entries(DATA.symbols).map(([sym,s])=>{
@@ -189,18 +190,44 @@ function renderTabs(){
   document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{ current=b.dataset.sym; render(); });
 }
 
-function renderLayer1(){
-  const s = DATA.symbols[current], m = s.metrics;
+const LIGHT = {"green":"var(--good)","yellow":"var(--warn)","red":"var(--bad)"};
+
+function ageText(minutes){
+  if(minutes==null) return "—";
+  if(minutes<60) return minutes.toFixed(0)+" 分钟";
+  if(minutes<48*60) return (minutes/60).toFixed(1)+" 小时";
+  return (minutes/1440).toFixed(1)+" 天";
+}
+
+function statusInner(){
+  // 后台在跑：灯由 /api/status 决定
+  if(LIVE && LIVE_STATUS){
+    const st = LIVE_STATUS;
+    const label = st.light==="green" ? "正常"
+      : st.state==="offline" ? "还没拿到行情数据" : "注意：行情没更新";
+    return `<div class="card" id="statuscard"><div class="k">数据状态</div>
+      <div class="v sm row"><span class="dot" style="background:${LIGHT[st.light]||"var(--warn)"}"></span>${label}</div>
+      <div class="sub">最后一根 4h K 线 ${st.last_bar_ts?dt(st.last_bar_ts):"—"}，距今 ${ageText(st.stale_minutes)}</div>
+      ${st.message? '<div class="sub warnc" style="margin-top:4px">'+esc(st.message)+'</div>':''}
+      <div class="sub">后台心跳 ${dt(st.heartbeat_at)}（每 ${st.poll_seconds||60} 秒一次）</div></div>`;
+  }
+  // 双击文件打开（离线演示）
+  const s = DATA.symbols[current];
   const lastTs = s.equity[s.equity.length-1][0];
   const ageH = (DATA.meta.generated_at - lastTs)/3600000;
   const state = ageH<=24 ? ["正常","var(--good)"] : ageH<=96 ? ["注意：数据不是最新的","var(--warn)"] : ["离线演示数据","var(--bad)"];
+  return `<div class="card" id="statuscard"><div class="k">数据状态</div>
+      <div class="v sm row"><span class="dot" style="background:${state[1]}"></span>${state[0]}</div>
+      <div class="sub">最后一根 4h K 线 ${dt(lastTs)}，距今 ${ageH<24?ageH.toFixed(1)+" 小时":Math.round(ageH/24)+" 天"}</div>
+      <div class="sub">这是双击打开的静态快照；要实时数据请运行 python3 run.py</div></div>`;
+}
+
+function renderLayer1(){
+  const s = DATA.symbols[current], m = s.metrics;
   const posTxt = s.last_decision.has_position
     ? "持有中 · 成本 "+s.last_decision.entry_px.toFixed(2)
     : "空仓";
-  document.getElementById('layer1').innerHTML = `
-    <div class="card"><div class="k">数据状态</div>
-      <div class="v sm row"><span class="dot" style="background:${state[1]}"></span>${state[0]}</div>
-      <div class="sub">最后一根 4h K 线 ${dt(lastTs)}，距今 ${ageH<24?ageH.toFixed(1)+" 小时":Math.round(ageH/24)+" 天"}</div></div>
+  document.getElementById('layer1').innerHTML = statusInner() + `
     <div class="card"><div class="k">当前仓位${qmark("净值")}</div>
       <div class="v sm">${posTxt}</div>
       <div class="sub">${s.last_decision.has_position? "浮动 "+(s.last_decision.unrealized_pct>=0?"+":"")+(s.last_decision.unrealized_pct*100).toFixed(2)+"%" : "没有持仓，所以不计浮动盈亏"}</div></div>
@@ -221,9 +248,13 @@ function renderSteps(){
       <p>最后一根 K 线：${dt(d.bar_ts)}，收盘 ${d.close.toFixed(2)}</p>
       <div class="res ${d.data_ok?"up":"down"}">${d.data_ok?"通过：数据连续，缺口 0":"拦截：数据有缺口"}</div></div>
     <div class="step"><div class="n">第 2 步</div><h3>信号判断${qmark("Donchian 通道")}</h3>
-      <p>20 根最高 ${d.upper!=null?d.upper.toFixed(2):"—"}，收盘 ${d.close.toFixed(2)}<br>
-      差 <b>${gapTxt}</b></p>
-      <div class="res ${d.signal?"up":"warnc"}">${d.signal?"触发：条件成立":"未触发：条件不成立"}</div></div>
+      ${d.has_position && d.exit_line!=null
+        ? `<p>离场线（前 10 根最低）${d.exit_line.toFixed(2)}，收盘 ${d.close.toFixed(2)}<br>
+             还差 <b>${((d.close-d.exit_line)/d.exit_line*100).toFixed(2)}%</b> 才跌破</p>
+           <div class="res up">持仓中：看的是离场线，不是突破</div>`
+        : `<p>20 根最高 ${d.upper!=null?d.upper.toFixed(2):"—"}，收盘 ${d.close.toFixed(2)}<br>
+             差 <b>${gapTxt}</b></p>
+           <div class="res ${d.signal?"up":"warnc"}">${d.signal?"触发：条件成立":"未触发：条件不成立"}</div>`}</div>
     <div class="step"><div class="n">第 3 步</div><h3>风控检查</h3>
       <p>单笔风险 ≤1%、总仓位 ≤100%、日亏 ≥3% 停机</p>
       <div class="res ${d.risk_pass?"up":"down"}">${d.risk_pass?"通过：三项都在限内":"拦截："+d.risk_note}</div></div>
@@ -313,6 +344,7 @@ function renderTrades(){
 }
 
 function render(){
+  if(!current) current = Object.keys(DATA.symbols)[0];
   renderTabs(); renderLayer1(); renderSteps(); renderChart(); renderTrades();
   document.getElementById('gen').textContent = "快照生成于 " + dt(DATA.meta.generated_at);
   const meta = DATA.meta;
@@ -323,7 +355,68 @@ function render(){
   document.getElementById('footmeta').textContent =
     " ｜ " + DATA.meta.strategy + " ｜ " + DATA.meta.timeframe + " ｜ " + DATA.meta.window;
 }
-render();
+// ---- live 模式：每 5 秒问一次后台状态 ----
+async function getJson(url){
+  const r = await fetch(url, {cache:"no-store"});
+  if(!r.ok) throw new Error("HTTP "+r.status);
+  return await r.json();
+}
+
+function paintStatus(){
+  const el = document.getElementById('statuscard');
+  if(el) el.outerHTML = statusInner();
+}
+
+function paintProcessDown(){
+  const html = `<div class="card" id="statuscard"><div class="k">数据状态</div>
+    <div class="v sm row"><span class="dot" style="background:${LIGHT.red}"></span>后台进程已停</div>
+    <div class="sub">页面连不上后台接口。行情和账都还在本地数据库里，重新打开一次就好。</div>
+    <div class="sub"><b>怎么办：</b>在项目目录运行 python3 run.py（或双击 start.command），然后刷新本页</div></div>`;
+  const el = document.getElementById('statuscard');
+  if(el) el.outerHTML = html;
+  document.getElementById('banner').textContent = "模拟盘 · 后台已断开 · 页面停留在最后一次成功的样子";
+  if(!DATA) showFatal("后台进程已停", "重新运行 python3 run.py 就能继续");
+}
+
+function showFatal(msg, hint){
+  document.getElementById('layer1').innerHTML =
+    `<div class="card" style="grid-column:1/-1"><div class="k">页面还没数据</div>
+     <div class="v sm down">${esc(msg)}</div><div class="sub">${esc(hint||"")}</div></div>`;
+}
+
+async function pollStatus(){
+  try{
+    const st = await getJson('/api/status');
+    missCount = 0; LIVE_STATUS = st; LIVE = true;
+    document.getElementById('banner').textContent = "模拟盘 · 后台运行中 · 非投资建议";
+    if(DATA){ paintStatus(); }
+    else if(st.last_bar_ts){ await loadState(); }
+    else { paintStatus(); }
+  }catch(e){
+    missCount++;
+    if(missCount>=3) paintProcessDown();
+  }
+}
+
+async function loadState(){
+  const payload = await getJson('/api/state');
+  if(!payload || !payload.symbols || !Object.keys(payload.symbols).length){
+    showFatal("第一次行情还没下载完", "页面每 5 秒自动重试，不用你操作");
+    return;
+  }
+  DATA = payload; LIVE = true; current = null;
+  render();
+}
+
+async function boot(){
+  if(DATA && DATA.symbols){ render(); return; }   // 双击文件打开：离线演示，不轮询
+  document.getElementById('banner').textContent = "模拟盘 · 正在连接本地后台…";
+  try{ await loadState(); }
+  catch(e){ showFatal("连不上本地后台", "确认 python3 run.py 正在运行，然后刷新这个页面"); }
+  pollStatus();
+  setInterval(pollStatus, 5000);
+}
+boot();
 </script>
 </body>
 </html>

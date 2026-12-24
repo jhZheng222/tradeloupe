@@ -27,20 +27,40 @@
 
 ![逐笔交易与成本拆解](docs/images/page-trades.png)
 
-## 现在是什么状态（v0.2 · 系统骨架已通，策略可插拔）
+## 快速开始（三种跑法，任选一种）
 
-说清楚，避免误会：
+```bash
+# 1) 实时纸面盘（推荐）：一个命令，自动下载行情、起页面
+python3 run.py
+#    macOS 也可以直接双击 start.command，等价于上面这条命令
+#    浏览器打开 http://127.0.0.1:8080
+
+# 2) 只看离线演示页（不联网、不装任何东西）
+open web/index.html
+
+# 3) 只跑回测，打印数字
+python3 scripts/backtest.py --list
+python3 scripts/backtest.py --strategy donchian_atr --db data/tradeloupe.db
+```
+
+需要 Python 3.11+。不需要 Docker、不需要 pip install、不需要 API Key、不需要注册账号。
+
+第一次运行会从 Binance 公开接口下载 4h K 线（两个标的，约 8700 根，几秒到一分钟），存到 `data/tradeloupe.db`；之后再启动只补缺口。
+
+## 现在是什么状态（v0.3 · 可交付 MVP）
 
 | 部分 | 状态 |
 |---|---|
 | 需求基线、六条判据、方案定稿 | ✅ 已完成 |
-| 回测撮合引擎（与策略解耦，历史 K 线 → 逐笔成交 → 统计） | ✅ 已通，BTC/ETH 4h 全程可复现 |
-| 策略接口 + 注册表（加一个文件就是一个新策略） | ✅ 已通，现有 `donchian_atr`、`always_flat` 两个 |
-| 新手版单页看板（三层结构、人话解释、成本拆解） | ✅ 已可用，`web/index.html` 双击即开 |
-| 纸面 runner + SQLite（P1） | 🚧 未开始 |
-| 一键跑起来的版本 | ❌ 现在还没有（需要手动跑两条命令） |
+| 撮合引擎（与策略解耦） | ✅ 已通，回归数字与 v0.2 一致 |
+| 策略接口 + 注册表 | ✅ 已通（`donchian_atr`、`always_flat`） |
+| live runner：一条命令启动、自动补数、SQLite、端口顺延 | ✅ 已通（P1） |
+| 页面三档状态灯（绿/黄/红）、5 秒轮询、断网降级 | ✅ 已通 |
+| 连续 7 天无人值守 | 🚧 正在记录，**未满 7 天一律算"未验证"** |
+| 真人新手计时试跑（≤30 分钟） | ❌ 待找一位没参与开发的人，agent 不能代替 |
+| 策略优化 / 找更赚钱的参数 | ❌ 明确排在系统之后 |
 
-**当前演示策略是亏的，页面照实写。** Donchian 20 在 2025-01→2026-11 的 4h 数据上：BTC −39.49%（买入持有 −36.47%），ETH −25.53%（买入持有 −50.36%），逐笔与原因记录在 [docs/回测-2026-12-24-Donchian基线.md](docs/回测-2026-12-24-Donchian基线.md)。亏损原因是换手高、成本贵、震荡市反复被止损，不是代码 bug。**策略优化排在系统之后**，这正好是"可插拔"要解决的问题。
+**当前演示策略是亏的，页面照实写。** Donchian 20 在 2025-01→2026-11 的 4h 数据上：BTC −39.49%（买入持有 −36.47%），ETH −25.53%（买入持有 −50.36%），逐笔与原因记录在 [docs/回测-2026-12-24-Donchian基线.md](docs/回测-2026-12-24-Donchian基线.md)。跑到 2026-12-24 时 BTC 是 −47.52%、回撤 −51.74%，因为样本窗口更长、亏损区间也更多。亏损原因是换手高、成本贵、震荡市反复被止损，不是代码 bug。**策略优化排在系统之后**，这正好是"可插拔"要解决的问题。
 
 ## 策略是可插拔的
 
@@ -77,27 +97,39 @@ STRATEGY_CLASS = MyStrategy
 
 早期用 freqtrade 做的实验基线（`docker-compose.yml`、`services/`、`user_data/`、`docs/DEPLOYMENT.md`、`docs/MIGRATION.md`、`docs/RESEARCH_GATES.md`）保留作工程参考，**不在新手路径内**，运行它需要 Docker 和 Binance 网络条件。
 
+## 三档状态灯怎么读
+
+页面每 5 秒问一次本地接口，只有三种情况：
+
+| 灯 | 含义 | 页面写什么 |
+|---|---|---|
+| 🟢 绿 | 数据新鲜，最近一次拉取成功 | 最后一根 4h K 线时间 + 距今多久 |
+| 🟡 黄 | 进程还活着，但数据超过一个周期没更新，或这次拉取失败 | “行情断了，正在重试，最后一次数据 X 分钟前” |
+| 🔴 红 | 后台进程已停 / 页面连不上接口 | “后台进程已停，重新运行 python3 run.py” |
+
+红灯只是"看不见新数据"，本地数据库里的历史不会丢；重新启动就接着跑，不重复记账。
+
 ## 当前可验证的部分
 
 ```bash
-python3 scripts/backtest.py --list                  # 策略清单
-python3 scripts/backtest.py --strategy donchian_atr # 回测，打印逐标的统计
-python3 scripts/build_page.py                       # 生成 web/index.html（双击即开）
-python3 -m unittest discover -s tests -v            # 项目结构与市场上下文脚本的测试
+python3 -m unittest discover -s tests -v   # 53 个测试（含 P1 运行骨架）
+python3 run.py --offline                    # 不联网，只看已缓存的数据
+python3 run.py --port 9000                  # 换端口（默认 8080，被占会自动顺延）
 ```
 
-需要 Python 3.11+。不需要 Docker。回测需要本地有 4h K 线 zip（`--data-dir` 指定，默认指向本机已有目录；P1 会改成自动下载）。
+测试覆盖：缺口补数、只认已收盘 K 线、重启不重复记账、三档状态机、端口顺延、`/api/status` 与 `/api/state` 的 HTTP 契约、上游不可达降级、快照契约、`donchian_atr` 数字回归。
 
 ## 路线
 
-- **P0** 静态单页 + 内置演示数据：三层信息架构（有没有事 → 为什么这样 → 这笔怎么来的）、指标解释层、降级提示
-- **P1** 标准库纸面 runner + SQLite：`urllib` + `sqlite3` + `http.server`，双击启动，连续 7 天无人值守
-- **P2** 新手文档 + 一次真实新手试跑记录（≤30 分钟）
+- **P0** 静态单页 + 内置演示数据 ✅
+- **P1** 标准库 runner + SQLite：一条命令启动、自动补数、三档状态灯、断网降级 ✅（连续 7 天观察中）
+- **P2** 新手文档 + 一次真实新手试跑记录（≤30 分钟，需要真人）
 
 ## 数据与成本口径
 
 - 行情：Binance 公开数据（`data.binance.vision`、`data-api.binance.vision`），只读、不需要 API Key
-- 历史 K 线不提交进仓库，首次运行按缺口下载
+- 历史 K 线不提交进仓库（`data/klines/`、`data/*.db` 都在 .gitignore），首次运行按缺口下载
+- 只用已收盘的 K 线；同一根重复拿到只写一次（主键 `(symbol, open_time)`）
 - 成本固定为：手续费 0.1%/边、滑点 2bp/边
 - 所有回测与模拟数字仅用于说明机制，不代表未来表现
 

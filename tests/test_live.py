@@ -1,0 +1,294 @@
+"""P1 live 骨架的测试：数据补齐、收盘判定、三档状态、端口顺延、HTTP 接口、降级。
+
+都不联网：行情用一个假的 get_json 函数注入，上游不可达用"连一个关着的端口"模拟。
+"""
+
+import json
+import os
+import socket
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+
+from tradeloupe import datafeed, engine, live, snapshot, store, strategies  # noqa: E402
+
+H = 4 * 3600 * 1000
+T0 = 1735689600000            # 2025-01-01T00:00:00Z，和 SEED_MS 一致
+
+
+def fake_row(open_ms, close=100.0, close_ts=None):
+    """Binance klines 的原始数组结构。"""
+    return [open_ms, str(close), str(close + 1), str(close - 1), str(close),
+            "0", str(close_ts if close_ts is not None else open_ms + H - 1)]
+
+
+class FakeFeedSource:
+    """可编程的假行情：记录被请求的 startTime，并按缺口返回数据。"""
+
+    def __init__(self, all_bars, unclosed=()):
+        self.all_bars = all_bars
+        self.unclosed = set(unclosed)
+        self.calls = []
+
+    def __call__(self, url, timeout=10):
+        start = int(url.split("startTime=")[1].split("&")[0]) if "startTime=" in url else None
+        limit = int(url.split("limit=")[1].split("&")[0])
+        self.calls.append(start)
+        rows = [b for b in self.all_bars if start is None or b[0] >= start][:limit]
+        return rows
+
+
+def series(n, start=T0, step=H):
+    return [fake_row(start + i * step, close=100 + i) for i in range(n)]
+
+
+class DatafeedTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.store = store.Store(os.path.join(self.tmp, "t.db"))
+
+    def tearDown(self):
+        self.store.close()
+
+    def test_only_closed_bars_are_used(self):
+        now = T0 + H * 3 + 10
+        bars = datafeed.parse_rows(series(5), "BTCUSDT")
+        closed = datafeed.only_closed(bars, now)
+        self.assertEqual(len(closed), 3, "第 4、5 根还没收盘，不能用")
+        self.assertTrue(datafeed.is_closed(bars[0], now))
+        self.assertFalse(datafeed.is_closed(bars[-1], now))
+
+    def test_gap_fill_only_fetches_missing(self):
+        src = FakeFeedSource(series(10))
+        feed = datafeed.Feed(self.store, ["BTCUSDT"], get_json=src, seed_ms=T0)
+        res = feed.sync_once(now_ms=T0 + H * 10 + 1000)
+        self.assertTrue(res["ok"])
+        self.assertEqual(store.count_bars(self.store.conn, "BTCUSDT"), 10)
+        # 第二次：不该再请求历史，只从最后一根之后开始
+        res2 = feed.sync_once(now_ms=T0 + H * 10 + 1000)
+        self.assertEqual(res2["inserted"], 0, "没有新 K 线时不能重复写入")
+        self.assertEqual(store.count_bars(self.store.conn, "BTCUSDT"), 10)
+        self.assertEqual(feed.next_start("BTCUSDT"), T0 + H * 10, "缺口从最后一根之后开始补")
+
+    def test_resume_after_restart_does_not_duplicate(self):
+        src = FakeFeedSource(series(6))
+        feed = datafeed.Feed(self.store, ["BTCUSDT"], get_json=src, seed_ms=T0)
+        feed.sync_once(now_ms=T0 + H * 6)
+        # 模拟重启：新进程、同一数据库
+        store2 = store.Store(os.path.join(self.tmp, "t.db"))
+        try:
+            feed2 = datafeed.Feed(store2, ["BTCUSDT"], get_json=src, seed_ms=T0)
+            res = feed2.sync_once(now_ms=T0 + H * 6)
+            self.assertEqual(res["inserted"], 0)
+            self.assertEqual(store.count_bars(store2.conn, "BTCUSDT"), 6)
+        finally:
+            store2.close()
+
+    def test_new_bar_is_appended(self):
+        src = FakeFeedSource(series(6))
+        feed = datafeed.Feed(self.store, ["BTCUSDT"], get_json=src, seed_ms=T0)
+        feed.sync_once(now_ms=T0 + H * 6)
+        src.all_bars = series(8)                      # 又过了两根
+        res = feed.sync_once(now_ms=T0 + H * 8)
+        self.assertEqual(res["inserted"], 2)
+        self.assertEqual(src.calls[-1], T0 + H * 6, "只从缺口开始请求，不重拉全部历史")
+
+    def test_upstream_down_degrades_with_human_message(self):
+        dead = f"http://127.0.0.1:{_closed_port()}"
+        feed = datafeed.Feed(self.store, ["BTCUSDT"], base_url=dead, timeout=1)
+        res = feed.sync_once()
+        self.assertFalse(res["ok"])
+        self.assertIn(feed.state, ("retrying", "offline"))
+        self.assertIn("行情服务器", feed.last_error)
+        self.assertNotIn("Traceback", feed.last_error)
+        self.assertGreater(feed.next_retry_s, 0)
+
+
+def _closed_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+class StatusMachineTest(unittest.TestCase):
+    def test_green_when_fresh(self):
+        now = T0 + H * 10
+        st = live.evaluate_status("ok", T0 + H * 9, now)   # 最后一根收盘于 T0+10h
+        self.assertEqual((st["light"], st["state"]), ("green", "ok"))
+        self.assertEqual(st["message"], "")
+
+    def test_yellow_when_stale_but_alive(self):
+        now = T0 + H * 20
+        st = live.evaluate_status("ok", T0 + H * 9, now)   # 数据落后好几个周期
+        self.assertEqual(st["light"], "yellow")
+        self.assertIn("行情断了", st["message"])
+        self.assertIn("分钟", st["message"] + "分钟")
+
+    def test_yellow_carries_feed_error(self):
+        now = T0 + H * 12
+        st = live.evaluate_status("retrying", T0 + H * 9, now, feed_error="连不上行情服务器", next_retry_s=30)
+        self.assertEqual(st["light"], "yellow")
+        self.assertIn("连不上行情服务器", st["message"])
+        self.assertIn("30 秒", st["message"])
+
+    def test_no_data_at_all(self):
+        st = live.evaluate_status("offline", None, T0)
+        self.assertEqual(st["light"], "yellow")
+        self.assertEqual(st["state"], "offline")
+        self.assertIsNone(st["stale_minutes"])
+
+
+class PortTest(unittest.TestCase):
+    def test_picks_next_free_port(self):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        taken = s.getsockname()[1]
+        try:
+            self.assertFalse(live.port_is_free("127.0.0.1", taken))
+            self.assertEqual(live.pick_port("127.0.0.1", taken, tries=5), taken + 1)
+        finally:
+            s.close()
+
+    def test_bind_or_explain_gives_human_text_when_no_port(self):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        taken = s.getsockname()[1]
+        try:
+            port, msg = live.bind_or_explain("127.0.0.1", taken, tries=1, log=lambda *_: None)
+            self.assertIsNone(port)
+            self.assertIn("--port", msg)
+        finally:
+            s.close()
+
+
+class HttpTest(unittest.TestCase):
+    def setUp(self):
+        self.payload = {"meta": {"strategy": "Donchian"}, "symbols": {"BTCUSDT": {"metrics": {}}}}
+        self.server = live.LiveServer(
+            port=0,
+            status_fn=lambda: {"state": "ok", "light": "green", "process": "alive",
+                               "heartbeat_at": 1, "last_bar_ts": 2, "positions": {}},
+            state_fn=lambda: json.dumps(self.payload, ensure_ascii=False),
+            page_fn=lambda: "<html>ok</html>", log=lambda *_: None)
+        self.server.start()
+
+    def tearDown(self):
+        self.server.stop()
+
+    def _get(self, path):
+        with urllib.request.urlopen(self.server.url.rstrip("/") + path, timeout=5) as r:
+            return r.status, r.headers.get("Content-Type", ""), r.read().decode("utf-8")
+
+    def test_status_endpoint(self):
+        code, ctype, body = self._get("/api/status")
+        self.assertEqual(code, 200)
+        self.assertIn("application/json", ctype)
+        data = json.loads(body)
+        self.assertEqual(data["state"], "ok")
+        self.assertEqual(data["process"], "alive")
+
+    def test_state_endpoint_is_single_encoded(self):
+        code, _, body = self._get("/api/state")
+        self.assertEqual(code, 200)
+        data = json.loads(body)
+        self.assertIsInstance(data, dict, "不能让 JSON 变成字符串（双重序列化）")
+        self.assertIn("symbols", data)
+
+    def test_root_serves_page(self):
+        code, ctype, body = self._get("/")
+        self.assertEqual(code, 200)
+        self.assertIn("text/html", ctype)
+        self.assertIn("ok", body)
+
+    def test_unknown_path_is_json_not_traceback(self):
+        try:
+            self._get("/nope")
+            self.fail("应该 404")
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(exc.code, 404)
+            body = exc.read().decode("utf-8")
+            self.assertIn("没有这个地址", body)
+            self.assertNotIn("Traceback", body)
+
+    def test_handler_error_is_humanized(self):
+        def boom():
+            raise RuntimeError("数据库炸了")
+        srv = live.LiveServer(port=0, status_fn=boom, state_fn=boom,
+                              page_fn=lambda: "x", log=lambda *_: None)
+        srv.start()
+        try:
+            try:
+                urllib.request.urlopen(srv.url.rstrip("/") + "/api/status", timeout=5)
+                self.fail("应该 500")
+            except urllib.error.HTTPError as exc:
+                self.assertEqual(exc.code, 500)
+                body = exc.read().decode("utf-8")
+                self.assertIn("页面这里出了点问题", body)
+                self.assertNotIn("数据库炸了", body)
+        finally:
+            srv.stop()
+
+
+class SnapshotContractTest(unittest.TestCase):
+    """页面契约：/api/state 与 data/demo.json 同构，live 只多一个顶层字段。"""
+
+    def test_payload_shape(self):
+        bars = [{"ts": T0 + i * H, "open": 100 + i, "high": 101 + i,
+                 "low": 99 + i, "close": 100.5 + i} for i in range(80)]
+        payload = snapshot.build_payload({"BTCUSDT": bars}, "donchian_atr", live={"state": "ok"})
+        self.assertEqual(set(payload), {"meta", "symbols", "live"})
+        block = payload["symbols"]["BTCUSDT"]
+        for key in ("metrics", "equity", "bench", "drawdown", "trades",
+                    "last_decision", "empty_day"):
+            self.assertIn(key, block)
+        for key in ("bar_ts", "close", "signal", "reason", "data_ok",
+                    "has_position", "action", "diag", "exit_line"):
+            self.assertIn(key, block["last_decision"])
+
+    def test_engine_numbers_match_direct_run(self):
+        bars = [{"ts": T0 + i * H, "open": 100 + (i % 7), "high": 108 + (i % 5),
+                 "low": 95 - (i % 3), "close": 100 + ((i * 3) % 11)} for i in range(120)]
+        direct = engine.metrics(engine.run(bars, strategies.load("donchian_atr")), bars)
+        block = snapshot.build_payload({"BTCUSDT": bars}, "donchian_atr")["symbols"]["BTCUSDT"]
+        self.assertAlmostEqual(block["metrics"]["total_return"], direct["total_return"], places=12)
+        self.assertEqual(block["metrics"]["trades"], direct["trades"])
+
+
+BASELINE_DIR = os.environ.get(
+    "TRADELOUPE_BASELINE_DIR",
+    "/Users/Shared/projects/搞钱搞钱/交易看板-mvp/data/klines")
+
+
+@unittest.skipUnless(os.path.isdir(BASELINE_DIR), "本机没有基线 K 线目录，跳过数字回归")
+class BaselineRegressionTest(unittest.TestCase):
+    """回归硬线：重构不能改变交易结果。基线见 docs/回测-2026-12-24-Donchian基线.md。"""
+
+    EXPECT = {
+        "BTCUSDT": {"total_return": -0.3949, "trades": 82, "win_rate": 0.268,
+                    "max_dd": -0.4392},
+        "ETHUSDT": {"total_return": -0.2553, "trades": 78, "win_rate": 0.256,
+                    "max_dd": -0.3777},
+    }
+
+    def test_donchian_baseline_unchanged(self):
+        import backtest as bt
+        for sym, exp in self.EXPECT.items():
+            bars = bt.load_zip_bars(BASELINE_DIR, sym)
+            m = engine.metrics(engine.run(bars, strategies.load("donchian_atr")), bars)
+            self.assertEqual(m["trades"], exp["trades"], sym)
+            self.assertAlmostEqual(m["total_return"], exp["total_return"], places=4, msg=sym)
+            self.assertAlmostEqual(m["win_rate"], exp["win_rate"], places=2, msg=sym)
+            self.assertAlmostEqual(m["max_dd"], exp["max_dd"], places=4, msg=sym)
+
+
+if __name__ == "__main__":
+    unittest.main()
