@@ -204,6 +204,9 @@ def build_tape(res, bars, rule="", initial=None):
         "scanned": res.get("scanned", 0),
         "scanned_ready": res.get("scanned_ready", 0),
         "signals": len(rounds),
+        # 通过风控的买入信号数。这一格必须由后端算：页面不许做减法，
+        # 否则"可交易筛选"这个器官到底筛出了多少个，前端口径会和后端漂。
+        "passed": len(rounds) - len(blocked_rounds),
         "bought": len(bought),
         "blocked": len(blocked_rounds),
         "blocked_detail": {

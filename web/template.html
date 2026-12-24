@@ -338,7 +338,7 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
       <div class="tabs" id="tabs"></div>
       <div class="card focuscard" id="focusBody"></div>
       <div class="steps" id="steps"></div>
-      <div class="card"><div class="k">最近一个空仓日：为什么没动手</div>
+      <div class="card"><div class="k">最近一根没动手的空仓 K 线 <span class="q" data-term="空仓日">?</span></div>
         <div id="emptyday" style="font-size:13px;margin-top:4px"></div></div>
     </div>
     <aside class="logpanel card">
@@ -437,7 +437,8 @@ const GLOSSARY = {
   "滑点":"你想成交的价和实际成交价的差。这里按 {slip}/边（万分之几），是保守估计。",
   "ATR":"平均真实波幅，衡量'这段时间价格通常能晃多大'。止损距离用它来定，波动大就放宽。",
   "Donchian 通道":"过去 N 根 K 线的最高价/最低价。收盘价冲过 N 根最高价，就算'突破'。",
-  "交易次数":"一共开平仓多少次。次数太少（比如个位数）结论不可信，太多则手续费吃掉收益。"
+  "交易次数":"一共开平仓多少次。次数太少（比如个位数）结论不可信，太多则手续费吃掉收益。",
+  "空仓日":"空仓、也没打算买的一根 K 线。把它挑出来讲故事，是为了说明策略不是每根都动手 —— 不猜方向，只等条件成立。"
 };
 const fmtPct = v => (v*100).toFixed(2)+"%";
 const fmtSigned = v => (v>=0?"+":"")+(v*100).toFixed(2)+"%";
@@ -541,7 +542,8 @@ function renderPick(){
     return;
   }
   document.getElementById('pickaddrow').style.display = '';
-  document.getElementById('pickhint').textContent = "点一下加入或移出；新加的会先补历史行情";
+  document.getElementById('pickhint').textContent =
+    "点一下加入或移出；新加的会先补历史行情 · 下面那排百分比是这套策略的累计收益，不是币价涨跌";
 
   const msgEl = document.getElementById('pickmsg');
   if(msgEl && !pending.length && wl.length && wl.every(x => ready.indexOf(x) >= 0)
@@ -653,7 +655,7 @@ function statusInner(){
         <span class="dot" style="background:${LIGHT[st.light]||"var(--warn)"};color:${LIGHT[st.light]||"var(--warn)"}"></span>
         <span class="v sm" style="font-size:13.5px;font-weight:600">${label}</span>
         <span class="pill">${esc(st.mode||"paper")}</span></div>
-      <div class="sub">最后一根 4h K 线 ${st.last_bar_ts?dt(st.last_bar_ts):"—"}，距今 ${ageText(st.stale_minutes)}</div>
+      <div class="sub">最后一根 4h K 线 ${st.last_bar_ts?dt(st.last_bar_ts):"—"} 开，收盘至今 ${ageText(st.stale_minutes)}</div>
       ${st.message? '<div class="sub warnc" style="margin-top:2px">'+esc(st.message)+'</div>':''}
     </div>`;
   }
@@ -710,8 +712,11 @@ function organFacts(){
       light: d.has_position ? "none" : (d.signal ? "ok" : "none")
     },
     screen: {
-      num: f ? String(f.blocked) : "—", unit: "次",
-      label: "当前标的：风控拦下（另放行 " + (f?f.bought:"—") + " 次）",
+      // 这一格是"筛出来多少能做的"，所以数字用通过数，不是被拦下的数 ——
+      // 以前填 blocked，流水线就成了 86 → 0 → 86，中间凭空断一格。
+      num: f ? String(f.passed) : "—", unit: "次",
+      label: "当前标的：通过风控的买入信号"
+             + (f && f.blocked ? "（拦下 " + f.blocked + " 次）" : ""),
       now: rs==="blocked" ? "拦下：" + (d.risk_note||d.risk_code||"")
          : rs==="pass" ? "通过：两条规则都没拦，等下一根开盘"
          : "无事可做：这根没有买入信号",
@@ -803,7 +808,11 @@ function runPulse(events){
 function renderTabs(){
   document.getElementById('tabs').innerHTML = Object.entries(DATA.symbols).map(([sym,s])=>{
     const on = sym===current ? " on":"";
-    return '<button class="tab'+on+'" data-sym="'+sym+'">'+sym.replace("USDT","/USDT")+
+    // 这个百分比是"这套策略在这个标的上跑出来的累计收益"，不是这只币的涨跌。
+    // 两个数在多数标的上差得很远（策略 −46.98% vs 币价 −48.51%），不写清就是误导。
+    const title = sym.replace("USDT","/USDT") + " · 策略累计收益 " + fmtSigned(s.metrics.total_return)
+      + "（同期买入持有 " + fmtSigned(s.metrics.buy_hold) + "）";
+    return '<button class="tab'+on+'" data-sym="'+sym+'" title="'+esc(title)+'">'+sym.replace("USDT","/USDT")+
       '<span class="r '+(s.metrics.total_return>=0?"up":"down")+'">'+fmtSigned(s.metrics.total_return)+'</span></button>';
   }).join("");
   document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{ current=b.dataset.sym; render(); });

@@ -176,8 +176,9 @@ class Runner:
         defs = self._decisions()
         if self.cycles == 1:
             self._push_event("boot", "",
-                             f"系统启动：扫描 {len(defs)} 个标的，每根 4h K 线问一次策略；"
-                             f"每 {self.poll_seconds} 秒醒一次看有没有新 K 线",
+                             f"系统启动：启动时扫描 {len(defs)} 个标的，每根 4h K 线问一次策略；"
+                             f"每 {self.poll_seconds} 秒醒一次看有没有新 K 线"
+                             f"（一轮扫描本身要几秒，实际节拍看顶栏的「下一拍」）",
                              {"poll_seconds": self.poll_seconds, "symbols": sorted(defs)})
         per = []
         for sym, d in defs.items():

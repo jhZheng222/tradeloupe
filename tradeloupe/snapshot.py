@@ -84,7 +84,7 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
         flat_idx = fallback_idx
     if flat_idx is not None:
         fd = strat.on_bar(bars, flat_idx, False, cache)
-        empty_day = (f"{_fmt_day(bars[flat_idx]['ts'])} 收盘 {bars[flat_idx]['close']:,.2f}：{fd.reason}"
+        empty_day = (f"{_fmt_day(bars[flat_idx]['ts'])} 这根没动手：{fd.reason}"
                      f"<br><span class='note'>策略在空仓时也要说清为什么不动 —— 不猜方向，只等条件成立。</span>")
     else:
         empty_day = "样本期内几乎一直持仓，没有典型空仓日。"

@@ -410,6 +410,12 @@ class TapeTest(unittest.TestCase):
                          "实际买入 = 已平仓 + 仍持仓")
         self.assertEqual(f["blocked"],
                          f["blocked_detail"]["already_in_position"] + f["blocked_detail"]["no_stop_distance"])
+        # "可交易筛选"这个器官显示的是通过数，不是被拦数 —— 流水线 86 → 86 → 86
+        # 才是对的，中间那一格不能是 0。这条钉住后端必须算好，别让前端做减法。
+        self.assertEqual(f["passed"], f["bought"] + f["unfilled"],
+                         "通过风控 = 成交 + 通过但没成交")
+        self.assertEqual(f["signals"], f["passed"] + f["blocked"],
+                         "出信号 = 通过风控 + 被风控拦下")
         self.assertEqual(f["wins"] + f["losses"], f["closed"], "输赢只算已落袋的")
         self.assertEqual(f["bought"], block["metrics"]["trades"],
                          "买入次数必须等于逐笔表的笔数（含期末仍持仓那笔）")
