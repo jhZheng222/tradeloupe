@@ -177,6 +177,10 @@ symbols.<SYM>
     risk_code    blocked 时的拦截码：already_in_position / no_stop_distance
     risk_rules   真实生效的规则清单（页面照它列，改规则要改 engine.SCREEN_RULES）
     risk_limits  明确"没有实现"的部分（全仓 1x、不按 1% 风险反推、无日亏停机）
+    action       第 4 步执行结果，按 risk_state 派生，不单看 signal：
+                 pass → "下一根开盘买入"；blocked → "不动手（被风控拦下）"；
+                 idle → "不动手"；持仓中 → "继续持有，不动"
+                 这样第 3 步说"拦截"时第 4 步不会说"买入"
   empty_day      最近一个空仓日"为什么不动"
   tape           rule / funnel / rounds[] / truncated / scan_sample
     funnel       scanned scanned_ready signals bought blocked blocked_detail{...} unfilled closed still_open wins losses net_total fees_total slippage_total

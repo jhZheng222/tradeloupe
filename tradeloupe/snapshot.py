@@ -59,7 +59,14 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
         entry_px = open_trade["entry_px"]
     else:
         unreal, entry_px = 0.0, 0.0
-        action = "下一根开盘买入" if decision.enter else "不动手"
+        # 第 4 步不能和第 3 步打架：只有筛选真的放行才说"下一根开盘买入"，
+        # 被拦时说不动手并点明是被风控拦下的（拦截原因在第 3 步）。
+        if risk_state == "pass":
+            action = "下一根开盘买入"
+        elif risk_state == "blocked":
+            action = "不动手（被风控拦下）"
+        else:
+            action = "不动手"
 
     # 找一个"真空仓、也没打算买"的样本日，用来解释"为什么不动手"；
     # 实在没有（比如天天都在信号里）就退回最近一个空仓日。

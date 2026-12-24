@@ -133,6 +133,24 @@ class LastDecisionRiskTest(unittest.TestCase):
         self.assertIn("全仓", d["risk_limits"])
         self.assertIn("日亏", d["risk_limits"])
 
+    def test_blocked_action_does_not_say_buy(self):
+        """第 3 步说"拦截"、第 4 步就不能说"下一根开盘买入"，否则自相矛盾。"""
+        d = self._snapshot_with(_AlwaysEnterNoStop())["last_decision"]
+        self.assertEqual(d["risk_state"], "blocked")
+        self.assertNotIn("下一根开盘买入", d["action"])
+        self.assertIn("不动手", d["action"])
+        self.assertIn("风控", d["action"])
+
+    def test_pass_action_says_buy_next_open(self):
+        d = self._snapshot_with(_EnterOnlyAtEnd())["last_decision"]
+        self.assertEqual(d["risk_state"], "pass")
+        self.assertEqual(d["action"], "下一根开盘买入")
+
+    def test_idle_action_says_no_move(self):
+        d = self._snapshot_with(_NeverEnter())["last_decision"]
+        self.assertEqual(d["risk_state"], "idle")
+        self.assertEqual(d["action"], "不动手")
+
 
 class TemplateHonestyTest(unittest.TestCase):
     """页面第 3 步不许再写没实现的规则，且结论必须来自字段。"""
