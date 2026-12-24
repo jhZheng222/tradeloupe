@@ -119,6 +119,12 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
         "upper": t.get("upper"), "atr": t.get("atr"),
     } for t in res["trades"]]
 
+    # 最近 96 根 OHLC，只给页面画"真实数据的迷你图"用；不给就不画，绝不编。
+    recent_bars = [{
+        "ts": b["ts"], "o": round(b["open"], 2), "h": round(b["high"], 2),
+        "l": round(b["low"], 2), "c": round(b["close"], 2),
+    } for b in bars[-96:]]
+
     return {
         "metrics": {
             "initial": m["initial"], "final": m["final"], "total_return": m["total_return"],
@@ -142,6 +148,7 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
             "has_position": has_pos, "entry_px": entry_px, "unrealized_pct": unreal,
             "action": action,
         },
+        "recent_bars": recent_bars,
         "empty_day": empty_day,
         "tape": tape_data,
         "by_exit": by_exit,

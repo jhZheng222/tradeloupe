@@ -32,6 +32,7 @@ def fake_runner(defs, last_cycle_at=None, cycle_ms=None, poll=60, cycles=1):
     r = run.Runner.__new__(run.Runner)
     r._lock = threading.Lock()
     r._events = collections.deque(maxlen=400)
+    r._cycles_hist = collections.deque(maxlen=40)
     r._event_seq = 0
     r._last_event_key = {}
     r._last_scan = None
@@ -42,6 +43,24 @@ def fake_runner(defs, last_cycle_at=None, cycle_ms=None, poll=60, cycles=1):
     r.new_bars = 0
     r._state_json = json.dumps({"symbols": {k: {"last_decision": v} for k, v in defs.items()}})
     return r
+
+
+class BeatHistoryTest(unittest.TestCase):
+    """"心跳节奏"那张小图只画真实的每拍耗时，这里钉住它与 activity 的契约。"""
+
+    def test_recent_cycles_appears_in_activity(self):
+        r = fake_runner({"BTCUSDT": decision()})
+        r._cycles_hist.append({"ts": 1735689600000, "ms": 120, "bars": 0})
+        r._cycles_hist.append({"ts": 1735689660000, "ms": 340, "bars": 1})
+        a = r.activity()
+        self.assertEqual(len(a["recent_cycles"]), 2)
+        self.assertEqual(a["recent_cycles"][-1]["bars"], 1)
+        self.assertEqual(a["recent_cycles"][-1]["ms"], 340)
+
+    def test_activity_survives_runner_without_history(self):
+        r = fake_runner({"BTCUSDT": decision()})
+        del r._cycles_hist
+        self.assertEqual(r.activity()["recent_cycles"], [], "没有历史也不能抛，页面会被 500 打断")
 
 
 class EventStreamTest(unittest.TestCase):

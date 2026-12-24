@@ -93,6 +93,8 @@ class Runner:
         # 每拍的生命周期与"有意义的事件"：只放内存，不进 SQLite。
         # 页面靠这些知道系统"此刻在干什么"，而不是只知道最后长什么样。
         self._events = collections.deque(maxlen=400)
+        # 最近若干拍的真实耗时与新增根数：只给页面画"心跳节拍"用。
+        self._cycles_hist = collections.deque(maxlen=40)
         self._event_seq = 0
         self._last_event_key = {}
         self._last_scan = None
@@ -272,6 +274,7 @@ class Runner:
             "next_cycle_in_s": next_in,
             "seq": self._event_seq,
             "scan": self._last_scan,
+            "recent_cycles": list(getattr(self, "_cycles_hist", [])),
             "events": events,
         }
 
@@ -539,6 +542,8 @@ class Runner:
         # 这一拍的生命周期与事件：页面靠它显示"系统此刻在干什么"
         self.last_cycle_ms = now_ms() - started
         self.new_bars = inserted
+        with self._lock:
+            self._cycles_hist.append({"ts": started, "ms": self.last_cycle_ms, "bars": inserted})
         try:
             self._record_cycle(inserted)
         except Exception as exc:      # 记事件失败绝不能拖垮主循环

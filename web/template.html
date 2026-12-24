@@ -252,6 +252,23 @@ body.offline .logpanel{min-height:0;max-height:none}
 body.offline .livebadge{color:var(--muted);border-color:var(--line2)}
 body.offline .livebadge::before{background:var(--muted);animation:none}
 
+/* ---- 仪器带：每格都只用真实数字画，没有数据就写"暂无数据"，绝不画假线 ---- */
+.instrwrap{margin-top:14px}
+.ihead{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:8px;
+  font-size:11.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.instr{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.ins{border:1px solid var(--line);border-radius:10px;
+  background:linear-gradient(180deg,var(--panel2),var(--panel));padding:8px 10px 7px;min-width:0}
+.ins .ih{display:flex;justify-content:space-between;align-items:baseline;gap:6px;margin-bottom:3px}
+.ins .ih .t{font-size:11px;font-weight:600;letter-spacing:.06em;color:var(--muted);text-transform:uppercase}
+.ins .ih .v{font-family:var(--mono);font-size:12px;font-variant-numeric:tabular-nums;color:var(--ink);white-space:nowrap}
+.ins svg{display:block;width:100%;height:58px;overflow:visible}
+.ins .ic{font-size:10.5px;color:#63748a;margin-top:3px;font-variant-numeric:tabular-nums;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ins.empty svg{display:none}
+.ins.empty .ic:after{content:" · 暂无数据"}
+@media (max-width:1240px){.instr{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:760px){.instr{grid-template-columns:1fr}}
 @media (max-width:1240px){
   .pipe{grid-template-columns:repeat(3,1fr)}
   .mid{grid-template-columns:1fr}
@@ -286,7 +303,7 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
     </div>
     <div class="bannerline">
       <span id="banner">模拟盘 · 加载中…</span>
-      <span class="pill" id="vertag">v0.8 · 活着的运行控制台</span>
+      <span class="pill" id="vertag">v0.9 · 活着的运行控制台 + 仪器台</span>
       <span id="gen"></span>
     </div>
     <div class="pickrow">
@@ -326,6 +343,11 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
       <div class="loglist" id="loglist"></div>
       <div class="logfoot" id="logfoot">只在真的发生变化时记一条：新 K 线 / 信号 / 放行 / 拦下 / 成交 / 平仓。没变化就不刷屏 —— 上面的"第 N 拍"照样每拍更新。</div>
     </aside>
+  </section>
+
+  <section class="instrwrap">
+    <div class="ihead">仪器台 <span class="note">每一张图都只用这一屏里的真实数字画：没数据的就写"暂无数据"，不画假线。</span></div>
+    <section class="instr" id="instr"></section>
   </section>
 
   <details class="hist" id="hist">
@@ -913,6 +935,276 @@ function renderLogEmpty(){
 }
 
 /* ================= 历史证据（曲线/漏斗/带/归因/成交） ================= */
+/* ================= 仪器带：真实数据的微型图表（手写 SVG/CSS，无外部库，不造数） ================= */
+function _samp(arr, n){
+  if(!arr || !arr.length) return [];
+  if(arr.length <= n) return arr.slice();
+  const out = [], step = (arr.length - 1) / (n - 1);
+  for(let i=0;i<n;i++) out.push(arr[Math.round(i*step)]);
+  return out;
+}
+function _pathD(vals, w, h, pad, lo, hi){
+  let mn = lo, mx = hi;
+  if(mn == null || mx == null){
+    mn = Infinity; mx = -Infinity;
+    for(const v of vals){ if(v<mn) mn=v; if(v>mx) mx=v; }
+  }
+  if(!isFinite(mn) || !isFinite(mx) || mx - mn < 1e-9){ mn -= 1; mx += 1; }
+  let d = "";
+  for(let i=0;i<vals.length;i++){
+    const x = pad + (w - 2*pad) * (vals.length>1 ? i/(vals.length-1) : 0);
+    const y = h - pad - (h - 2*pad) * (vals[i] - mn) / (mx - mn);
+    d += (i ? "L" : "M") + x.toFixed(1) + " " + y.toFixed(1);
+  }
+  return d;
+}
+function _insWrap(t, v, body, cap, empty, id){
+  return '<div class="ins'+(empty?" empty":"")+'"'+(id?' id="'+id+'"':'')+'>'+
+    '<div class="ih"><span class="t">'+esc(t)+'</span><span class="v">'+esc(v==null?"":v)+'</span></div>'+
+    body+'<div class="ic">'+esc(cap==null?"":cap)+'</div></div>';
+}
+
+function cardKline(sym, s, d){
+  const bars = (s && s.recent_bars) || [];
+  const W=200, H=58, P=3;
+  if(bars.length < 3){
+    return _insWrap("K 线 · "+sym, d ? px2(d.close) : "—", "", "还没拿到足够的 K 线", true);
+  }
+  const bs = bars.slice(-32);
+  let hi = -Infinity, lo = Infinity;
+  bs.forEach(b=>{ if(b.h>hi) hi=b.h; if(b.l<lo) lo=b.l; });
+  const sp = (hi - lo) || 1;
+  const y = v => H - P - (H - 2*P) * (v - lo) / sp;
+  const bw = Math.max(1.1, (W - 2*P) / bs.length * 0.6);
+  let g = "";
+  bs.forEach((b,i)=>{
+    const x = P + (W - 2*P) * (i + 0.5) / bs.length;
+    const up = b.c >= b.o;
+    const col = up ? "var(--good)" : "var(--bad)";
+    g += '<line x1="'+x.toFixed(1)+'" y1="'+y(b.h).toFixed(1)+'" x2="'+x.toFixed(1)+'" y2="'+y(b.l).toFixed(1)+
+         '" stroke="'+col+'" stroke-width="0.9" opacity=".7"/>';
+    const ya = y(Math.max(b.o,b.c)), yb = y(Math.min(b.o,b.c));
+    g += '<rect x="'+(x-bw/2).toFixed(1)+'" y="'+ya.toFixed(1)+'" width="'+bw.toFixed(1)+
+         '" height="'+Math.max(0.8, yb-ya).toFixed(1)+'" fill="'+col+'" opacity=".9"/>';
+  });
+  const last = bs[bs.length-1];
+  return _insWrap("K 线 · "+sym, px2(last.c),
+    '<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">'+g+'</svg>',
+    "最近 "+bs.length+" 根 · 高 "+px2(hi)+" / 低 "+px2(lo));
+}
+
+function cardEquity(s, cur){
+  const eq = (s && s.equity) || [], dd = (s && s.drawdown) || [];
+  const m = (s && s.metrics) || {};
+  if(eq.length < 3){
+    return _insWrap("净值 / 回撤", "—", "", "还没有净值曲线", true);
+  }
+  const W=200, H=58, P=3;
+  const ev = _samp(eq.map(p=>p[1]), 120);
+  const dv = _samp(dd.map(p=>p[1]), 120);
+  let area = "";
+  if(dv.length > 1){
+    const dlo = Math.min.apply(null, dv), dhi = Math.max.apply(null, dv);
+    const span = (dhi - dlo) || 1;
+    const base = H - P;
+    let d = "M"+P.toFixed(1)+" "+base.toFixed(1);
+    for(let i=0;i<dv.length;i++){
+      const x = P + (W - 2*P) * i / (dv.length - 1);
+      const y = base - (H - 2*P) * 0.45 * (dv[i] - dlo) / span;
+      d += "L"+x.toFixed(1)+" "+y.toFixed(1);
+    }
+    d += "L"+(W-P).toFixed(1)+" "+base.toFixed(1)+" Z";
+    area = '<path d="'+d+'" fill="rgba(255,95,109,.2)"/>';
+  }
+  const line = _pathD(ev, W, H, P);
+  return _insWrap("净值 / 回撤", fmtPct(m.total_return||0),
+    '<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">'+area+
+    '<path d="'+line+'" fill="none" stroke="var(--accent)" stroke-width="1.3"/></svg>',
+    "回撤最深 "+fmtPct(m.max_dd||0)+" · 本金 "+px2(m.initial));
+}
+
+function cardDistance(d){
+  if(!d || d.close == null) return _insWrap("离关键线", "—", "", "这一拍还没有决策", true);
+  const hasPos = !!d.has_position;
+  const key = hasPos ? d.exit_line : d.upper;
+  const keyName = hasPos ? "离场线" : "触发线";
+  if(key == null) return _insWrap("离关键线", px2(d.close), "", "这一拍没有关键线", true);
+  const W=200, H=58, P=8;
+  const lo = Math.min(d.close, key) * 0.994, hi = Math.max(d.close, key) * 1.006;
+  const span = (hi - lo) || 1;
+  const xOf = v => P + (W - 2*P) * (v - lo) / span;
+  const yMid = H/2;
+  const xk = xOf(key), xc = xOf(d.close);
+  const col = d.close >= key ? "var(--good)" : "var(--warn)";
+  let g = '<line x1="'+P+'" y1="'+yMid+'" x2="'+(W-P)+'" y2="'+yMid+'" stroke="#243040" stroke-width="2"/>';
+  g += '<line x1="'+xk.toFixed(1)+'" y1="'+(yMid-12)+'" x2="'+xk.toFixed(1)+'" y2="'+(yMid+12)+
+       '" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="2 2"/>';
+  g += '<line x1="'+Math.min(xk,xc).toFixed(1)+'" y1="'+yMid+'" x2="'+Math.max(xk,xc).toFixed(1)+'" y2="'+yMid+
+       '" stroke="'+col+'" stroke-width="2.4" opacity=".75"/>';
+  g += '<circle cx="'+xc.toFixed(1)+'" cy="'+yMid+'" r="3.4" fill="'+col+'"/>';
+  const anch = x => (x < W*0.28 ? "start" : (x > W*0.72 ? "end" : "middle"));
+  g += '<text x="'+xk.toFixed(1)+'" y="'+(yMid-16)+'" fill="#8b9aac" font-size="7.5" text-anchor="'+anch(xk)+'">'+keyName+'</text>';
+  g += '<text x="'+xc.toFixed(1)+'" y="'+(yMid+23)+'" fill="'+col+'" font-size="8.5" text-anchor="'+anch(xc)+'">'+px2(d.close)+'</text>';
+  const gap = d.gap_pct;
+  const cap = hasPos
+    ? "收盘 "+px2(d.close)+" · 离场线 "+px2(key)+" · 还差 "+Math.abs(gap==null?0:gap).toFixed(2)+"% 就止损"
+    : (gap != null && gap < 0
+        ? "收盘 "+px2(d.close)+" · 已冲过触发线 "+px2(key)+" "+Math.abs(gap).toFixed(2)+"%"
+        : "收盘 "+px2(d.close)+" · 触发线 "+px2(key)+" · 还差 "+(gap==null?0:gap).toFixed(2)+"%");
+  return _insWrap("离关键线", "", '<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">'+g+'</svg>', cap);
+}
+
+function cardFunnel(f){
+  if(!f || !f.scanned) return _insWrap("从扫到平", "—", "", "还没有漏斗数据", true);
+  const rows = [["扫描", f.scanned||0], ["出信号", f.signals||0], ["成交", f.bought||0], ["平仓", f.closed||0]];
+  const mx = Math.max(rows[0][1], 1);
+  let body = '<div style="display:flex;flex-direction:column;gap:3.5px;margin:5px 0 3px">';
+  rows.forEach(function(r){
+    const w = Math.max(1.5, 100*r[1]/mx);
+    body += '<div style="display:flex;align-items:center;gap:6px;font-size:10.5px;font-variant-numeric:tabular-nums">'+
+      '<span style="width:40px;color:var(--muted);flex:0 0 40px">'+r[0]+'</span>'+
+      '<span style="flex:1;height:8px;background:#1b2430;border-radius:4px;overflow:hidden">'+
+      '<i style="display:block;height:100%;width:'+w.toFixed(1)+'%;background:linear-gradient(90deg,rgba(77,163,255,.95),rgba(56,214,224,.7))"></i></span>'+
+      '<span style="width:48px;text-align:right;color:var(--ink2);flex:0 0 48px">'+r[1].toLocaleString()+'</span></div>';
+  });
+  body += '</div>';
+  return _insWrap("从扫到平", "",
+    body, "拦截 "+(f.blocked||0)+" 次 · 未成交 "+(f.unfilled||0)+" 次 · 期末还持 "+(f.still_open||0));
+}
+
+function cardHist(trades, m){
+  const ns = (trades||[]).map(t=>t.net).filter(v=>v!=null && isFinite(v));
+  if(ns.length < 3) return _insWrap("每笔盈亏", "—", "", "成交笔数太少，画不出分布", true);
+  const W=200, H=58, P=3;
+  let lo = Infinity, hi = -Infinity;
+  ns.forEach(v=>{ if(v<lo) lo=v; if(v>hi) hi=v; });
+  const nb = 16, step = (hi - lo) / nb || 1;
+  const bins = new Array(nb).fill(0);
+  ns.forEach(v=>{
+    let i = Math.floor((v - lo) / step);
+    if(i < 0) i = 0; if(i >= nb) i = nb - 1;
+    bins[i]++;
+  });
+  const mx = Math.max.apply(null, bins) || 1;
+  const bw = (W - 2*P) / nb;
+  const zeroX = P + (W - 2*P) * (0 - lo) / ((hi - lo) || 1);
+  let g = "";
+  bins.forEach((c,i)=>{
+    if(!c) return;
+    const hh = Math.max(1.2, (H - 2*P) * c / mx);
+    const x = P + i*bw;
+    const center = lo + step*(i + 0.5);
+    const col = center >= 0 ? "var(--good)" : "var(--bad)";
+    g += '<rect x="'+(x+0.4).toFixed(1)+'" y="'+(H-P-hh).toFixed(1)+'" width="'+Math.max(0.8,bw-0.8).toFixed(1)+
+         '" height="'+hh.toFixed(1)+'" fill="'+col+'" opacity=".85"/>';
+  });
+  if(zeroX > P && zeroX < W-P)
+    g += '<line x1="'+zeroX.toFixed(1)+'" y1="'+P+'" x2="'+zeroX.toFixed(1)+'" y2="'+(H-P)+'" stroke="#3a4757" stroke-width="1"/>';
+  return _insWrap("每笔盈亏", ns.length+" 笔",
+    '<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">'+g+'</svg>',
+    "最赚 "+px2(hi)+" · 最亏 "+px2(lo));
+}
+
+function cardWin(m, f){
+  if(!m || m.win_rate == null) return _insWrap("胜率", "—", "", "还没有成交", true);
+  const wr = m.win_rate;
+  const wins = (f && f.wins) || 0, losses = (f && f.losses) || 0;
+  const pf = (m.profit_factor == null) ? "—" : Number(m.profit_factor).toFixed(2);
+  const body = '<div style="display:flex;align-items:center;gap:12px;height:58px">'+
+    '<div style="width:52px;height:52px;border-radius:50%;flex:0 0 52px;background:conic-gradient(var(--good) 0 '+
+      (wr*100).toFixed(1)+'%, #232e3b '+(wr*100).toFixed(1)+'% 100%);display:flex;align-items:center;justify-content:center">'+
+      '<div style="width:38px;height:38px;border-radius:50%;background:#121a24;display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:11px">'+
+      (wr*100).toFixed(1)+'%</div></div>'+
+    '<div style="font-size:10.5px;line-height:1.75;color:var(--muted)">'+
+      '<div>胜 <b style="color:var(--good)">'+wins+'</b> 笔</div>'+
+      '<div>负 <b style="color:var(--bad)">'+losses+'</b> 笔</div>'+
+      '<div>盈亏比 <b style="color:var(--ink2)">'+pf+'</b></div></div></div>';
+  return _insWrap("胜率", "", body, "低胜率不一定亏，要看赚的和亏的谁大");
+}
+
+function cardCost(m, f){
+  const init = m && m.initial;
+  const fees = (f && f.fees_total) || 0, slip = (f && f.slippage_total) || 0;
+  if(!init || !(fees || slip)) return _insWrap("成本吃掉多少", "—", "", "还没有成本数据", true);
+  const total = fees + slip;
+  const pct = 100 * total / init;
+  const feeShare = total ? 100 * fees / total : 0;
+  const barW = Math.min(100, Math.max(6, pct * 3.2));
+  const net = Math.abs((f && f.net_total) || 0);
+  const share = net ? Math.round(100 * total / net) : null;
+  const body = '<div style="height:58px;display:flex;flex-direction:column;justify-content:center;gap:5px">'+
+    '<div style="display:flex;height:13px;border-radius:6px;overflow:hidden;background:#1b2430">'+
+      '<i style="display:block;height:100%;width:'+barW.toFixed(1)+'%;background:#232e3b;display:flex">'+
+        '<i style="display:block;height:100%;width:'+feeShare.toFixed(1)+'%;background:var(--warn)"></i>'+
+        '<i style="display:block;height:100%;width:'+(100-feeShare).toFixed(1)+'%;background:var(--violet)"></i>'+
+      '</i></div>'+
+    '<div style="font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums">'+
+      '<span style="color:var(--warn)">■</span> 手续费 '+px2(fees)+
+      ' &nbsp;<span style="color:var(--violet)">■</span> 滑点 '+px2(slip)+'</div>'+
+    '<div style="font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums">'+
+      '合计占本金 '+pct.toFixed(1)+'%'+(share==null?"":" · 占已落袋亏损 "+share+"%")+'</div>'+
+  '</div>';
+  return _insWrap("成本吃掉多少", "", body, "");
+}
+
+function cardBeat(a){
+  const live = LIVE;
+  const cs = (a && a.recent_cycles) || [];
+  if(!live){
+    return _insWrap("心跳节奏", "—", "", "离线快照没有心跳，这里是死图", true, "insBeat");
+  }
+  if(cs.length < 2){
+    return _insWrap("心跳节奏", "—", "", "还没跑够两拍，等一会儿", true, "insBeat");
+  }
+  const W=200, H=58, P=3;
+  const ms = cs.map(c=>c.ms||0);
+  let mx = 1;
+  ms.forEach(v=>{ if(v>mx) mx=v; });
+  const bw = (W - 2*P) / cs.length;
+  let g = "";
+  cs.forEach(function(c,i){
+    const hh = Math.max(1.2, (H - 2*P) * (c.ms||0) / mx);
+    const x = P + i*bw;
+    const col = c.bars > 0 ? "var(--violet)" : "rgba(77,163,255,.6)";
+    g += '<rect x="'+(x+0.4).toFixed(1)+'" y="'+(H-P-hh).toFixed(1)+'" width="'+Math.max(0.8,bw-0.8).toFixed(1)+
+         '" height="'+hh.toFixed(1)+'" fill="'+col+'" opacity=".9"/>';
+  });
+  const sum = ms.reduce(function(a2,b){ return a2+b; }, 0);
+  const avg = Math.round(sum / ms.length);
+  const withBars = cs.filter(c=>c.bars>0).length;
+  return _insWrap("心跳节奏", avg+" ms",
+    '<svg viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">'+g+'</svg>',
+    "最近 "+cs.length+" 拍 · 拿到新 K 线 "+withBars+" 拍 · 紫=有新数据", false, "insBeat");
+}
+
+function renderInstr(){
+  const box = document.getElementById('instr');
+  if(!box) return;
+  const s = (DATA.symbols && DATA.symbols[current]) || {};
+  const d = s.last_decision || {};
+  const m = s.metrics || {};
+  const f = (s.tape && s.tape.funnel) || {};
+  box.innerHTML = [
+    cardKline(current, s, d),
+    cardEquity(s, current),
+    cardDistance(d),
+    cardFunnel(f),
+    cardHist(s.trades || [], m),
+    cardWin(m, f),
+    cardCost(m, f),
+    cardBeat(ACT)
+  ].join("");
+}
+
+function refreshBeat(){
+  const el = document.getElementById('insBeat');
+  if(!el) return;
+  const wrap = document.createElement('div');
+  wrap.innerHTML = cardBeat(ACT);
+  const fresh = wrap.firstElementChild;
+  if(fresh) el.parentNode.replaceChild(fresh, el);
+}
+
 function renderChart(){
   const s = DATA.symbols[current];
   const w=1100, h=250, pad=34;
@@ -1148,7 +1440,7 @@ function render(){
   if(!current || !DATA.symbols[current]) current = Object.keys(DATA.symbols)[0];
   renderTabs(); renderPick(); renderOrgans(); renderFocus(); renderSteps();
   renderTape(); renderByExit(); renderChart(); renderTrades();
-  renderScanLine(); renderLogEmpty();
+  renderScanLine(); renderLogEmpty(); renderInstr();
   document.getElementById('taperefresh').onclick = refreshOnce;
   document.getElementById('gen').textContent = "快照生成于 " + dt(DATA.meta.generated_at);
   const meta = DATA.meta;
@@ -1248,6 +1540,7 @@ async function pollActivity(){
     renderScanLine();
     appendEvents(a.events);
     updateOrgans();
+    refreshBeat();
     if(prevCycles !== null && a.cycles > prevCycles) runPulse(a.events);
     tickClock();
   }catch(e){
