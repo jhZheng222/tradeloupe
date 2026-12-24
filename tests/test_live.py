@@ -335,6 +335,33 @@ class RunnerContractTest(unittest.TestCase):
             runner.close()
 
 
+def _wiggle_bars(n=160):
+    """和 TapeTest._bars 同一段涨跌序列（挪到模块级，好被两条测试共用）。"""
+    out, px = [], 100.0
+    for i in range(n):
+        px = px * (1.02 if (i // 6) % 2 == 0 else 0.985)
+        out.append({"ts": T0 + i * H, "open": px, "high": px * 1.01,
+                    "low": px * 0.99, "close": px})
+    return out
+
+
+def _bars_ending_flat(base=None):
+    """在一段涨跌序列尾巴上接"暴力突破 + 一根平走"，制造必然留下来的未平仓。
+
+    突破那根收盘冲出前 20 根最高价 → 发信号；买入落在下一根开盘 → 就是最后一根，
+    没人再给它平仓，于是 still_open = 1。
+    """
+    bars = [dict(b) for b in (base or _wiggle_bars())]
+    top = max(b["high"] for b in bars[-30:])
+    px = top * 1.06
+    bars.append({"ts": T0 + len(bars) * H, "open": top * 1.02,
+                 "high": px, "low": top * 1.01, "close": px})
+    flat = bars[-1]["close"]
+    bars.append({"ts": T0 + len(bars) * H, "open": flat,
+                 "high": flat * 1.005, "low": flat * 0.995, "close": flat})
+    return bars
+
+
 class TapeTest(unittest.TestCase):
     """信号带：时间顺序、买卖配对、漏斗自洽、成本等式、买入行不许有盈亏。"""
 
@@ -410,15 +437,12 @@ class TapeTest(unittest.TestCase):
                 self.assertNotIn(banned, r["entry"], "买入那一刻没有盈亏，不许出现盈亏字段")
 
     def test_still_open_is_not_reported_as_closed(self):
-        n = len(self._bars())
-        # 造一根"最后一根正好突破"的尾巴，必然出现在最末仍未成交或已买入未平仓
-        bars = self._bars()
-        top = max(b["high"] for b in bars[-30:])
-        bars.append({"ts": T0 + n * H, "open": top * 1.01, "high": top * 1.02,
-                     "low": top, "close": top * 1.015})
-        block = snapshot.build_payload({"BTCUSDT": bars}, "donchian_atr")["symbols"]["BTCUSDT"]
+        # 突破那根只是发信号，买入发生在它下一根；所以尾巴要"突破 + 一根平走"才真的留下未平仓
+        block = snapshot.build_payload({"BTCUSDT": _bars_ending_flat()},
+                                       "donchian_atr")["symbols"]["BTCUSDT"]
         tape = block["tape"]
         opens = [r for r in tape["rounds"] if r["open"]]
+        self.assertGreaterEqual(len(opens), 1, "这段数据必须留下仍持仓，否则这条测试等于没跑")
         for r in opens:
             self.assertIsNone(r["exit"], "仍持仓不能有 exit 字段，否则页面会写成已平仓")
             self.assertNotIn("net", r["open"], "未卖出不能给已实现净额")
@@ -448,6 +472,74 @@ class TapeTest(unittest.TestCase):
                              "截断只管清单，漏斗必须还是全量")
         finally:
             tape_mod.MAX_ROUNDS = old
+
+
+class ByExitTest(unittest.TestCase):
+    """亏损归集：分组要跟漏斗对得上，仍持仓那笔不许混进已落袋。"""
+
+    def _block(self):
+        bars = TapeTest()._bars()
+        return snapshot.build_payload({"BTCUSDT": bars}, "donchian_atr")["symbols"]["BTCUSDT"]
+
+    def test_groups_add_up_to_funnel(self):
+        block = self._block()
+        b, f = block["by_exit"], block["tape"]["funnel"]
+        groups = b["groups"]
+        self.assertGreater(len(groups), 0, "这段数据必须有已落袋交易，否则测试没意义")
+
+        self.assertEqual(sum(g["count"] for g in groups), f["closed"], "分组笔数之和 = 已平仓笔数")
+        self.assertAlmostEqual(sum(g["net_total"] for g in groups), f["net_total"], places=6,
+                               msg="分组净额之和 = 漏斗净额")
+        self.assertAlmostEqual(sum(g["fees"] for g in groups), f["fees_total"], places=6,
+                               msg="分组手续费之和 = 漏斗手续费")
+        self.assertAlmostEqual(sum(g["slippage"] for g in groups), f["slippage_total"], places=6)
+        for g in groups:
+            self.assertAlmostEqual(g["cost_total"], g["fees"] + g["slippage"], places=9,
+                                   msg="成本合计必须是手续费+滑点，别只算一半")
+            self.assertEqual(g["wins"] + g["losses"], g["count"])
+        self.assertEqual(b["total"]["count"], f["closed"])
+        self.assertAlmostEqual(b["total"]["net_total"], f["net_total"], places=6)
+
+    def test_groups_are_ordered_worst_first(self):
+        groups = self._block()["by_exit"]["groups"]
+        nets = [g["net_total"] for g in groups]
+        self.assertEqual(nets, sorted(nets), "分组必须从亏得最多排到亏得最少")
+
+    def test_still_open_is_not_folded_in(self):
+        block = snapshot.build_payload({"BTCUSDT": _bars_ending_flat()},
+                                       "donchian_atr")["symbols"]["BTCUSDT"]
+        b, f = block["by_exit"], block["tape"]["funnel"]
+        self.assertGreaterEqual(f["still_open"], 1, "这段数据必须留下仍持仓，否则测不到边界")
+
+        self.assertIsNotNone(b["open_at_end"], "仍持仓要单列出来")
+        self.assertEqual(b["open_at_end"]["count"], f["still_open"])
+        self.assertAlmostEqual(sum(g["count"] for g in b["groups"]), f["closed"], places=9)
+        self.assertLess(b["total"]["count"], f["bought"],
+                        "未落袋那笔不能进已落袋合计，否则数字会把没卖出的算成落袋")
+        self.assertNotIn("open_at_end", [g["reason"] for g in b["groups"]])
+
+    def test_unknown_reason_folds_into_other(self):
+        import tradeloupe.tape as tape_mod
+        res = {"trades": [
+            {"reason": "atr_stop", "reason_text": "a", "net": -10.0, "fees": 1.0,
+             "slippage": 0.2, "gross": -8.8},
+            {"reason": "weird_new_exit", "reason_text": "b", "net": -1.0, "fees": 0.5,
+             "slippage": 0.1, "gross": -0.4},
+        ]}
+        b = tape_mod.build_by_exit(res)
+        by_reason = {g["reason"]: g for g in b["groups"]}
+        self.assertIn("other", by_reason, "不认识的出场原因归到其他，不猜")
+        self.assertEqual(by_reason["other"]["count"], 1)
+        self.assertEqual(b["total"]["count"], 2, "归进其他也照样计入合计")
+
+    def test_verdict_quotes_derived_numbers(self):
+        b = self._block()["by_exit"]
+        worst = b["groups"][0]
+        num = f"{abs(worst['net_total']):,.2f}"
+        self.assertIn(f"{worst['count']} 笔", b["verdict"], "结论句的笔数要来自派生字段")
+        self.assertIn(num, b["verdict"], "结论句的金额要来自派生字段，页面不许自己重算")
+        for banned in ("优化", "调参", "调整参数", "提高收益", "建议你"):
+            self.assertNotIn(banned, b["verdict"], "这一块只摆账，不许给改进建议")
 
 
 BASELINE_DIR = os.environ.get(

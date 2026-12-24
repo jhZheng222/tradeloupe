@@ -138,6 +138,14 @@
       <span class="note" id="tapemsg" style="margin-top:0">页面不会自动滚动这里的内容；要看最新的，点一下左边。</span>
     </div>
     <div class="funnel" id="funnel"></div>
+    <div class="card" id="byexit" style="margin-bottom:10px"></div>
+    <style>
+      #byexit table{width:100%;table-layout:fixed}
+      #byexit th:first-child,#byexit td:first-child{width:32%}
+      #byexit th:nth-child(2),#byexit td:nth-child(2){width:9%}
+      #byexit th:nth-child(3),#byexit td:nth-child(3){width:15%}
+      #byexit th:nth-child(n+4),#byexit td:nth-child(n+4){text-align:right}
+    </style>
     <div class="tape" id="tape"></div>
     <div class="card" style="margin-top:12px" id="scansample"></div>
     <div class="note">
@@ -437,6 +445,52 @@ function renderTape(){
        <div class="note">最近很长一段都在持仓，没有空仓扫描样本。</div>`;
 }
 
+const sgn2 = v => (v>0?"+":"") + v.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+
+function renderByExit(){
+  const s = DATA.symbols[current], b = s.by_exit;
+  const el = document.getElementById('byexit');
+  if(!b || !b.groups){
+    el.innerHTML = `<div class="k">钱从哪来、主要亏在哪类出场</div>
+      <div class="note">这一份快照里没有出场归集，用当前版本重新生成一次即可。</div>`;
+    return;
+  }
+  if(!b.groups.length){
+    el.innerHTML = `<div class="k">钱从哪来、主要亏在哪类出场</div>
+      <div class="note">这段时间没有任何一笔落袋，没有可归集的出场原因。</div>`;
+    return;
+  }
+  const t = b.total;
+  const rows = b.groups.map(g=>`<tr>
+      <td>${esc(g.label)}<div class="note" style="margin:1px 0 0;font-size:12px">${esc(g.note||"")}</div></td>
+      <td>${g.count}</td>
+      <td>${g.wins} 胜 / ${g.losses} 负</td>
+      <td class="${g.net_total>=0?"up":"down"}"><b>${sgn2(g.net_total)}</b></td>
+      <td class="${g.avg_net>=0?"up":"down"}">${sgn2(g.avg_net)}</td>
+      <td>${g.cost_total.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</td></tr>`).join("");
+  const openRow = b.open_at_end ? `<div class="note" style="margin-top:8px">
+      <b>未落袋：</b>${b.open_at_end.count} 笔仍持仓，按最后一根收盘估值 ${sgn2(b.open_at_end.net_if_sold)}。
+      ${esc(b.open_at_end.note)} —— 所以它不出现在上面的分组和合计里。</div>` : "";
+  el.innerHTML = `
+    <div class="row" style="justify-content:space-between">
+      <div class="k">钱从哪来、主要亏在哪类出场</div>
+      <span class="pill">只统计已落袋的 ${t.count} 笔</span>
+    </div>
+    <table style="margin-top:8px">
+      <thead><tr><th>出场原因</th><th>笔数</th><th>胜 / 负</th><th>合计净额</th><th>平均每笔</th><th>成本合计</th></tr></thead>
+      <tbody>${rows}
+        <tr><td><b>合计</b></td><td><b>${t.count}</b></td>
+          <td>${t.wins} 胜 / ${t.losses} 负</td>
+          <td class="${t.net_total>=0?"up":"down"}"><b>${sgn2(t.net_total)}</b></td>
+          <td class="${t.avg_net>=0?"up":"down"}">${sgn2(t.net_total/(t.count||1))}</td>
+          <td>${t.cost_total.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</td></tr>
+      </tbody>
+    </table>
+    <div class="note" style="margin-top:10px;color:var(--ink);font-size:13.5px">${esc(b.verdict)}</div>
+    <div class="note">"成本合计" = 手续费 + 滑点，已经从净额里扣掉。这一栏只是账，不是改进建议。</div>
+    ${openRow}`;
+}
+
 async function refreshOnce(){
   const msg = document.getElementById('tapemsg');
   if(!LIVE){
@@ -496,7 +550,7 @@ function renderTrades(){
 
 function render(){
   if(!current) current = Object.keys(DATA.symbols)[0];
-  renderTabs(); renderLayer1(); renderSteps(); renderTape(); renderChart(); renderTrades();
+  renderTabs(); renderLayer1(); renderSteps(); renderTape(); renderByExit(); renderChart(); renderTrades();
   document.getElementById('taperefresh').onclick = refreshOnce;
   document.getElementById('gen').textContent = "快照生成于 " + dt(DATA.meta.generated_at);
   const meta = DATA.meta;

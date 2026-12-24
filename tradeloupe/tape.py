@@ -17,6 +17,105 @@ from __future__ import annotations
 # 体积保护：漏斗按全量算，但清单只留最近这么多轮（历史太长时页面会卡）。
 MAX_ROUNDS = 400
 
+# 出场原因的短标签。只认识这两种；别的策略用了新原因就落进"其他"，不猜。
+EXIT_LABELS = {
+    "atr_stop": "触发止损",
+    "strategy_exit": "策略离场",
+}
+
+# 每类出场用一句人话解释"它到底在什么情况下卖"。和 scan_note 同性质：写的是规则，不是结论。
+EXIT_NOTES = {
+    "atr_stop": "价格碰到止损线就卖，不问后面会不会反弹",
+    "strategy_exit": "跌破前 10 根最低价才卖，是策略主动离场",
+    "other": "策略给了新的出场原因，这里还没给它写人话",
+}
+
+
+def _money(v):
+    return f"{v:,.2f}" if v >= 0 else f"-{abs(v):,.2f}"
+
+
+def build_by_exit(res):
+    """钱从哪来、主要亏在哪类出场：只按"已落袋"的交易聚合。
+
+    open_at_end（样本结束时仍持仓、按收盘价估出来的那笔）不是已落袋，单独放在
+    open_at_end 里，绝不混进分组、也不进合计 —— 否则"净额"里会混进一个从没卖出的数。
+    """
+    trades = res.get("trades") or []
+    closed = [t for t in trades if t.get("reason") != "open_at_end"]
+    open_trade = next((t for t in trades if t.get("reason") == "open_at_end"), None)
+
+    groups = {}
+    for t in closed:
+        code = t.get("reason") or "unknown"
+        key = code if code in EXIT_LABELS else "other"
+        g = groups.get(key)
+        if g is None:
+            g = groups[key] = {
+                "reason": key, "label": EXIT_LABELS.get(key, "其他"),
+                "note": EXIT_NOTES.get(key, EXIT_NOTES["other"]),
+                "count": 0, "wins": 0, "losses": 0,
+                "net_total": 0.0, "fees": 0.0, "slippage": 0.0,
+                "sample_reason": t.get("reason_text") or "",
+            }
+        g["count"] += 1
+        if t["net"] > 0:
+            g["wins"] += 1
+        else:
+            g["losses"] += 1
+        g["net_total"] += t["net"]
+        g["fees"] += t["fees"]
+        g["slippage"] += t.get("slippage", 0.0)
+
+    ordered = []
+    for g in groups.values():
+        g["cost_total"] = g["fees"] + g["slippage"]
+        g["avg_net"] = g["net_total"] / g["count"] if g["count"] else 0.0
+        ordered.append(g)
+    ordered.sort(key=lambda g: g["net_total"])          # 从亏得最多排到亏得最少
+
+    fees_total = sum(g["fees"] for g in ordered)
+    slip_total = sum(g["slippage"] for g in ordered)
+    net_total = sum(g["net_total"] for g in ordered)
+    count = sum(g["count"] for g in ordered)
+    wins = sum(g["wins"] for g in ordered)
+    losses = sum(g["losses"] for g in ordered)
+
+    if ordered:
+        worst, best = ordered[0], ordered[-1]
+        head = (f"已落袋{'亏得最多' if worst['net_total'] < 0 else '最差'}的是「{worst['label']}」："
+                f"{worst['count']} 笔合计 {_money(worst['net_total'])}")
+        if best["reason"] != worst["reason"]:
+            tail = (f"{'最赚钱' if best['net_total'] >= 0 else '亏得最少'}的是「{best['label']}」："
+                    f"{best['count']} 笔合计 {_money(best['net_total'])}")
+            head = head + "；" + tail
+        cost = fees_total + slip_total
+        if net_total < 0 and cost > 0:
+            verdict = (head + f"。手续费+滑点合计 {_money(cost)}，占已落袋亏损的 "
+                       f"{cost / -net_total * 100:.0f}%；其余来自买卖价差本身，不是成本造成的。")
+        else:
+            verdict = (head + f"。手续费+滑点合计 {_money(cost)}，是从净额里已经扣掉的钱，"
+                       "不等于亏损的原因。")
+    else:
+        verdict = "这段时间没有任何一笔落袋，所以没有可归集的出场原因。"
+
+    open_block = None
+    if open_trade is not None:
+        open_block = {
+            "count": 1, "reason": "open_at_end", "label": "样本结束时仍持仓",
+            "net_if_sold": open_trade["net"],
+            "note": "没真的卖出，也没扣将来卖出的手续费，不算落袋。",
+        }
+
+    return {
+        "groups": ordered,
+        "total": {"count": count, "wins": wins, "losses": losses,
+                  "net_total": net_total, "fees": fees_total,
+                  "slippage": slip_total, "cost_total": fees_total + slip_total},
+        "open_at_end": open_block,
+        "verdict": verdict,
+    }
+
 
 def _entry_by_signal(entries, signal_ts):
     for e in entries:
@@ -118,6 +217,7 @@ def build_tape(res, bars, rule="", initial=None):
         "losses": losses,
         "net_total": sum(r["exit"]["net"] for r in closed),
         "fees_total": sum(r["exit"]["fees"] for r in closed),
+        "slippage_total": sum(r["exit"].get("slippage", 0.0) for r in closed),
         "opened_at": rounds[0]["signal"]["ts"] if rounds else None,
     }
 

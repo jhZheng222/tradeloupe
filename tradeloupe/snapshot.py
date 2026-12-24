@@ -1,7 +1,7 @@
 """快照：把 K 线 + 策略跑成页面要的 JSON。
 
 页面契约在这里定死（meta / symbols / 每个标的的 metrics、equity、bench、drawdown、
-trades、last_decision、empty_day、tape）。离线生成的 data/demo.json 和 live runner 的
+trades、last_decision、empty_day、tape、by_exit）。离线生成的 data/demo.json 和 live runner 的
 /api/state 用的是同一个函数，所以两边字段永远一致；live 只多一个顶层 live 字段。
 
 tape（信号带）的派生全部在 tradeloupe/tape.py 里只算一次，这里只负责把策略的
@@ -90,6 +90,7 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
     tape_data = tape.build_tape(res, bars, rule=getattr(strat, "scan_note", "") or strat.rules,
                                initial=initial)
     tape_data["scan_sample"] = scan_sample
+    by_exit = tape.build_by_exit(res)
 
     m = engine.metrics(res, bars)
     trades = [{
@@ -122,6 +123,7 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
         },
         "empty_day": empty_day,
         "tape": tape_data,
+        "by_exit": by_exit,
     }
 
 

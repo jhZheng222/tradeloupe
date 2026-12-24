@@ -23,7 +23,15 @@
 
 ![第一层与决策链](docs/images/page-top.png)
 
-第三层：每一笔的账，点开一行能看到毛利、成本、净额怎么算出来的，以及出场原因。
+第三层：从扫描到平仓（v0.4 信号带）。四个漏斗数说清"多少根 K 线看过、多少次真的买了、多少笔已经落袋"，下面按轮列出来。
+
+![信号带与漏斗](docs/images/page-tape.png)
+
+第三层末尾多一块"钱从哪来、主要亏在哪类出场"（v0.5）：把已落袋的交易按出场原因分组，直接回答"钱主要漏在哪"。仍持仓的那笔单独列在下面，不混进已落袋。
+
+![亏损归集](docs/images/page-byexit.png)
+
+第四层：每一笔的账，点开一行能看到毛利、成本、净额怎么算出来的，以及出场原因。
 
 ![逐笔交易与成本拆解](docs/images/page-trades.png)
 
@@ -47,20 +55,24 @@ python3 scripts/backtest.py --strategy donchian_atr --db data/tradeloupe.db
 
 第一次运行会从 Binance 公开接口下载 4h K 线（两个标的，约 8700 根，几秒到一分钟），存到 `data/tradeloupe.db`；之后再启动只补缺口。
 
-## 现在是什么状态（v0.3 · 可交付 MVP）
+## 现在是什么状态（v0.5 · 可交付 MVP）
 
 | 部分 | 状态 |
 |---|---|
 | 需求基线、六条判据、方案定稿 | ✅ 已完成 |
 | 撮合引擎（与策略解耦） | ✅ 已通，回归数字与 v0.2 一致 |
-| 策略接口 + 注册表 | ✅ 已通（`donchian_atr`、`always_flat`） |
+| 策略接口 + 注册表 | ✅ 已通：**1 个可交易策略（`donchian_atr`）+ 1 个不动对照组（`always_flat`）** |
 | live runner：一条命令启动、自动补数、SQLite、端口顺延 | ✅ 已通（P1） |
 | 页面三档状态灯（绿/黄/红）、5 秒轮询、断网降级 | ✅ 已通 |
-| 连续 7 天无人值守 | 🚧 正在记录，**未满 7 天一律算"未验证"** |
-| 真人新手计时试跑（≤30 分钟） | ❌ 待找一位没参与开发的人，agent 不能代替 |
+| v0.4 信号带 + 全量漏斗 | ✅ 已通，独立复跑验收 |
+| v0.5 亏损归集（按出场原因分组已落袋交易） | ✅ 已通，与漏斗数字对账一致 |
+| 连续 7 天无人值守 | 🚧 正在记录，**未满 7 天一律算"未验证"**；进度以 `python3 scripts/uptime_report.py` 当时的输出为准，文档里不写死拍数 |
+| 真人新手计时试跑（≤30 分钟） | ⚠️ **用户 2026-12-24 决定跳过，状态保持"未验证"**（不写作通过；唯一验收判据因此永远停在待验证） |
 | 策略优化 / 找更赚钱的参数 | ❌ 明确排在系统之后 |
 
-**当前演示策略是亏的，页面照实写。** Donchian 20 在 2025-01→2026-11 的 4h 数据上：BTC −39.49%（买入持有 −36.47%），ETH −25.53%（买入持有 −50.36%），逐笔与原因记录在 [docs/回测-2026-12-24-Donchian基线.md](docs/回测-2026-12-24-Donchian基线.md)。跑到 2026-12-24 时 BTC 是 −47.52%、回撤 −51.74%，因为样本窗口更长、亏损区间也更多。亏损原因是换手高、成本贵、震荡市反复被止损，不是代码 bug。**策略优化排在系统之后**，这正好是"可插拔"要解决的问题。
+**当前演示策略是亏的，页面照实写。** Donchian 20 在 2025-01→2026-11 的 4h 数据上：BTC −39.49%（买入持有 −36.47%），ETH −25.53%（买入持有 −50.36%），逐笔与原因记录在 [docs/回测-2026-12-24-Donchian基线.md](docs/回测-2026-12-24-Donchian基线.md)。跑到 2026-12-24 时 BTC 是 −47.52%、回撤 −51.74%，因为样本窗口更长、亏损区间也更多。亏损原因是换手高、成本贵、震荡市反复被止损，不是代码 bug。
+
+v0.5 把这句话变成了可核对的数字：BTC 的 82 笔已落袋里，**76 笔是触发止损**，合计 −3,587.21，占已落袋亏损的 91%；策略主动离场只有 6 笔、合计 −361.72。ETH 同型（72 笔止损 −2,519.16，6 笔离场 −33.99）。也就是说钱主要不是被手续费吃掉的（BTC 手续费+滑点合计 1,578.14，占 40%），而是**在震荡里被反复止损**。**策略优化排在系统之后**，这正好是"可插拔"要解决的问题。
 
 ## 策略是可插拔的
 
@@ -112,12 +124,12 @@ STRATEGY_CLASS = MyStrategy
 ## 当前可验证的部分
 
 ```bash
-python3 -m unittest discover -s tests -v   # 64 个测试（含 P1 运行骨架 + 信号带）
+python3 -m unittest discover -s tests -v   # 69 个测试（含 P1 运行骨架 + 信号带 + 亏损归集）
 python3 run.py --offline                    # 不联网，只看已缓存的数据
 python3 run.py --port 9000                  # 换端口（默认 8080，被占会自动顺延）
 ```
 
-测试覆盖：缺口补数、只认已收盘 K 线、重启不重复记账、三档状态机、端口顺延、`/api/status` 与 `/api/state` 的 HTTP 契约、空库断网时说真话、上游不可达降级、快照契约、信号带（时间顺序、买卖配对、漏斗自洽、毛利−成本=净额、买入行无盈亏）、`donchian_atr` 数字回归。
+测试覆盖：缺口补数、只认已收盘 K 线、重启不重复记账、三档状态机、端口顺延、`/api/status` 与 `/api/state` 的 HTTP 契约、空库断网时说真话、上游不可达降级、快照契约、信号带（时间顺序、买卖配对、漏斗自洽、毛利−成本=净额、买入行无盈亏、仍持仓不写成已平仓）、亏损归集（分组笔数/净额/手续费与漏斗对得上、按净额从差到好排、仍持仓不进已落袋、未知出场原因归"其他"、结论句只引用派生数字）、`donchian_atr` 数字回归。
 
 ## 路线
 
@@ -125,6 +137,7 @@ python3 run.py --port 9000                  # 换端口（默认 8080，被占�
 - **P1** 标准库 runner + SQLite：一条命令启动、自动补数、三档状态灯、断网降级 ✅（连续 7 天观察中）
 - **P2** 新手文档 + 一次真实新手试跑记录（≤30 分钟，需要真人）
 - **v0.4 信号带** ✅：把每一轮"扫描 → 能不能买 → 已买入 → 已平仓/仍持仓"摊开看，带全量漏斗；只新增展示字段，不改 schema、不改撮合
+- **v0.5 亏损归集** ✅：按出场原因把已落袋的交易分组（笔数、胜负、合计净额、平均每笔、成本合计），回答"钱主要漏在哪类出场"；仍然只新增派生字段，不改 schema、不改撮合
 
 ## 快照契约（页面唯一数据源）
 
@@ -141,8 +154,12 @@ symbols.<SYM>
   last_decision  最近一根的四步诊断
   empty_day      最近一个空仓日"为什么不动"
   tape           rule / funnel / rounds[] / truncated / scan_sample
-    funnel       scanned scanned_ready signals bought blocked blocked_detail{...} unfilled closed still_open wins losses net_total fees_total
+    funnel       scanned scanned_ready signals bought blocked blocked_detail{...} unfilled closed still_open wins losses net_total fees_total slippage_total
     rounds[i]    signal{ts close upper reason} judge{code text} entry{ts px qty notional fee} exit{...} open{...}
+  by_exit        groups[] / total / open_at_end / verdict
+    groups[i]    reason label note count wins losses net_total fees slippage cost_total avg_net sample_reason
+    total        count wins losses net_total fees slippage cost_total
+    open_at_end  count reason label net_if_sold note（样本结束时仍持仓，按收盘估的一笔，不计入合计）
 live      state light fresh last_bar_ts stale_minutes next_retry_s message heartbeat_at poll_seconds
 ```
 
@@ -151,6 +168,15 @@ live      state light fresh last_bar_ts stale_minutes next_retry_s message heart
 - **买入行没有盈亏**。`entry` 只有成交价、数量、手续费；正负号只出现在 `exit.net`（已落袋）和 `open.unreal_amount`（未卖出）。
 - **成本 = 手续费 + 滑点**，`net = gross − fees − slippage` 必须在浮点误差内成立（有测试盯着）。`metrics.fees_total` 仍然只统计手续费。
 - **漏斗按全量算，清单只留最近 400 轮**（`tape.MAX_ROUNDS`），截断时 `truncated` 给出被藏起来的轮数，漏斗数字不随之缩小。
+
+第四条只针对 `by_exit`：
+
+- **只有已落袋的交易进分组。** `open_at_end`（样本结束时仍持仓、按收盘价估出来的那笔）单独放在 `open_at_end` 里，不进 `groups`、不进 `total`，否则"净额"里会混进一个从没卖出的数。对账关系：`groups` 的 `count / net_total / fees` 之和必须分别等于 `funnel` 的 `closed / net_total / fees_total`（有测试盯着）。`verdict` 这句结论由 Python 生成，页面只显示、不重算。
+
+## 关于"上线"（两件事，别混）
+
+- **服务只绑 `127.0.0.1`。** `run.py` 起的是本机页面，同一局域网里的别的机器也访问不到。这是有意为之，不是漏配。
+- **离线演示页 `web/index.html` 要不要发布到公网是另一件事。** 那是一个静态文件的分享动作（比如放 GitHub Pages），跟"服务绑定在哪"无关，属于单独的发布决策，目前**尚未做**。
 
 ## 数据与成本口径
 
