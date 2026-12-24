@@ -147,6 +147,7 @@ class Feed:
         self.last_success_at = None
         self.next_retry_s = 0
         self.inserted_last_cycle = 0
+        self.failed_symbols = []
 
     # ---- 状态 ----
     def _mark_ok(self, inserted):
@@ -172,16 +173,46 @@ class Feed:
         return last + INTERVAL_MS.get(self.interval, INTERVAL_MS["4h"])
 
     def sync_once(self, now_ms=None):
+        """一个标的取不到，不许把这一轮里别的标的也拖停。
+
+        以前是外面一个大 try：8 个标的里第 3 个抛错，整轮就返回 inserted=0，
+        前面两个已经写进库的 K 线等于白拿；更糟的是一个长期坏的标的会
+        一直占在循环前面，后面的标的永远轮不到，数据无声停更。
+        """
         now_ms = int(now_ms if now_ms is not None else self.clock() * 1000)
         inserted = 0
-        try:
-            for sym in self.symbols:
+        failed = []
+        first_exc = None
+        symbols = list(self.symbols)
+        for sym in symbols:
+            try:
                 bars = fetch_since(sym, self.next_start(sym), now_ms, self.interval,
                                    self.base_url, self.timeout, self.get_json)
                 if bars:
                     inserted += self.store.upsert_klines(sym, bars)
-        except FeedError as exc:
-            self._mark_fail(exc)
-            return {"ok": False, "inserted": 0, "error": self.last_error}
+            except FeedError as exc:
+                failed.append(sym)
+                if first_exc is None:
+                    first_exc = exc
+            except Exception as exc:            # 单个标的的意外同样只影响它自己
+                failed.append(sym)
+                if first_exc is None:
+                    first_exc = exc
+        self.failed_symbols = failed
+
+        if failed and len(failed) == len(symbols):
+            # 一个都没取到才算是"这一轮行情失败"
+            self._mark_fail(first_exc)
+            return {"ok": False, "inserted": 0, "error": self.last_error, "failed": failed}
+        if failed:
+            # 部分失败：数据照收，但面板要如实说"有几个标的这拍没取到"
+            self.fail_count = 0
+            self.state = "retrying"
+            self.next_retry_s = 30
+            self.last_success_at = int(self.clock() * 1000)
+            self.inserted_last_cycle = inserted
+            self.last_error = ("%d/%d 个标的这拍没取到行情（%s），其余照常"
+                               % (len(failed), len(symbols), "、".join(failed)))
+            return {"ok": True, "inserted": inserted, "error": self.last_error, "failed": failed}
         self._mark_ok(inserted)
-        return {"ok": True, "inserted": inserted, "error": ""}
+        return {"ok": True, "inserted": inserted, "error": "", "failed": []}

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from . import engine, strategies, tape
+from . import costs, engine, strategies, tape
 
 
 def _fmt_day(ts):
@@ -174,6 +174,7 @@ def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
             "strategy": strat.label, "slug": strat.name, "rules": strat.rules,
             "params": strat.p, "timeframe": timeframe, "window": window,
             "generated_at": generated_at, "symbols": list(symbols.keys()),
+            "cost": costs.describe(),
         },
         "symbols": symbols,
     }

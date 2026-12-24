@@ -18,6 +18,7 @@ import argparse
 import collections
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -637,21 +638,39 @@ def main(argv=None):
 
     print()
     print(f"  打开页面： {server.url}")
-    print("  停止程序： 按 Ctrl+C（页面关掉不影响后台继续记）")
+    print("  停止程序： 按 Ctrl+C，或 kill 这个进程（两种都会先关库再退出）")
     print("=" * 62)
 
+    # killer 可能是 Ctrl+C（SIGINT），也可能是 nohup 之后 kill（SIGTERM）。
+    # 两种都要走同一条收尾：先停 HTTP，再让下载线程停手，最后关库。
+    # 不接 SIGTERM 的话，kill 会让进程当场消失，库连接不关、日志没有收尾那一行。
+    stop = threading.Event()
+
+    def _ask_stop(signum, frame):
+        stop.set()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            signal.signal(sig, _ask_stop)
+        except (ValueError, OSError):        # 非主线程/受限环境，忽略
+            pass
+
     try:
-        while True:
-            time.sleep(runner.poll_seconds)
+        while not stop.is_set():
+            if stop.wait(runner.poll_seconds):
+                break
             try:
                 runner.cycle()
             except Exception as exc:  # 单次失败不杀主循环
                 print(f"  本轮同步出问题（已跳过，稍后自动重试）：{type(exc).__name__}: {exc}")
     except KeyboardInterrupt:
-        print("\n  已停止。数据都在本地数据库里，下次启动接着跑。")
+        pass
+    finally:
+        print("\n  正在收尾：停页面、等下载线程停手、关数据库……")
         server.stop()
         runner.close()
-        return 0
+        print("  已停止。数据都在本地数据库里，下次启动接着跑。")
+    return 0
 
 
 if __name__ == "__main__":

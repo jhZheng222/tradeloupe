@@ -269,6 +269,14 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
 .ins.empty .ic:after{content:" · 暂无数据"}
 @media (max-width:1240px){.instr{grid-template-columns:repeat(2,1fr)}}
 @media (max-width:760px){.instr{grid-template-columns:1fr}}
+/* 晕动敏感的人可以把系统的动效关掉：数据照更新，只是不加过渡和脉冲。 */
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{
+    animation-duration:.001ms !important; animation-iteration-count:1 !important;
+    transition-duration:.001ms !important; scroll-behavior:auto !important;
+  }
+  .flowbar,.pulse,.pulse *,.flash{animation:none !important}
+}
 @media (max-width:1240px){
   .pipe{grid-template-columns:repeat(3,1fr)}
   .mid{grid-template-columns:1fr}
@@ -303,7 +311,7 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
     </div>
     <div class="bannerline">
       <span id="banner">模拟盘 · 加载中…</span>
-      <span class="pill" id="vertag">v0.9 · 活着的运行控制台 + 仪器台</span>
+      <span class="pill" id="vertag">v0.10 · 会自己动的运行台</span>
       <span id="gen"></span>
     </div>
     <div class="pickrow">
@@ -388,7 +396,7 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
         <h2>这笔怎么来的 <span class="sub">点任意一行看当时的判断和成本拆解</span></h2>
         <div id="trades"></div>
         <div class="card" style="margin-top:12px">
-          <div class="k">成本汇总</div>
+          <div class="k">成本汇总<button class="q" data-term="手续费">?</button><button class="q" data-term="滑点">?</button></div>
           <div id="costsum"></div>
         </div>
       </div>
@@ -404,7 +412,7 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
   </div>
 
   <footer>
-    数据：Binance 公开 4h K 线（本地缓存）｜成本假设：手续费 0.1%/边、滑点 2bp/边<br>
+    数据：Binance 公开 4h K 线（本地缓存）｜成本假设：<span id="costnote">—</span><br>
     TradeLoupe 只做纸面模拟，不接真钱、不下真单，不构成投资建议；所有数字均为历史模拟，不代表未来表现。
     <span id="footmeta"></span>
   </footer>
@@ -425,8 +433,8 @@ const GLOSSARY = {
   "最大回撤":"从历史最高点跌到最低点的幅度。它衡量'最难受的时候有多难受'，比收益更重要。",
   "胜率":"赚钱的交易占全部交易的比例。低胜率不一定亏，要看每次赚的和亏的谁大。",
   "盈亏比":"总盈利 ÷ 总亏损。小于 1 说明赚的抵不过亏的。",
-  "手续费":"每次买卖交易所抽的钱。这里按 0.1%/边，一进一出就是 0.2%。交易越频繁，它吃得越多。",
-  "滑点":"你想成交的价和实际成交价的差。这里按 2bp（万分之二）/边，是保守估计。",
+  "手续费":"每次买卖交易所抽的钱。这里按 {fee}/边，一进一出就是 {rtfee}/边。交易越频繁，它吃得越多。",
+  "滑点":"你想成交的价和实际成交价的差。这里按 {slip}/边（万分之几），是保守估计。",
   "ATR":"平均真实波幅，衡量'这段时间价格通常能晃多大'。止损距离用它来定，波动大就放宽。",
   "Donchian 通道":"过去 N 根 K 线的最高价/最低价。收盘价冲过 N 根最高价，就算'突破'。",
   "交易次数":"一共开平仓多少次。次数太少（比如个位数）结论不可信，太多则手续费吃掉收益。"
@@ -468,7 +476,11 @@ function ageText(minutes){
 
 const tip = document.getElementById('tip');
 function showTip(evt, term){
-  const txt = GLOSSARY[term]; if(!txt){return;}
+  let txt = GLOSSARY[term]; if(!txt){return;}
+  const c = (DATA && DATA.meta && DATA.meta.cost) || {};
+  txt = txt.replace(/\{fee\}/g, c.fee_text || "—")
+           .replace(/\{rtfee\}/g, c.round_trip_fee_text || "—")
+           .replace(/\{slip\}/g, c.slippage_text || "—");
   tip.innerHTML = "<b>"+esc(term)+"</b><br>"+esc(txt);
   tip.style.display = "block";
   const r = evt.target.getBoundingClientRect();
@@ -1144,7 +1156,7 @@ function cardCost(m, f){
     '<div style="font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums">'+
       '合计占本金 '+pct.toFixed(1)+'%'+(share==null?"":" · 占已落袋亏损 "+share+"%")+'</div>'+
   '</div>';
-  return _insWrap("成本吃掉多少", "", body, "");
+  return _insWrap("成本吃掉多少", "", body, "手续费与滑点都按 costs.py 的常量算，右边问号在成本汇总那栏");
 }
 
 function cardBeat(a){
@@ -1443,6 +1455,7 @@ function render(){
   renderScanLine(); renderLogEmpty(); renderInstr();
   document.getElementById('taperefresh').onclick = refreshOnce;
   document.getElementById('gen').textContent = "快照生成于 " + dt(DATA.meta.generated_at);
+  setText('costnote', (DATA.meta.cost || {}).note || "—");
   const meta = DATA.meta;
   document.getElementById('stratlabel').textContent = meta.strategy;
   document.getElementById('stratrules').textContent = meta.rules;
@@ -1530,6 +1543,20 @@ async function pollStatus(){
   }
 }
 
+/* 一拍走完，如果它真的动了账本（新 K 线、成交、平仓、被风控拦下），
+   就把 /api/state 重新拉一次；页面上的器官计数、焦点卡、账本、仪器台都从这里来。
+   不能每 5 秒盲拉 —— 两个标的就 ~1.1MB，所以只在"这一拍有事件"时拉，并留最小间隔。 */
+const STATE_KINDS = ["bar", "signal", "pass", "block", "fill", "exit"];
+let _stateBusy = false, _stateAt = 0;
+async function refreshState(){
+  if(_stateBusy) return;
+  if(Date.now() - _stateAt < 2000) return;
+  _stateBusy = true; _stateAt = Date.now();
+  try{ await loadState(); }
+  catch(e){ /* 拉不到就等下一拍，别把活动流一起带崩 */ }
+  finally{ _stateBusy = false; }
+}
+
 async function pollActivity(){
   if(!LIVE) return;
   try{
@@ -1541,7 +1568,13 @@ async function pollActivity(){
     appendEvents(a.events);
     updateOrgans();
     refreshBeat();
-    if(prevCycles !== null && a.cycles > prevCycles) runPulse(a.events);
+    if(prevCycles !== null && a.cycles > prevCycles){
+      runPulse(a.events);
+      const kinds = new Set((a.events || []).map(e => e.kind));
+      const moved = STATE_KINDS.some(k => kinds.has(k));
+      const newBars = a.scan && a.scan.new_bars > 0;
+      if(moved || newBars) refreshState();
+    }
     tickClock();
   }catch(e){
     actMiss++;
