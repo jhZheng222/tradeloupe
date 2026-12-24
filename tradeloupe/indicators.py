@@ -26,6 +26,27 @@ def atr(bars, period=14):
     return out
 
 
+def rsi(bars, period=14):
+    """Wilder RSI。与前 period 根内不足时返回 None；全程无跌时给 100。"""
+    n = len(bars)
+    out = [None] * n
+    if n <= period:
+        return out
+    gains, losses = [], []
+    for i in range(1, n):
+        change = bars[i]["close"] - bars[i - 1]["close"]
+        gains.append(max(change, 0.0))
+        losses.append(max(-change, 0.0))
+    avg_gain = sum(gains[:period]) / period
+    avg_loss = sum(losses[:period]) / period
+    out[period] = 100.0 if avg_loss == 0 else 100 - 100 / (1 + avg_gain / avg_loss)
+    for i in range(period + 1, n):
+        avg_gain = (avg_gain * (period - 1) + gains[i - 1]) / period
+        avg_loss = (avg_loss * (period - 1) + losses[i - 1]) / period
+        out[i] = 100.0 if avg_loss == 0 else 100 - 100 / (1 + avg_gain / avg_loss)
+    return out
+
+
 def donchian_high(bars, i, n):
     if i < n:
         return None
