@@ -209,6 +209,19 @@ class CredentialTest(unittest.TestCase):
             self.assertEqual(proxy.ambient_env(), [])
 
 
+class ErrorRedactionTest(unittest.TestCase):
+    """报错也会打到终端和日志：代理 URL 里的密码绝不能跟着报错一起出去。"""
+
+    def test_bad_proxy_errors_never_echo_the_password(self):
+        for bad in ("socks5://alice:s3cret@127.0.0.1:1080",
+                    "http://alice:s3cret@127.0.0.1",
+                    "ftp://alice:s3cret@proxy.local:21"):
+            with self.assertRaises(ValueError) as cm:
+                proxy.normalize(bad)
+            self.assertNotIn("s3cret", str(cm.exception), bad)
+            self.assertNotIn("alice", str(cm.exception), bad)
+
+
 class ResolveTest(unittest.TestCase):
     def setUp(self):
         self.env = clean_proxy_env().__enter__()

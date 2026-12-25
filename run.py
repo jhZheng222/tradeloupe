@@ -1331,6 +1331,14 @@ def main(argv=None):
         for one in pol_problems:
             print("  参数  ：" + one)
 
+    # 代理先配好，再建 Runner：Runner 构造时就会拉实时报价线程，
+    # 晚一步配代理的话第一根 WS 是直连的（"显示走代理、实时价却先直连"）。
+    try:
+        px = proxy.configure(None if args.offline else args.proxy)
+    except ValueError as exc:
+        print(f"  代理  ：{exc}")
+        return 2
+
     try:
         runner = Runner(args.db, args.symbols, args.strategy, args.base_url,
                         poll_seconds=args.poll, offline=args.offline,
@@ -1347,11 +1355,6 @@ def main(argv=None):
     page_html = load_page_template(args.template).replace("__DATA_JSON__", "null")
 
     print(f"  数据库：{args.db}")
-    try:
-        px = proxy.configure(None if args.offline else args.proxy)
-    except ValueError as exc:
-        print(f"  代理  ：{exc}")
-        return 2
     if px:
         print(f"  代理  ：{proxy.describe(px)}（行情请求与实时流都走它；不打印账号密码）")
     elif not args.offline:

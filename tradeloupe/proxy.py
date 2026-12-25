@@ -51,14 +51,25 @@ def normalize(value):
     parts = urllib.parse.urlsplit(v)
     if parts.scheme not in ("http", "https"):
         # socks5 需要额外实现握手，这一版不假装支持
-        raise ValueError("只支持 http/https 代理，收到 %r" % value)
+        raise ValueError("只支持 http/https 代理，收到 %r" % _safe(v))
     if not parts.hostname or not parts.port:
-        raise ValueError("代理要带端口，例如 http://127.0.0.1:7897，收到 %r" % value)
+        raise ValueError("代理要带端口，例如 http://127.0.0.1:7897，收到 %r" % _safe(v))
     if parts.username:
         userinfo = parts.username if parts.password is None else \
             "%s:%s" % (parts.username, parts.password)
         return "%s://%s@%s:%d" % (parts.scheme, userinfo, parts.hostname, parts.port)
     return "%s://%s:%d" % (parts.scheme, parts.hostname, parts.port)
+
+
+def _safe(url):
+    """报错时也只用 host:port —— 报错信息会打到终端和日志，密码绝不能跟着走。"""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        if parts.hostname:
+            return "%s://%s:%s" % (parts.scheme or "http", parts.hostname, parts.port or "?")
+    except ValueError:
+        pass
+    return "(看不懂的代理写法)"
 
 
 def describe(url):
