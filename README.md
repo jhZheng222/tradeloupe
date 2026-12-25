@@ -321,6 +321,11 @@ POST /api/symbols   {"symbols": ["BTCUSDT", "SOLUSDT"]} → 200 同样的结构 
 
 ## 数据与成本口径
 
+> 网络受限地区？`api.binance.com` 会回 HTTP **451**（按出口地区拒，不是断网）。只读行情线
+> (`data-api.binance.vision` / `data-stream.binance.vision`) 通常直连可用；要挂本机代理就
+> `run.py --proxy http://127.0.0.1:7897`，先跑 `scripts/check_endpoints.py` 看哪条线通。
+
+
 - 行情（两条线，别混）：
   - **K 线**（策略与账本只认这个）：`data-api.binance.vision` 的 4h K 线，只用**已收盘**那根
   - **实时价**（只用于"此刻值多少钱"）：`data-stream.binance.vision` 的 `@bookTicker` 买一/卖一推流，

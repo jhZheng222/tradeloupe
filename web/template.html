@@ -2866,11 +2866,13 @@ async function pollStatus(){
     if(!LIVE_SINCE) LIVE_SINCE = Date.now();
     paintRunDot('live');
     const wait = (st && st.waiting && st.waiting.length) ? st.waiting : null;
+    // 配了代理就说出来（只说 host:port）：用户要能一眼看出"这是经本机代理出去的行情"
+    const viaProxy = (st && st.proxy) ? ' · 行情经本机代理 <b>' + esc(st.proxy) + '</b>' : '';
     document.getElementById('banner').innerHTML = wait
       ? '模拟盘 · <span class="live">后台运行中</span> · 正在等 <b>' +
         wait.map(function(x){ return esc(x.replace("USDT","/USDT")); }).join("、") +
-        '</b> 的历史行情到位 —— 到齐了才算、才成交，账本不会先按少一个标的的预算下单'
-      : '模拟盘 · <span class="live">后台运行中</span> · 只记纸面账，不接真钱 · 非投资建议';
+        '</b> 的历史行情到位 —— 到齐了才算、才成交，账本不会先按少一个标的的预算下单' + viaProxy
+      : '模拟盘 · <span class="live">后台运行中</span> · 只记纸面账，不接真钱 · 非投资建议' + viaProxy;
     document.body.classList.remove('offline');
     LIVE_STATUS = st;
     paintStatus();

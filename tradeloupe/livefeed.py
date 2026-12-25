@@ -25,6 +25,8 @@ import threading
 import time
 import urllib.parse
 
+from . import proxy
+
 BASE_URL = "https://data-api.binance.vision"
 WS_HOST = "data-stream.binance.vision"
 WS_PATH = "/stream?streams="
@@ -241,7 +243,9 @@ def _open_ws(url, timeout=10):
     host = parts.hostname
     port = parts.port or (443 if parts.scheme == "wss" else 80)
     path = parts.path + (("?" + parts.query) if parts.query else "")
-    raw = socket.create_connection((host, port), timeout=timeout)
+    # 配了代理就先 CONNECT 打隧道（Clash 之类），再在隧道上做 TLS/WS 握手；
+    # 没配代理时这行就是原来的 socket.create_connection，行为不变。
+    raw = proxy.connect_tunnel(host, port, timeout=timeout)
     try:
         if parts.scheme == "wss":
             sock = ssl.create_default_context().wrap_socket(raw, server_hostname=host)
@@ -341,9 +345,8 @@ def poll_book_ticker(symbols, quotes, base_url=BASE_URL, get_json=None, timeout=
 
 
 def _default_get_json(url, timeout=6):
-    import urllib.request
-    with urllib.request.urlopen(url, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    # 和 K 线那条线共用同一个出口：配了代理就走代理，没配就直连
+    return proxy.get_json(url, timeout=timeout)
 
 
 # ---------------------------------------------------------------- 线程主循环

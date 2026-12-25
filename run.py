@@ -36,7 +36,7 @@ if sys.version_info < MIN_PY:
 
 BOOKS = ["regime_portfolio", "donchian_atr"]   # 页面策略矩阵要看的几本账：主策略 + 对照组
 
-from tradeloupe import brain, costs, datafeed, live, livefeed, settings, snapshot, store, watchlist  # noqa: E402
+from tradeloupe import brain, costs, datafeed, live, livefeed, proxy, settings, snapshot, store, watchlist  # noqa: E402
 from tradeloupe import strategies  # noqa: E402
 
 def _code_fingerprint():
@@ -569,6 +569,8 @@ class Runner:
             "quotes_at": self._quotes_at,
             # 实时价 + 服务端算的实时市值/浮动盈亏（同一份 account 持仓，页面不另算）
             "live_now": self.live_valuation(),
+            # 只说 host:port：用户要知道"走没走代理"，但代理 URL 里可能有账号密码
+            "proxy": proxy.describe(proxy.current()),
             "ledger": self._ledger,
             "pending": loading,
             # 还缺行情、这一拍故意不重算的标的：页面横幅要说"在等它到位再算"
@@ -1205,6 +1207,9 @@ def main(argv=None):
     ap.add_argument("--base-url", default=datafeed.BASE_URL, help="行情地址（测试时可换成假服务）")
     ap.add_argument("--poll", type=int, default=60, help="多少秒问一次行情")
     ap.add_argument("--offline", action="store_true", help="不联网，只看已缓存的数据")
+    ap.add_argument("--proxy", default=None,
+                    help="本机代理，例如 http://127.0.0.1:7897（也可以写 127.0.0.1:7897）。"
+                         "不填就看环境变量 TL_PROXY/HTTPS_PROXY 或 data/proxy.json")
     ap.add_argument("--brain-cmd", default=None,
                     help="把判断交给外部命令：每根新 K 线把 context 写它的 stdin，"
                          "读它的 stdout 当判断。例：--brain-cmd 'python3 examples/brain_echo.py'")
@@ -1278,6 +1283,15 @@ def main(argv=None):
     page_html = load_page_template(args.template).replace("__DATA_JSON__", "null")
 
     print(f"  数据库：{args.db}")
+    try:
+        px = proxy.configure(None if args.offline else args.proxy)
+    except ValueError as exc:
+        print(f"  代理  ：{exc}")
+        return 2
+    if px:
+        print(f"  代理  ：{proxy.describe(px)}（行情请求与实时流都走它；不打印账号密码）")
+    elif not args.offline:
+        print("  代理  ：不用（直连）。若这台机器被 Binance 判为受限地区，用 --proxy 指到本机 Clash")
     if args.offline:
         print("  实时价：关（--offline 不连网，数字都按已缓存的 K 线算）")
     else:

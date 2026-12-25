@@ -18,6 +18,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import proxy
+
 BASE_URL = "https://data-api.binance.vision"
 TICKER_PATH = "/api/v3/ticker/24hr"
 KLINES_PATH = "/api/v3/klines"
@@ -50,9 +52,10 @@ class FeedError(Exception):
 
 
 def _default_get_json(url, timeout=10):
-    req = urllib.request.Request(url, headers={"User-Agent": "tradeloupe/0.3 (+paper)"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    # 走 proxy 模块：没配代理就是直连，行为和以前一样；
+    # 配了（本机 Clash 之类）就让请求从那个出口出去 —— 451 是"地区受限"，换出口才有用。
+    return proxy.get_json(url, timeout=timeout,
+                          headers={"User-Agent": "tradeloupe/0.3 (+paper)"})
 
 
 def build_url(symbol, interval="4h", start_ms=None, limit=1000, base_url=BASE_URL):

@@ -203,6 +203,12 @@ class NoBrokenRenderingTest(unittest.TestCase):
         self.assertIn(".ev .t{font-family:var(--mono);font-size:11px;color:#8b9bb0", html)
         self.assertIn(".ins .ic{font-size:10.5px;color:#8b9bb0", html)
 
+    def test_banner_names_the_proxy_when_configured(self):
+        """配了代理页面要说出来（只说 host:port），不然用户不知道行情从哪出去。"""
+        html = page_html()
+        self.assertIn("行情经本机代理", html)
+        self.assertIn("st.proxy", html)
+
     def test_hidden_attribute_really_hides(self):
         """离线页曾经顶着一个"实时"胶囊：.pill 的 display 盖掉了 [hidden]。"""
         html = page_html()
