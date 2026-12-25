@@ -544,7 +544,7 @@ def run_klines(symbols_fn, intervals_fn, on_bar, stop_event, log=print,
     - 任何异常都不许把线程带出去：接不上就只是"没有推流"，REST 那条兜底还在。
     """
     last_sig = None
-    sleeves = {}                    # 连接编号 → threading.Thread
+    sleeves = {}                    # 连接编号 → (sleeve_stop, thread)
     while not stop_event.is_set():
         symbols = list(symbols_fn() or ())
         intervals = list(intervals_fn() or ())
@@ -555,11 +555,7 @@ def run_klines(symbols_fn, intervals_fn, on_bar, stop_event, log=print,
         sig = (tuple(symbols), tuple(intervals))
         if sig != last_sig:
             # watchlist / 周期变了：停掉旧连接，按新清单重建（固定订阅，不动态增删）
-            for ev, th in list(sleeves.values()):
-                ev.set()
-            for ev, th in list(sleeves.values()):
-                th.join(timeout=2.0)
-            sleeves.clear()
+            _stop_sleeves(sleeves, total_timeout=12.0)
             last_sig = sig
             log("K 线推流：订阅 %d 个标的 × %d 个周期（%d 条连接）"
                 % (len(symbols), len(intervals), len(chunk_streams(streams))))
@@ -575,6 +571,23 @@ def run_klines(symbols_fn, intervals_fn, on_bar, stop_event, log=print,
                                  name="tl-kline-stop-%d" % idx, daemon=True).start()
                 sleeves[idx] = (ev, th)
         stop_event.wait(wake_s)
+    # 循环退出前必须把每条 sleeve 收干净：sock.recv 最长阻塞 5 秒，
+    # 这里 return 之后 Runner.close() 就会关库，那 5 秒里来一帧就会写进已关的库。
+    _stop_sleeves(sleeves, total_timeout=12.0)
+
+
+def _stop_sleeves(sleeves, total_timeout=12.0, per=2.0):
+    """置位所有 sleeve 的 stop 并逐个 join；总时有限，绝不为收尾无限等。"""
+    items = list(sleeves.values())
+    for ev, _th in items:
+        ev.set()
+    deadline = time.monotonic() + total_timeout
+    for _ev, th in items:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
+        th.join(timeout=min(per, left))
+    sleeves.clear()
 
 
 def _kline_sleeve(url, on_bar, sleeve_stop, stop_event, log,

@@ -1010,6 +1010,7 @@ const fmtSigned = v => v==null ? "—" : ((v>=0?"+":"")+(v*100).toFixed(2)+"%");
 const cls = v => v>=0 ? "up" : "down";
 const esc = s => String(s==null?"":s).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const p2 = n => String(n).padStart(2,"0");
+const STEP4H = 4*3600*1000;   // 一根 4h K 线的毫秒数；4h 边界按 UTC 取整（见 next4hClose）
 const dt = ms => { const d=new Date(ms);
   return d.getFullYear()+"-"+p2(d.getMonth()+1)+"-"+p2(d.getDate())+" "+p2(d.getHours())+":"+p2(d.getMinutes()); };
 const dtShort = ms => dt(ms).slice(0,10);
@@ -1459,7 +1460,9 @@ function renderFlowStats(){
                             : (AC ? "回放 " + AC.scanned.toLocaleString() + " 根" : "—"),
      s: (ACT && (ACT.beat || ACT.scan))
         ? ("每 " + ((ACT.poll_seconds) || 60) + " 秒一拍 · 新 K 线 " +
-           ((ACT.beat && ACT.beat.new_bars) || (ACT.scan && ACT.scan.new_bars) || 0) +
+           // beat.new_bars=0 是"这一拍确实没有新 K 线"，不能被当成"没有值"回落去读旧的 scan
+           ((ACT.beat && ACT.beat.new_bars != null) ? ACT.beat.new_bars
+            : ((ACT.scan && ACT.scan.new_bars) || 0)) +
            " 根 · 回放 " + (AC ? AC.scanned.toLocaleString() : "—") + " 根")
         : "离线快照"},
     {k:"BRAIN · 大脑", b: brainIdentity(),
@@ -1519,13 +1522,13 @@ function renderCapsule(){
    放在这里是因为"扫描卡"和"扫描行"都要说同一句话 —— 两处各算一遍一定会出现两个时间。 */
 function next4hClose(){
   const now = new Date();
-  const h = now.getHours();
-  const next = Math.floor(h / 4) * 4 + 4;          // 4 → 8 → 12 → 16 → 20 → 24
-  const d = new Date(now.getTime());
-  d.setMinutes(0, 0, 0);
-  d.setHours(next);
-  const ms = d.getTime() - now.getTime();
-  const hhmm = p2(d.getHours() === 0 ? 0 : d.getHours()) + ":00";
+  // 4h 边界是 UTC 的 00/04/08/12/16/20。按本地 getHours() 推只在"时区是整 4 小时"时才对，
+  // UTC+5:30 这种会在本地时刻上算错；所以先按 UTC 毫秒取整到下一个 4h，再按本地显示。
+  const nowMs = now.getTime();
+  const nextUtc = Math.floor(nowMs / STEP4H) * STEP4H + STEP4H;
+  const d = new Date(nextUtc);
+  const ms = nextUtc - nowMs;
+  const hhmm = p2(d.getHours()) + ":" + p2(d.getMinutes());
   const mm = Math.max(0, Math.round(ms / 60000));
   const left = mm >= 60 ? Math.floor(mm / 60) + " 小时 " + (mm % 60) + " 分" : mm + " 分钟";
   return "下一根 4h 收盘 " + hhmm + "（还有 " + left + "）—— 那一刻才重新问策略";

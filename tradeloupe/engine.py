@@ -326,7 +326,10 @@ class PortfolioPipeline:
 
     def __init__(self, bars_by_symbol, make_strategy, initial=10_000.0,
                  order=None, sizing=None, policy=None):
-        syms = [s for s in (order or list(bars_by_symbol)) if bars_by_symbol.get(s)]
+        # 处理顺序**固定按 symbol 排序**：同一批标的、同样的 K 线，换个传入顺序
+        # 不能让账本变样（run_id 里没有顺序，两次不同结果会直接对账不平）。
+        # 用户改观察池顺序只该改页面显示，不该改"谁先拿到风险额度"。
+        syms = sorted(s for s in (order or list(bars_by_symbol)) if bars_by_symbol.get(s))
         if not syms:
             raise ValueError("没有可跑的标的")
         self.bars = bars_by_symbol
@@ -468,7 +471,11 @@ class PortfolioPipeline:
         """
         if self.sizing != "risk":
             return None                  # 等额/全押没有风险预算，也就没有这条额度
-        reserve = self._reserve_for(sym, kind, px=px, pb=pb)
+        reserve, plan_block = self._reserve_plan(sym, kind, px=px, pb=pb)
+        if plan_block:
+            # 这单按当前额度本来就下不了（可能被缩到 0、或低于最小下单额）：
+            # 直接把计划层的理由报上去，比"预占 0 就放行"诚实。
+            return plan_block
         cap_open = self._last_eq * self.pol.get("max_open_risk", 0.05)
         parts = self.open_risk_parts()
         if parts["total"] + reserve <= cap_open + 1e-9:
@@ -478,6 +485,10 @@ class PortfolioPipeline:
                     held=parts["held"], pending=parts["pending"], cap=cap_open)}
 
     def _reserve_for(self, sym, kind, px=None, pb=None):
+        """只要数字（排队时写进 pending 的 risk_reserve）。要一并拿到"下不下得了"用 _reserve_plan。"""
+        return self._reserve_plan(sym, kind, px=px, pb=pb)[0]
+
+    def _reserve_plan(self, sym, kind, px=None, pb=None):
         """排队时预占多少风险：按**这笔实际要花的钱**折算，不是按满额预算。
 
         以前开新仓一律预占"整笔 1% 预算"。单仓上限 1%、止损 10% 时，实际只买 100 元、
@@ -489,7 +500,7 @@ class PortfolioPipeline:
         预占 = 数量 ×（买入价 − 止损价） = spend ÷ (1+费率) × 止损距离占比。
         """
         if self.sizing != "risk":
-            return 0.0
+            return 0.0, None
         eq = self._last_eq
         budget = eq * self.pol["risk"]
         px = _finite(px, 0.0) or 0.0
@@ -498,19 +509,25 @@ class PortfolioPipeline:
             held = self.pos.get(sym)
             if kind == "add" and held:
                 used = max(0.0, held["qty"] * (held["entry_px"] - held["stop"]))
-                return max(0.0, budget - used)
-            return max(0.0, budget)
+                return max(0.0, budget - used), None
+            return max(0.0, budget), None
+        # use_open_risk=True：按"组合额度还允许的规模"算预占。这一单此刻还没进
+        # pending（调用点先问预占、后排队），所以不存在自己占自己的问题；反过来用
+        # False 会按满额预算预占，碰上限就报"这一单排不进去"，而它本来缩一缩就能开。
         spend, _note, block, stop_dist = self._plan_spend(sym, px, pb,
-                                                          use_open_risk=False)
-        if block or spend <= 0:
-            return 0.0                   # 这单本身就下不了，不必占额度
+                                                          use_open_risk=True)
+        if block:
+            # 计划层已经给出理由（组合额度用满 / 缩到低于最小单 / 坏价格 …）
+            return 0.0, block
+        if spend <= 0:
+            return 0.0, None              # 这单本身就下不了，不必占额度
         risk = spend / (1 + costs.FEE_RATE) * (max(0.0, stop_dist) / px)
         if kind == "add":
             held = self.pos.get(sym)
             used = (max(0.0, held["qty"] * (held["entry_px"] - held["stop"]))
                     if held else 0.0)
             risk = min(risk, max(0.0, budget - used))
-        return min(risk, max(0.0, budget))
+        return min(risk, max(0.0, budget)), None
 
     def _plan_spend(self, sym, px, pb, use_open_risk=True):
         """这一笔该花多少钱。返回 (spend, note, block, stop_dist)；
@@ -528,15 +545,20 @@ class PortfolioPipeline:
         三个取小，再和现金取小。低于"净值 × min_order"就不下单 ——
         几百块的碎单，手续费和滑点会把这点优势全吃掉。
         """
+        # 价格先过一遍有限性检查：equal / full 以前直接返回，0 会 ZeroDivisionError、
+        # NaN 会算出 qty=nan 的仓位，坏数据就这么漏进了账本。
+        px = _finite(px, 0.0) or 0.0
+        if px <= 0:
+            return 0.0, None, {"code": "too_small",
+                               "text": "这一拍没有可用价格（收到的价格是空值/坏值），不下单"}, 0.0
         if self.sizing == "full":
-            return self.cash, None, None, (pb.get("stop_distance") or 0.0)
+            return self.cash, None, None, (_finite(pb.get("stop_distance"), 0.0) or 0.0)
         if self.sizing == "equal":
-            return min(self.budget, self.cash), None, None, (pb.get("stop_distance") or 0.0)
+            return min(self.budget, self.cash), None, None, (_finite(pb.get("stop_distance"), 0.0) or 0.0)
 
         pol, eq = self.pol, self._last_eq
         cap = eq * pol["max_position"]
         held = self.pos.get(sym)
-        px = _finite(px, 0.0) or 0.0
         if px <= 0:
             # 第三项必须是 {"code","text"}：13d803b 起调用方读 block["code"]，
             # 这里回字符串会直接 TypeError（坏价格不是"没数据"，是"数据坏了"）。
@@ -582,8 +604,9 @@ class PortfolioPipeline:
         parts = self.open_risk_parts()
         used_open = parts["total"]
         room_open_risk = max(0.0, cap_open - used_open)
-        # use_open_risk=False 只给"排单前算预占"用：那时自己还没占额度，
-        # 拿带额度的算式去算会变成"自己把自己拦住"。
+        # use_open_risk 决定要不要把"组合未平仓风险额度"也算进这笔能花多少。
+        # 排单前的预占也用 True：那一单还没进 pending，不存在自己占自己；
+        # 反而只有 True 才能让预占与实际下单规模一致（否则预占按满额算，假拦）。
         room_open = ((room_open_risk / stop_dist * px)
                      if (use_open_risk and stop_dist > 0) else None)
 

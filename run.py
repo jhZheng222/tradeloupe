@@ -30,7 +30,10 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 
 # v1.18 第 3 步：决策只认 4h 收盘；其余周期只作"上下文"（喂大脑/画图），不触发决策。
 DECISION_INTERVAL = "4h"
-CONTEXT_TFS = ("1h", "30m", "15m", "5m", "1m")
+# 上下文周期：只订设计定稿的这两档（24 标的 × 3 路 = 72 流，正好在 20/连接的
+# 固定订阅里排得开）。1m/5m 这种"每秒都在变"的周期对 4h 决策没有增量信息，
+# 却会让每条连接都忙起来 —— 以前订五档，是设计还没收敛时的老样子。
+CONTEXT_TFS = ("1h", "15m")
 sys.path.insert(0, ROOT)
 
 MIN_PY = (3, 9)
@@ -176,6 +179,10 @@ class Runner:
         # 写库和主线程共用一个连接（sqlite3 已开 check_same_thread=False），所以要一把锁。
         self._db_lock = threading.Lock()
         self.kline_new = 0
+        # 推流写进库的**决策周期**根数。cycle 只看 REST 的 inserted 时，
+        # 20:00 那根 4h 明明是推流写进来的（inserted=0），账户就停在旧 K 线上不动。
+        # 只算决策周期：1h/15m 上下文每收一根都算的话，会每分钟重建一次快照。
+        self._kline_new_decision = 0
         self._bar_event = threading.Event()
         self._kline_stop = threading.Event()
         self._kline_thread = None
@@ -1259,6 +1266,8 @@ class Runner:
         """
         # 重订阅窗口里旧连接可能还在送帧（关闭要一秒）。不在这儿挡一道，
         # 已经移出观察池的标的会被"最后一帧"写进库，页面就多出一个不该有的币。
+        if getattr(self, "_closed", False):
+            return 0                    # 已经在关库了：迟到的帧一律不写
         wl = getattr(self, "watchlist", None)      # 测试里的假 runner 没有这份清单，就不筛
         if wl is not None and symbol not in wl:
             return 0
@@ -1270,8 +1279,23 @@ class Runner:
             return 0
         with self._lock:
             self.kline_new += n
+            if interval == self.feed.interval:
+                # getattr：测试里的假 runner 没有这份计数器，别为它改假对象
+                self._kline_new_decision = getattr(self, "_kline_new_decision", 0) + n
         if interval == self.feed.interval:
             self._bar_event.set()      # 决策周期收盘了：让主循环立刻跑一拍
+        return n
+
+    def _take_stream_new(self):
+        """取走"推流写进库的决策周期根数"（取一次就清零，不会重复计一次重建）。"""
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            n = getattr(self, "_kline_new_decision", 0)
+            self._kline_new_decision = 0
+            return n
+        with lock:
+            n = getattr(self, "_kline_new_decision", 0)
+            self._kline_new_decision = 0
         return n
 
     def wait_next(self, stop, timeout):
@@ -1308,6 +1332,9 @@ class Runner:
             # 不是固定 2 根——断网两小时就缺两根，断一天就是六根，固定 2 永远追不上。
             rec = self.feed.reconcile_recent(symbols=ready or list(self.watchlist))
             inserted += rec["inserted"]
+            # 推流写的决策周期 K 线也算"这一拍有新根"：REST 那头看到库里有这根，
+            # inserted 会是 0，光看它就会漏掉"推流先写进来"的那条路径。
+            inserted += self._take_stream_new()
             self._refresh_quotes()
         if inserted or self._state_json is None:
             self.rebuild_state()
@@ -1342,7 +1369,9 @@ class Runner:
         self._bar_event.set()                   # 正在等"下一拍"的循环立刻醒，别拖到超时
         kt = self._kline_thread
         if kt is not None and kt.is_alive():
-            kt.join(timeout=3.0)
+            # run_klines 退出前会逐个 join 各条 sleeve（每条 socket 最长阻塞 5 秒），
+            # 这里必须等它收完再关库，否则 sleeve 还在 recv 时库已经被关掉了。
+            kt.join(timeout=12.0)
         self._kline_thread = None
         self._quote_stop.set()                  # 让实时报价线程别再重连
         for t in list(self._threads):

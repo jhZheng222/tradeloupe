@@ -253,7 +253,8 @@ class IntervalPlanTest(unittest.TestCase):
         try:
             fake2 = SimpleNamespace(store=st2, feed=SimpleNamespace(interval="4h"))
             self.assertEqual(runmod.Runner._kline_intervals(fake2),
-                             ["4h", "1h", "30m", "15m", "5m", "1m"])
+                             ["4h", "1h", "15m"],
+                             "v2 之后只订定稿的两档上下文周期（1h/15m）")
         finally:
             st2.close()
 
