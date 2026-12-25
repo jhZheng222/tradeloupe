@@ -68,26 +68,39 @@ class SelectTableTest(unittest.TestCase):
                          "空表不许顶掉有数据的表")
         self.assertEqual(len(store.bars(self.conn, "AAAUSDT")), 2)
 
-    def test_v2_with_rows_wins_and_is_interval_scoped(self):
+    def test_v2_with_4h_rows_wins_and_is_interval_scoped(self):
+        store.upsert_klines(self.conn, "AAAUSDT", mk_bars([100.0, 101.0]))
+        self.conn.executescript(store.KLINE_V2_SCHEMA)
+        self.conn.execute(
+            "INSERT INTO klines_v2(symbol, interval, open_time, open, high, low, close, close_time)"
+            " VALUES ('AAAUSDT','4h',1,1,1,1,1,1)")
+        self.conn.commit()
+        self.assertEqual(store.kline_table(self.conn), "klines_v2")
+
+        # 切过去之后读的是 v2：v2 里那根 4h 就是答案，老表的 2 根不再参与
+        self.assertEqual(len(store.bars(self.conn, "AAAUSDT", "4h")), 1)
+        # 写：新数据进 v2，带 interval；老表一行不动
+        before = self.conn.execute("SELECT COUNT(*) FROM klines").fetchone()[0]
+        n = store.upsert_klines(self.conn, "AAAUSDT", mk_bars([500.0]))
+        self.assertEqual(n, 1)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM klines").fetchone()[0], before)
+        self.assertEqual(store.last_open_time(self.conn, "AAAUSDT", "4h"),
+                         mk_bars([500.0])[0]["ts"])
+
+    def test_v2_with_only_intraday_rows_does_not_switch(self):
+        """只灌了 1m、4h 还空着的半成品副本不许被当成"已切换"。
+
+        切表后决策周期（4h）必须立刻有东西可算；否则账户在 4h 上一根 K 线都没有，
+        比"没切"更糟。
+        """
         store.upsert_klines(self.conn, "AAAUSDT", mk_bars([100.0, 101.0]))
         self.conn.executescript(store.KLINE_V2_SCHEMA)
         self.conn.execute(
             "INSERT INTO klines_v2(symbol, interval, open_time, open, high, low, close, close_time)"
             " VALUES ('AAAUSDT','1m',1,1,1,1,1,1)")
         self.conn.commit()
-        self.assertEqual(store.kline_table(self.conn), "klines_v2")
-
-        # 4h 那条还在老表里，v2 里没有 → 读 4h 读不到（切换前必须迁移，迁移脚本负责灌）
-        self.assertEqual(store.bars(self.conn, "AAAUSDT", "4h"), [])
-        self.assertEqual(len(store.bars(self.conn, "AAAUSDT", "1m")), 1)
-
-        # 写：新数据进 v2，带 interval；老表一行不动
-        before = self.conn.execute("SELECT COUNT(*) FROM klines").fetchone()[0]
-        n = store.upsert_klines(self.conn, "AAAUSDT", mk_bars([500.0]), interval="1m")
-        self.assertEqual(n, 1)
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM klines").fetchone()[0], before)
-        self.assertEqual(store.last_open_time(self.conn, "AAAUSDT", "1m"),
-                         mk_bars([500.0])[0]["ts"])
+        self.assertEqual(store.kline_table(self.conn), "klines")
+        self.assertEqual(len(store.bars(self.conn, "AAAUSDT", "4h")), 2)
 
     def test_upsert_is_idempotent(self):
         store.upsert_klines(self.conn, "AAAUSDT", mk_bars([100.0, 101.0]))

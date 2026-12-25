@@ -165,6 +165,12 @@ def validate(dst_conn, interval="4h", log=print):
 
 def migrate(src, dst, interval="4h", now=None, force=False, log=print):
     """把 src 的 4h K 线搬进 dst 的 klines_v2。返回统计 dict。"""
+    if interval != "4h":
+        # 老表 klines 的主键只有 (symbol, open_time)，里面装的就是 4h。
+        # 允许 --interval 1m 的后果是：4h 数据被改名成 1m，迁完之后
+        # bars("4h") 一行都读不到 —— 账户直接失明。参数留着只为显式说清"这是 4h"。
+        raise GuardError("老表 klines 里只有 4h 数据，--interval 只能是 4h（收到 %r）"
+                         % (interval,))
     check_guards(src, dst, now=now)
     if os.path.exists(dst):
         if not force:

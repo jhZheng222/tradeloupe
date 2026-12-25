@@ -173,7 +173,11 @@ def kline_table(conn):
     `LIMIT 1` 的成本是一次索引探测，换来的是"空表永远不会把有数据的表顶掉"。
     """
     if has_table(conn, "klines_v2"):
-        if conn.execute("SELECT 1 FROM klines_v2 LIMIT 1").fetchone() is not None:
+        # 只认"有 4h 数据"的 v2：切表后决策周期（4h）必须立刻有东西可算。
+        # 只灌了 1m、4h 还空着的半成品副本要是被当成"已切换"，
+        # 账户会在 4h 上一根 K 线都取不到 —— 比"没切"更糟。
+        if conn.execute("SELECT 1 FROM klines_v2 WHERE interval=? LIMIT 1",
+                        (DEFAULT_INTERVAL,)).fetchone() is not None:
             return "klines_v2"
     return "klines"
 

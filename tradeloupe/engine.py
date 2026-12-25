@@ -270,8 +270,8 @@ SLOT_BLOCK_TEXT = ("账户这一刻只能持一个仓位，同一时间有 {n} �
 # 同一个拦截码在成交那一步的说法不同：那里算出来的是"还能开多少钱的仓位"，
 # 排单那一步算出来的是"还剩多少风险额度"。两个数不同量纲，不能共用一句模板
 # （共用会写出"还能开 12 元的仓位"这种话）。拦截码仍只有一个：open_risk_full。
-OPEN_RISK_FULL_ORDER_TEXT = ("全部持仓的止损风险已经用掉 {used:,.2f} 元（上限 {cap:,.2f} 元），"
-                             "这单最多还能开 {room:,.2f} 元的仓位")
+OPEN_RISK_FULL_ORDER_TEXT = ("持仓风险已用 {held:,.2f} 元、排队中预占 {pending:,.2f} 元"
+                             "（上限 {cap:,.2f} 元），这单最多还能开 {room:,.2f} 元的仓位")
 
 PIPELINE_BLOCK_TEXT = {
     "slot_taken": SLOT_BLOCK_TEXT,
@@ -280,8 +280,8 @@ PIPELINE_BLOCK_TEXT = {
     "too_small": ("按风险算下来这笔只有 {x:,.0f} 元（低于净值的 {y:g}%），"
                   "下下去手续费就吃掉一截，这次不买"),
     "duplicate": "这个标的已经有一张待成交的单，这一拍的同向信号不再重复下单",
-    "open_risk_full": ("全部持仓的止损风险已经用掉 {used:,.2f} 元（上限 {cap:,.2f} 元），"
-                       "只剩 {room:,.2f} 元风险额度，这一单排不进去"),
+    "open_risk_full": ("持仓风险已用 {held:,.2f} 元、排队中预占 {pending:,.2f} 元"
+                       "（上限 {cap:,.2f} 元），这一单排不进去"),
     "no_bar": "排了单，但下一拍这个标的没有 K 线，单子作废",
     "pending_at_end": "样本结束时这张单还挂着，等不到下一根开盘，没法成交",
 }
@@ -409,45 +409,73 @@ class PortfolioPipeline:
         为什么要算预占：一拍里 A 排了单、B 也排了单，两张单都要到下一根开盘才成交。
         只看持仓的话，B 排队时看到的额度还是"空的"，两拍之间可以反复排 —— 一成交就击穿上限。
         """
-        total = 0.0
-        for p in self.pos.values():
-            total += max(0.0, p["qty"] * (p["entry_px"] - p["stop"]))
-        for pb in self.pending_buy.values():
-            total += pb.get("risk_reserve") or 0.0
-        for pa in self.pending_add.values():
-            total += pa.get("risk_reserve") or 0.0
-        return total
+        return self.open_risk_parts()["total"]
 
-    def _reserve_block(self, sym, kind):
+    def open_risk_parts(self):
+        """组合风险的三个数：持仓已用 / 排队预占 / 合计。文案要分开说，不能混成一个数。"""
+        held = 0.0
+        for p in self.pos.values():
+            held += max(0.0, p["qty"] * (p["entry_px"] - p["stop"]))
+        pending = 0.0
+        for pb in self.pending_buy.values():
+            pending += pb.get("risk_reserve") or 0.0
+        for pa in self.pending_add.values():
+            pending += pa.get("risk_reserve") or 0.0
+        return {"held": held, "pending": pending, "total": held + pending}
+
+    def _reserve_block(self, sym, kind, px=None, pb=None):
         """排单前问一句：这张单要预占的风险还塞得进组合级上限吗？
 
         排队时就要拦。只看"持仓已用"的话，同一拍排 6 张单、每张都以为额度是空的，
         下一根开盘一成交就击穿上限 —— 用户看到的是"规则说 5%，账上 6%"。
         """
-        reserve = self._reserve_for(sym, kind)
+        if self.sizing != "risk":
+            return None                  # 等额/全押没有风险预算，也就没有这条额度
+        reserve = self._reserve_for(sym, kind, px=px, pb=pb)
         cap_open = self._last_eq * self.pol.get("max_open_risk", 0.05)
-        used = self.open_risk_used()
-        if used + reserve <= cap_open + 1e-9:
+        parts = self.open_risk_parts()
+        if parts["total"] + reserve <= cap_open + 1e-9:
             return None
         return {"code": "open_risk_full",
                 "text": PIPELINE_BLOCK_TEXT["open_risk_full"].format(
-                    used=used, cap=cap_open, room=max(0.0, cap_open - used))}
+                    held=parts["held"], pending=parts["pending"], cap=cap_open)}
 
-    def _reserve_for(self, sym, kind):
-        """排单时先预占多少风险：开新仓 = 单笔预算；加仓 = 这个标的剩下的预算。"""
-        pol, eq = self.pol, self._last_eq
+    def _reserve_for(self, sym, kind, px=None, pb=None):
+        """排队时预占多少风险：按**这笔实际要花的钱**折算，不是按满额预算。
+
+        以前开新仓一律预占"整笔 1% 预算"。单仓上限 1%、止损 10% 时，实际只买 100 元、
+        真实风险约 10 元，却占掉 100 元额度 —— 同一拍 6 个标的，前 5 个真实风险
+        只有 50 元（上限 500），第 6 个却被"已用 500 元"假拦。
+        用户看到的是"规则说 5%，账上 3%"，比不拦更让人不信。
+
+        现在：先按这笔的计划金额算一遍（不看组合额度，免得自己占自己），
+        预占 = 数量 ×（买入价 − 止损价） = spend ÷ (1+费率) × 止损距离占比。
+        """
         if self.sizing != "risk":
             return 0.0
-        budget = eq * pol["risk"]
-        if kind != "add":
+        eq = self._last_eq
+        budget = eq * self.pol["risk"]
+        px = _finite(px, 0.0) or 0.0
+        if pb is None or px <= 0:
+            # 拿不到价格/计划（老调用点、测试）：退回保守口径，宁可多占也不少占
+            held = self.pos.get(sym)
+            if kind == "add" and held:
+                used = max(0.0, held["qty"] * (held["entry_px"] - held["stop"]))
+                return max(0.0, budget - used)
             return max(0.0, budget)
-        held = self.pos.get(sym)
-        if not held:
-            return max(0.0, budget)
-        used = max(0.0, held["qty"] * (held["entry_px"] - held["stop"]))
-        return max(0.0, budget - used)
+        spend, _note, block, stop_dist = self._plan_spend(sym, px, pb,
+                                                          use_open_risk=False)
+        if block or spend <= 0:
+            return 0.0                   # 这单本身就下不了，不必占额度
+        risk = spend / (1 + costs.FEE_RATE) * (max(0.0, stop_dist) / px)
+        if kind == "add":
+            held = self.pos.get(sym)
+            used = (max(0.0, held["qty"] * (held["entry_px"] - held["stop"]))
+                    if held else 0.0)
+            risk = min(risk, max(0.0, budget - used))
+        return min(risk, max(0.0, budget))
 
-    def _plan_spend(self, sym, px, pb):
+    def _plan_spend(self, sym, px, pb, use_open_risk=True):
         """这一笔该花多少钱。返回 (spend, note, block, stop_dist)；
         block 非 None（`{"code","text"}`）＝不下单，code 是信号终态用的拦截码；
         stop_dist 是这一步实际采用的止损距离
@@ -473,7 +501,10 @@ class PortfolioPipeline:
         held = self.pos.get(sym)
         px = _finite(px, 0.0) or 0.0
         if px <= 0:
-            return 0.0, None, "这一拍没有可用价格，不下单", 0.0
+            # 第三项必须是 {"code","text"}：13d803b 起调用方读 block["code"]，
+            # 这里回字符串会直接 TypeError（坏价格不是"没数据"，是"数据坏了"）。
+            return 0.0, None, {"code": "too_small",
+                               "text": "这一拍没有可用价格（收到的价格是空值/坏值），不下单"}, 0.0
         # 止损距离先过一遍 _finite：NaN/inf 会让下面的比较全部失效（NaN <= 0 是 False），
         # 于是"坏止损"被当成"好止损"拿去算仓位。
         if held and pb.get("add"):
@@ -511,9 +542,13 @@ class PortfolioPipeline:
         #   room_open_risk = eq×cap − 已用     （元，风险额）
         #   room_open      = room_open_risk ÷ 止损距离占比 = room_open_risk ÷ (stop_dist/px)
         cap_open = eq * pol.get("max_open_risk", 0.05)
-        used_open = self.open_risk_used()
+        parts = self.open_risk_parts()
+        used_open = parts["total"]
         room_open_risk = max(0.0, cap_open - used_open)
-        room_open = (room_open_risk / stop_dist * px) if stop_dist > 0 else None
+        # use_open_risk=False 只给"排单前算预占"用：那时自己还没占额度，
+        # 拿带额度的算式去算会变成"自己把自己拦住"。
+        room_open = ((room_open_risk / stop_dist * px)
+                     if (use_open_risk and stop_dist > 0) else None)
 
         # 加仓要算"这个标的累计还敢亏多少"，不能把 1% 预算再发一遍：
         # 加完若止损被打到，总亏损 = 总数量 ×（新成本 − 止损），必须仍然 ≤ 净值 × risk_pct。
@@ -526,8 +561,9 @@ class PortfolioPipeline:
             used_risk = held["qty"] * (held["entry_px"] - stop)
             budget = eq * pol["risk"]
             if px <= stop:                    # 加仓价已在止损线下：加了立刻就得走
-                return 0.0, note, ("加仓价 %.2f 已经在止损 %.2f 下面，这一笔加了就要止损"
-                                   % (px, stop)), stop_dist
+                return 0.0, note, {"code": "too_small",
+                                   "text": ("加仓价 %.2f 已经在止损 %.2f 下面，"
+                                            "这一笔加了就要止损" % (px, stop))}, stop_dist
             room_risk = max(0.0, budget - used_risk) / (px - stop) * px
 
         spend = min([x for x in (want, room_pos, room_total, room_risk, room_open,
@@ -549,7 +585,8 @@ class PortfolioPipeline:
                 # 而不是笼统说"太小了"—— 用户会以为是自己参数设小了。
                 return 0.0, note, {"code": "open_risk_full",
                                    "text": OPEN_RISK_FULL_ORDER_TEXT.format(
-                                       used=used_open, cap=cap_open, room=room_open)}, stop_dist
+                                       held=parts["held"], pending=parts["pending"],
+                                       cap=cap_open, room=room_open)}, stop_dist
             if room_risk is not None and room_risk <= floor and want >= floor:
                 text = ("加这笔会让止损总亏超过预算（限额 %.2f 元，这个标的已经用掉 %.2f 元），"
                         "只能加到 %.2f 元的仓位" % (eq * pol["risk"], used_risk, room_risk))
@@ -818,8 +855,9 @@ class PortfolioPipeline:
                     block_code = "add_rejected"
                     block_text = add_text or "这次不加仓"
                 if addable:
-                    # 加仓单也要过组合级风险这道门（预占 = 这个标的剩下的预算）
-                    blk = self._reserve_block(s, "add")
+                    # 加仓单也要过组合级风险这道门（预占按这一笔实际要亏的钱算）
+                    add_plan = {"stop_distance": d.stop_distance, "add": True}
+                    blk = self._reserve_block(s, "add", px=b["close"], pb=add_plan)
                     if blk:
                         addable = False
                         block_code, block_text = blk["code"], blk["text"]
@@ -829,7 +867,8 @@ class PortfolioPipeline:
                                            "strategy": getattr(self.strats[s], "name", None),
                                            "signal_id": sig["id"], "signal_ts": b["ts"],
                                            "add": True,
-                                           "risk_reserve": self._reserve_for(s, "add")}
+                                           "risk_reserve": self._reserve_for(
+                                               s, "add", px=b["close"], pb=add_plan)}
                 elif not ok:
                     blk = {"signal_id": sig["id"], "signal_ts": b["ts"], "symbol": s,
                            "code": block_code or "already_in_position",
@@ -895,7 +934,8 @@ class PortfolioPipeline:
                 self.blocks.append(blk)
                 ev["blocks"].append(blk)
                 continue
-            blk = self._reserve_block(w["symbol"], "buy")
+            blk = self._reserve_block(w["symbol"], "buy",
+                                      px=w.get("signal_close"), pb=w)
             if blk:
                 self._mark_eval(w["symbol"], "blocked", blk["code"], blk["text"])
                 blk = dict(blk, signal_id=w["signal_id"], signal_ts=w["signal_ts"],
@@ -905,7 +945,8 @@ class PortfolioPipeline:
                 continue
             self._mark_eval(w["symbol"], "pending_buy", None, None)
             # 排队即预占组合风险：这张单要等下一根开盘才成交，中间那段时间额度不能算空的
-            w = dict(w, risk_reserve=self._reserve_for(w["symbol"], "buy"))
+            w = dict(w, risk_reserve=self._reserve_for(
+                w["symbol"], "buy", px=w.get("signal_close"), pb=w))
             self.pending_buy[w["symbol"]] = w
 
         # 5) 记一条账户净值（现金 + 全部持仓按本拍收盘估值）
@@ -1001,6 +1042,9 @@ class PortfolioPipeline:
                             # 组合级未平仓风险（v1.18）：页面资金条那一格直接读它，
                             # 不让页面自己把 risk_amount 加一遍 —— 页面不算账。
                             "open_risk": sum(r["risk_amount"] for r in open_positions),
+                            # 上限按**最近一拍净值** × 比例算：净值涨了上限跟着涨、
+                            # 跌了跟着跌，所以页面可能出现 open_risk > cap（估值变动，
+                            # 不是下单超限）。页面文案要写「上限按最近净值算」。
                             "open_risk_cap": self._last_eq * self.pol.get("max_open_risk", 0.05),
                             "open": open_positions},
                 "by_symbol": by_symbol}
