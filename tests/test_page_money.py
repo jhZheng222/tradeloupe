@@ -106,6 +106,27 @@ class NoBrokenRenderingTest(unittest.TestCase):
         script = re.findall(r"<script>(.*?)</script>", html, re.S)[0]
         self.assertEqual(script.count("`") % 2, 0, "模板字符串的 ` 没配对")
 
+    def test_books_row_can_shrink_below_330(self):
+        """320 宽的 iPhone SE：`.bookrow` 的 minmax(330px,…) 会把整页撑出 39px 横向滚动。
+
+        minmax 的下限必须能被视口压下去（min(330px,100%)），否则 305 的视口里
+        永远有一张 330 的卡伸到屏幕外面。
+        """
+        html = page_html()
+        rule = re.search(r"\.bookrow\{([^}]*)\}", html).group(1)
+        self.assertIn("minmax(min(330px,100%),1fr)", rule)
+        self.assertNotIn("minmax(330px,1fr)", rule)
+
+    def test_narrow_override_is_last(self):
+        """断点块必须按宽度从宽到窄排列：<=400 的块要是排在 <=760 之前，
+        760 块里的 repeat(2,1fr) 会反过来盖住它，窄屏修复就失效了。"""
+        html = page_html()
+        style = re.findall(r"<style>(.*?)</style>", html, re.S)[0]
+        self.assertLess(style.index("@media (max-width:760px)"),
+                        style.index("@media (max-width:400px)"))
+        self.assertGreater(style.index("@media (max-width:400px)"),
+                           style.index("@media (max-width:1000px)"))
+
 
 if __name__ == "__main__":
     unittest.main()
