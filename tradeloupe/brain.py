@@ -48,6 +48,11 @@ MAX_DIAG_BYTES = 4096      # 数字可以给，但不能拿它当数据库
 MAX_STDOUT = 1024 * 1024   # 子进程输出上限：超过就不是判断了
 MAX_STDERR = 4096          # stderr 只留尾巴，进日志
 
+# 落库时给"被拒条目"打的记号。刻意用双下划线名字：
+# 大脑自己的 diag 里几乎不可能出现它，于是"拒因留痕"和"合法判断恰好带了 rejected 键"
+# 这两件事不会撞在一起 —— 后者绝不能被当成被拒条目跳过。
+REJECT_KEY = "__tl_reject__"
+
 # 每条拒绝都带 code + 人话。页面要能说清"这条为什么没用"。
 REJECT_TEXT = {
     "not_object": "这一条不是对象",
@@ -74,6 +79,19 @@ WHOLE_TEXT = {
     "decisions_not_list": "decisions 不是数组",
     "too_many": "判断条数比标的还多",
 }
+
+
+def _clean_diag(diag):
+    """合法判断的 diag 原样留着，只把保留键剥掉。
+
+    大脑可能自己带个 rejected 字段（比如"我刚拒了什么"），那是它的诊断信息，
+    不是我们打的被拒记号 —— 混在一起，重放会把它当被拒条目整行跳过。
+    """
+    if not isinstance(diag, dict) or REJECT_KEY not in diag:
+        return diag or {}
+    out = dict(diag)
+    out.pop(REJECT_KEY, None)
+    return out
 
 
 def request_id_for(as_of):
@@ -713,8 +731,9 @@ class Brain:
         """判断按 (bar_ts, symbol) 落库 —— 重算时只读这里。留痕写 jsonl。
 
         返回 (ok, error)：写不进去必须让调用方知道，那一拍按不动手处理。
-        被拒的条目也落一行（diag.rejected = code），重放时能看到"这条为什么没生效"，
+        被拒的条目也落一行（diag[REJECT_KEY] = code），重放时能看到"这条为什么没生效"，
         但读库时会跳过它们 —— 拒掉的判断永远不能变成决策。
+        合法判断的 diag 里就算带 rejected 字段也照常存、照常重放（那个键不是我们的记号）。
         """
         ok = True
         if self.store is not None and self.run_id_fn is not None:
@@ -722,7 +741,7 @@ class Brain:
                      "enter": d.enter, "exit": d.exit,
                      "stop_distance": d.stop_distance,
                      "trailing_stop": d.trailing_stop,
-                     "reason": d.reason, "diag": d.diag or {},
+                     "reason": d.reason, "diag": _clean_diag(d.diag),
                      "request_id": request_id_for(as_of)}
                     for sym, d in (decisions or {}).items()]
             for r in rejects or []:
@@ -732,7 +751,8 @@ class Brain:
                              "enter": False, "exit": False,
                              "stop_distance": None, "trailing_stop": None,
                              "reason": r.get("text") or "",
-                             "diag": {"rejected": r.get("code") or "rejected"},
+                             "diag": {REJECT_KEY: r.get("code") or "rejected",
+                                      "text": r.get("text") or ""},
                              "request_id": request_id_for(as_of)})
             if rows:
                 try:

@@ -976,6 +976,44 @@ class BrainPersistTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_accepted_diag_that_mentions_rejected_is_still_replayed(self):
+        """合法判断的 diag 里带个 rejected 字段，不能被当成"被拒条目"整行丢掉。
+
+        那个键是大脑自己的诊断信息（"我上一拍拒过什么"），不是我们打的记号 ——
+        混在一起，重放时会凭空少一条决策。
+        """
+        conn = store.connect(os.path.join(self.tmp, "q.db"))
+        try:
+            b = brain.Brain(mode="cmd", store=store.Store(os.path.join(self.tmp, "q.db")),
+                            run_id_fn=lambda: "r1")
+            ok, _ = b._persist(3000, {"AAAUSDT": brain.Decision(
+                enter=True, exit=False, stop_distance=1.0, reason="买",
+                diag={"rejected": "上一拍我自己拒了一条", "note": "留个痕"})},
+                [], "ok", 4, None)
+            self.assertTrue(ok)
+            got = store.brain_decision_map(conn, "r1")
+            self.assertIn((3000, "AAAUSDT"), got,
+                          "diag 带 rejected 的合法判断被跳过了 —— 重放会凭空丢一条决策")
+            self.assertEqual(got[(3000, "AAAUSDT")]["diag"]["note"], "留个痕")
+            b.store.close()
+        finally:
+            conn.close()
+
+    def test_reserved_key_is_stripped_from_accepted_rows(self):
+        conn = store.connect(os.path.join(self.tmp, "s.db"))
+        try:
+            b = brain.Brain(mode="cmd", store=store.Store(os.path.join(self.tmp, "s.db")),
+                            run_id_fn=lambda: "r1")
+            b._persist(4000, {"AAAUSDT": brain.Decision(
+                enter=True, exit=False, stop_distance=1.0, reason="买",
+                diag={brain.REJECT_KEY: "冒充的", "keep": 1})}, [], "ok", 2, None)
+            got = store.brain_decision_map(conn, "r1")
+            self.assertIn((4000, "AAAUSDT"), got, "保留键被剥掉后这条必须照常重放")
+            self.assertNotIn(brain.REJECT_KEY, got[(4000, "AAAUSDT")]["diag"])
+            b.store.close()
+        finally:
+            conn.close()
+
 
 DESK_BRAIN = (
     "import json,sys\n"

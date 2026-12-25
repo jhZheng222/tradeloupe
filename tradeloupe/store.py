@@ -392,8 +392,10 @@ def brain_decision_map(conn, run_id):
     out = {}
     for r in conn.execute("SELECT * FROM brain_decisions WHERE run_id=?", (run_id,)):
         diag = _loads(r["diag"]) if r["diag"] else {}
-        if isinstance(diag, dict) and diag.get("rejected"):
-            # 被拒的条目也落库（重放能看到拒因），但它不是决策 —— 绝不能变成下单依据
+        if isinstance(diag, dict) and diag.get("__tl_reject__"):
+            # 被拒的条目也落库（重放能看到拒因），但它不是决策 —— 绝不能变成下单依据。
+            # 记号是 brain.REJECT_KEY 这个保留键，不是普通的 "rejected"：
+            # 大脑自己的 diag 里带个 rejected 字段是合法诊断，那种行必须照常重放。
             continue
         out[(r["bar_ts"], r["symbol"])] = {
             "bar_ts": r["bar_ts"], "symbol": r["symbol"],
