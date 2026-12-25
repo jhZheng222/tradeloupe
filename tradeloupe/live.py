@@ -122,7 +122,7 @@ class LiveServer:
     def __init__(self, host="127.0.0.1", port=8080, status_fn=None, state_fn=None,
                  page_fn=None, symbols_fn=None, set_symbols_fn=None,
                  activity_fn=None, brain_context_fn=None, brain_decision_fn=None,
-                 log=print):
+                 settings_fn=None, set_settings_fn=None, log=print):
         self.host = host
         self.port = port
         self.status_fn = status_fn or (lambda: {})
@@ -139,6 +139,14 @@ class LiveServer:
             "pending": False, "hint": "这个版本没接外部大脑，用 --brain-cmd 启动"})
         self.brain_decision_fn = brain_decision_fn or (lambda body: (
             400, {"error": "这个版本没接外部大脑", "hint": "用 --brain-cmd 启动后再试"}))
+        # 大脑设置：页面里配供应商 / 模型 / key。响应永远不含 key 原文（见 settings.public）
+        self.settings_fn = settings_fn or (lambda: (
+            200, {"brain": {"kind": "builtin"}, "effective": None,
+                  "restart_required": False,
+                  "hint": "这个版本不支持在页面里配置大脑"}))
+        self.set_settings_fn = set_settings_fn or (lambda body: (
+            400, {"error": "这个版本不支持在页面里配置大脑",
+                  "hint": "用 python3 run.py 启动后再试"}))
         self.log = log
         self.httpd = None
         self.thread = None
@@ -198,6 +206,9 @@ class LiveServer:
                         self._json(200, server.activity_fn(limit=limit, since=since))
                     elif path == "/api/brain/context":
                         self._json(200, server.brain_context_fn())
+                    elif path == "/api/settings":
+                        code, obj = server.settings_fn()
+                        self._json(code, obj)
                     elif path == "/favicon.ico":
                         self._send(204, b"", "image/x-icon")
                     else:
@@ -211,9 +222,10 @@ class LiveServer:
             def do_POST(self):
                 path = self.path.split("?")[0].rstrip("/") or "/"
                 try:
-                    if path not in ("/api/symbols", "/api/brain/decision"):
+                    if path not in ("/api/symbols", "/api/brain/decision", "/api/settings"):
                         self._json(404, {"error": "没有这个地址",
-                                         "hint": "只有 POST /api/symbols 和 POST /api/brain/decision"})
+                                         "hint": ("只有 POST /api/symbols、"
+                                                  "POST /api/brain/decision 和 POST /api/settings")})
                         return
                     # 只收 JSON：text/plain 这类"简单请求"不触发预检，任何网页都能跨站
                     # 打到 127.0.0.1 改本机列表；要求 application/json 会先发预检，挡在外面。
@@ -244,13 +256,17 @@ class LiveServer:
                         self._json(400, {"error": "发上来的内容看不懂",
                                          "hint": "刷新页面再试一次；如果一直这样，重启 python3 run.py"})
                         return
-                    fn = (server.brain_decision_fn if path == "/api/brain/decision"
-                          else server.set_symbols_fn)
+                    if path == "/api/brain/decision":
+                        fn = server.brain_decision_fn
+                    elif path == "/api/settings":
+                        fn = server.set_settings_fn
+                    else:
+                        fn = server.set_symbols_fn
                     code, obj = fn(body)
                     self._json(code, obj)
                 except Exception as exc:
-                    self._json(500, {"error": "改标的时出了点问题", "detail": f"{type(exc).__name__}",
-                                     "hint": "原来的列表没动，刷新页面再试一次"})
+                    self._json(500, {"error": "这个操作出了点问题", "detail": f"{type(exc).__name__}",
+                                     "hint": "原来的设置没动，刷新页面再试一次"})
 
         self.httpd = ThreadingHTTPServer((self.host, self.port), Handler)
         if self.port == 0:            # 测试用：让系统分配一个空闲端口

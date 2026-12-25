@@ -326,9 +326,14 @@ class Brain:
 
     def __init__(self, mode="cmd", cmd=None, timeout_ms=DEFAULT_TIMEOUT_MS,
                  name=None, log_path=None, store=None, run_id_fn=None,
-                 watchlist_fn=None, stop_event=None):
+                 watchlist_fn=None, stop_event=None, extra_env=None, fp_suffix=None):
         self.mode = mode
         self.cmd = cmd
+        # 只给这个子进程的环境变量（LLM 的 key / base_url / model 从这里进去）。
+        # 不写进命令行：命令行会挂在 ps 里被同机任何人看到，也会写进 run_id 指纹。
+        self.extra_env = dict(extra_env or {})
+        # 指纹补充：LLM 的 model/base_url 在这里，key 不在（换 key 不该重开账户）
+        self.fp_suffix = fp_suffix
         self.timeout_ms = int(timeout_ms)
         self.name = name or (cmd if cmd else "外部大脑（推送式）")
         self.log_path = log_path
@@ -349,8 +354,10 @@ class Brain:
     def fingerprint(self):
         """这本账属于哪个大脑。换 brain 就是换账本，别让旧成交跟新判断对账。"""
         if self.mode == "push":
-            return "push:" + (self.name or "")
-        return "cmd:%s" % (self.cmd or "")
+            base = "push:" + (self.name or "")
+        else:
+            base = "cmd:%s" % (self.cmd or "")
+        return base + ("|" + self.fp_suffix if self.fp_suffix else "")
 
     def stop(self):
         """叫停：正在等的请求立刻放行，不再等满超时。"""
@@ -385,9 +392,13 @@ class Brain:
         try:
             # 不用 shell=True：命令行里一个引号就可能变成另一条命令。
             # start_new_session 让它自成一个进程组，超时时整组杀掉，不留孤儿。
+            env = None
+            if self.extra_env:
+                env = dict(os.environ)
+                env.update(self.extra_env)
             proc = subprocess.Popen(argv, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    start_new_session=True)
+                                    start_new_session=True, env=env)
         except Exception as exc:
             return {"status": "invalid", "latency_ms": 0,
                     "error": "起不来：%s: %s" % (type(exc).__name__, exc), "raw": ""}
@@ -437,9 +448,11 @@ class Brain:
         ms = int((time.time() - started) * 1000)
         err = (box["err"] or b"").decode("utf-8", "replace").strip()
         if proc.returncode != 0:
+            # 子进程自己把原因说了，就直接用它的最后一行 ——
+            # 用户在页面上要看到"key 无效"，不是"退出码 3"。
             tail = err.splitlines()[-1] if err else ""
             return {"status": "invalid", "latency_ms": ms,
-                    "error": "退出码 %d%s" % (proc.returncode, ("：" + tail) if tail else ""),
+                    "error": tail or ("大脑进程退出码 %d，没留一句话" % proc.returncode),
                     "raw": ""}
         out = (box["out"] or b"").decode("utf-8", "replace").strip()
         if not out:

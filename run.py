@@ -36,7 +36,7 @@ if sys.version_info < MIN_PY:
 
 BOOKS = ["regime_portfolio", "donchian_atr"]   # 页面策略矩阵要看的几本账：主策略 + 对照组
 
-from tradeloupe import brain, datafeed, live, snapshot, store, watchlist  # noqa: E402
+from tradeloupe import brain, datafeed, live, settings, snapshot, store, watchlist  # noqa: E402
 from tradeloupe import strategies  # noqa: E402
 
 def _code_fingerprint():
@@ -74,7 +74,7 @@ class Runner:
     def __init__(self, db_path, symbols, strategy, base_url, poll_seconds=60,
                  offline=False, log=print, get_json=None,
                  brain_cmd=None, brain_timeout=60_000, brain_name=None, brain_warmup=0,
-                 brain_push=False):
+                 brain_push=False, brain_env=None, brain_fp=None):
         self.log = log
         self.strategy = strategy
         if brain_cmd and brain_push:
@@ -101,7 +101,9 @@ class Runner:
                 store=self.store, run_id_fn=self._config_run_id,
                 # POST 到达时按**此刻**的 watchlist 重校验：建请求时那份可能已经变了
                 watchlist_fn=lambda: list(self.watchlist),
-                stop_event=self._brain_stop)
+                stop_event=self._brain_stop,
+                # LLM 的 key/base_url/model 只给这个子进程（见 settings.llm_env）
+                extra_env=brain_env, fp_suffix=brain_fp)
             self.brain_session = brain.BrainSession(self.brain)
             brain.install(self.brain_session)
             self.strategy = "brain"
@@ -611,15 +613,20 @@ class Runner:
         self._write_ledger(led)
         if self.brain_session is not None and self.brain_session.asked_as_of:
             asked = max(self.brain_session.asked_as_of)
-            try:
-                self.store.set_meta("brain_asked:" + self._config_run_id(), asked)
-            except Exception:
-                pass          # meta 写不进去最多多问一次，不影响账
-            n_asked = len(self.brain_session.asked_as_of)
             last = self.brain._last or {}
             state = last.get("status") or "?"
             ms = last.get("latency_ms")
             got = len(last.get("decisions") or {})
+            # 只有"真答上话"的那一拍才记进 brain_asked。
+            # 否则一次 401 / 超时就把这一拍钉死了：用户改好 key 重启，系统还认为
+            # "这拍问过了"，于是干等到下一根 K 线 —— 最长 4 小时，他只会以为没生效。
+            # 同一根 K 线在同一个进程里仍然只问一次（那是内存里的 asked_as_of 管的）。
+            if state in ("ok", "partial"):
+                try:
+                    self.store.set_meta("brain_asked:" + self._config_run_id(), asked)
+                except Exception:
+                    pass      # meta 写不进去最多多问一次，不影响账
+            n_asked = len(self.brain_session.asked_as_of)
             if state in ("ok", "partial"):
                 text = "问大脑：%s · %d 条可用 · %s%s" % (
                     state, got, ("%.1fs" % (ms / 1000.0)) if ms else "—",
@@ -995,11 +1002,28 @@ def main(argv=None):
         return 2
     # 两个参数说的是同一件事，单位不同。毫秒优先（新的那个更精确）。
     if args.brain_timeout_ms is not None:
-        brain_timeout_ms = int(args.brain_timeout_ms)
+        cli_timeout_ms = int(args.brain_timeout_ms)
     elif args.brain_timeout is not None:
-        brain_timeout_ms = int(args.brain_timeout * 1000)
+        cli_timeout_ms = int(args.brain_timeout * 1000)
     else:
-        brain_timeout_ms = 60_000
+        cli_timeout_ms = None
+
+    # 判断从哪来：命令行 > data/brain_settings.json > 内置策略。
+    # 用户在页面里存了 LLM，命令行却带 --brain-cmd —— 以命令行为准，并明说一句，
+    # 免得"我明明在页面里配了，怎么没生效"。
+    saved = settings.load()
+    resolved = settings.resolve(cli_cmd=args.brain_cmd, cli_push=args.brain_push,
+                                cli_timeout_ms=cli_timeout_ms, cli_name=args.brain_name,
+                                data=saved)
+    brain_timeout_ms = resolved["timeout_ms"]
+    if resolved["note"]:
+        print("  提示：" + resolved["note"])
+    # /api/settings 要能回答"现在跑的是哪个"：命令行给的也要算进去
+    running_data = saved if resolved["source"] in ("file", "builtin") else {
+        "brain": {"kind": resolved["kind"], "cmd": resolved["cmd"] or "",
+                  "name": resolved["name"] or ""}}
+    effective_desc = settings.describe_resolved(resolved)
+    effective_fp = settings.fingerprint(running_data)
 
     port, warning = live.bind_or_explain(args.host, args.port)
     if port is None:
@@ -1016,10 +1040,10 @@ def main(argv=None):
     try:
         runner = Runner(args.db, args.symbols, args.strategy, args.base_url,
                         poll_seconds=args.poll, offline=args.offline,
-                        brain_cmd=args.brain_cmd,
+                        brain_cmd=resolved["cmd"], brain_push=resolved["push"],
                         brain_timeout=brain_timeout_ms,
-                        brain_name=args.brain_name, brain_warmup=args.brain_warmup,
-                        brain_push=args.brain_push)
+                        brain_name=resolved["name"], brain_warmup=args.brain_warmup,
+                        brain_env=resolved["env"], brain_fp=resolved["fp"])
     except watchlist.WatchlistError as exc:
         print(f"  标的列表有问题：{exc}")
         return 2
@@ -1028,9 +1052,10 @@ def main(argv=None):
 
     print(f"  数据库：{args.db}")
     if runner.brain is not None:
-        print(f"  大脑  ：外部（{runner.brain.name}）· {runner.brain.mode}"
+        print(f"  大脑  ：{runner.brain.name} · {runner.brain.mode}"
               f" · 超时 {brain_timeout_ms / 1000:g}s · 预热 {args.brain_warmup} 根")
         print("          它只出判断（进/出/不动 + 止损 + 理由），钱和风控仍由系统管。")
+        print("          在页面上点「⚙ 大脑设置」可以换供应商 / 换模型，保存后重启生效。")
     else:
         print(f"  策略  ：{args.strategy}（纸面，1x 现货只做多）")
     print(f"  标的  ：{', '.join(runner.watchlist)} · 4h")
@@ -1071,7 +1096,10 @@ def main(argv=None):
                              set_symbols_fn=runner.apply_symbols,
                              activity_fn=runner.activity,
                              brain_context_fn=runner.brain_context,
-                             brain_decision_fn=runner.brain_decision)
+                             brain_decision_fn=runner.brain_decision,
+                             settings_fn=lambda: settings.api_get(
+                                 effective=effective_desc, effective_fp=effective_fp),
+                             set_settings_fn=settings.api_post)
     server.start()
     # 先起页面再跑第一拍：推送式大脑的第一次判断要等 agent 来交，
     # 如果先跑 cycle，HTTP 还没监听，agent 根本连不上 —— 只能干等到超时。

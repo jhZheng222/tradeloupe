@@ -536,6 +536,40 @@ footer{max-width:1560px;padding-left:20px;padding-right:20px;margin-left:auto;ma
   details.hist{margin-left:14px;margin-right:14px}
 }
 
+/* ---------- 大脑设置（页面里配供应商 / 模型 / key，保存后重启生效） ---------- */
+#brainCfg{display:none;align-items:center;gap:5px;font-size:12px;padding:3px 10px}
+body.can-cfg #brainCfg{display:inline-flex}
+.modal{position:fixed;inset:0;z-index:80;display:flex;align-items:center;justify-content:center;
+  padding:20px;background:rgba(3,6,10,.72)}
+.modal[hidden]{display:none}
+.modalbox{width:min(640px,100%);max-height:calc(100vh - 48px);overflow:auto;
+  background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line2);
+  border-radius:14px;box-shadow:0 24px 64px rgba(0,0,0,.65)}
+.modalhead{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line)}
+.modalhead b{font-size:14px;letter-spacing:.04em}
+.modalhead .x{margin-left:auto;background:none;border:0;color:var(--muted);font-size:20px;
+  line-height:1;cursor:pointer}
+.modalhead .x:hover{color:var(--ink)}
+.modalbody{padding:14px 18px;display:flex;flex-direction:column;gap:13px}
+.modalbody .k{margin:0}
+.cfgkind{display:flex;flex-direction:column;gap:8px}
+.cfgkind label{display:flex;gap:9px;align-items:flex-start;font-size:13px;color:var(--ink2);
+  cursor:pointer;line-height:1.5}
+.cfgkind input[type=radio]{margin-top:3px;accent-color:var(--c-brain)}
+.cfgkind em{font-style:normal;color:var(--muted);font-size:12px}
+.cfgbox{display:flex;flex-direction:column;gap:9px;padding:11px 13px;border:1px solid var(--line);
+  border-radius:10px;background:rgba(255,255,255,.015)}
+.cfgbox[hidden]{display:none}
+.cfgfield{display:flex;flex-direction:column;gap:4px}
+.cfgfield span{font-size:12px;color:var(--muted)}
+.cfgfield input{width:100%}
+.cfgfield input[type=checkbox]{width:auto}
+.cfginline{display:flex;gap:10px;align-items:center}
+.modalfoot{display:flex;gap:10px;align-items:center;padding:12px 18px;border-top:1px solid var(--line)}
+.cfgmsg{margin-left:auto;font-size:12.5px;color:var(--muted);text-align:right;line-height:1.5}
+.cfgmsg.ok{color:var(--good)}
+.cfgmsg.bad{color:var(--bad)}
+
 </style>
 </head>
 <body>
@@ -555,7 +589,8 @@ footer{max-width:1560px;padding-left:20px;padding-right:20px;margin-left:auto;ma
     <div class="topbar2">
       <span class="runtime"><span class="run-dot"></span><span id="runtimeLabel">已连接</span> <b id="runtime">—</b></span>
       <span class="capsule" id="capsule">等待第一拍…</span>
-      <span class="pill" id="vertag">v1.9 · 可插拔大脑</span>
+      <span class="pill" id="vertag">v1.9.1 · 可配置大脑</span>
+      <button class="btn" id="brainCfg" title="配判断从哪来：内置 / 外部命令 / 推送式 / LLM">⚙ 大脑设置</button>
       <span id="gen" class="note" style="margin:0"></span>
       <span class="clocks">
         <div><span class="k">上次扫描</span><b class="num" id="lastScanAgo">—</b></div>
@@ -728,6 +763,64 @@ footer{max-width:1560px;padding-left:20px;padding-right:20px;margin-left:auto;ma
 </main>
 
 <div class="tip" id="tip"></div>
+<div class="modal" id="cfgModal" hidden>
+  <div class="modalbox" role="dialog" aria-modal="true" aria-labelledby="cfgTitle">
+    <div class="modalhead">
+      <b id="cfgTitle">大脑设置</b>
+      <span class="note" style="margin:0">判断从哪来 · 保存后重启生效</span>
+      <button class="x" id="cfgClose" title="关闭">×</button>
+    </div>
+    <div class="modalbody">
+      <div class="cfgbox" style="padding:9px 12px">
+        <div class="note" id="cfgNow" style="margin:0">现在跑的是：—</div>
+      </div>
+      <div>
+        <div class="k">判断来自</div>
+        <div class="cfgkind" id="cfgKinds">
+          <label><input type="radio" name="cfgkind" value="builtin">
+            <span>内置策略 <em>· 本地规则，不连外部，离线也能跑</em></span></label>
+          <label><input type="radio" name="cfgkind" value="llm">
+            <span>LLM 供应商 <em>· DeepSeek 等 OpenAI 兼容接口，key 只存在本机</em></span></label>
+          <label><input type="radio" name="cfgkind" value="cmd">
+            <span>外部命令 <em>· 每根 K 线起一个子进程，stdin 喂全景、stdout 收判断</em></span></label>
+          <label><input type="radio" name="cfgkind" value="push">
+            <span>推送式 <em>· 你自己长驻的 agent 来取 GET /api/brain/context、交回判断</em></span></label>
+        </div>
+      </div>
+
+      <div class="cfgbox" id="cfgLlmBox" hidden>
+        <div class="cfgfield"><span>接口地址（OpenAI 兼容）</span>
+          <input class="inp" id="cfgBaseUrl" placeholder="https://api.deepseek.com/v1" autocomplete="off" spellcheck="false"></div>
+        <div class="cfgfield"><span>模型名</span>
+          <input class="inp" id="cfgModel" placeholder="deepseek-chat" autocomplete="off" spellcheck="false"></div>
+        <div class="cfgfield"><span>API Key（只写进本机 data/brain_settings.json，权限 0600）</span>
+          <input class="inp" id="cfgKey" type="password" placeholder="sk-…" autocomplete="new-password" spellcheck="false"></div>
+        <div class="cfginline" id="cfgKeyClearRow" hidden>
+          <label class="note" style="margin:0;display:flex;gap:7px;align-items:center">
+            <input type="checkbox" id="cfgClearKey"> 清除已保存的 key</label>
+        </div>
+      </div>
+
+      <div class="cfgbox" id="cfgCmdBox" hidden>
+        <div class="cfgfield"><span>命令（系统去问它）</span>
+          <input class="inp" id="cfgCmd" placeholder="python3 examples/brain_echo.py" autocomplete="off" spellcheck="false"></div>
+      </div>
+
+      <div class="cfgbox" id="cfgPushBox" hidden>
+        <div class="note" style="margin:0">保存后用 <code>GET /api/brain/context</code> 取这一拍，
+          再 <code>POST /api/brain/decision</code> 交回来。超时算不动手，不补单。</div>
+      </div>
+
+      <div class="cfgfield" style="max-width:260px"><span>等大脑回话（秒，1 ~ 600）</span>
+        <input class="inp" id="cfgTimeout" type="number" min="1" max="600" step="1" value="60"></div>
+    </div>
+    <div class="modalfoot">
+      <button class="btn" id="cfgSave">保存</button>
+      <button class="btn" id="cfgCancel">取消</button>
+      <div class="cfgmsg" id="cfgMsg"></div>
+    </div>
+  </div>
+</div>
 <script id="payload" type="application/json">__DATA_JSON__</script>
 <script>
 let DATA = JSON.parse(document.getElementById("payload").textContent || "null");
@@ -2445,12 +2538,136 @@ async function boot(){
   try{ await loadState(); await loadSymbols(); }
   catch(e){ showFatal("连不上本地后台", "确认 python3 run.py 正在运行，然后刷新这个页面"); }
   bindPicker();
+  document.body.classList.add('can-cfg');   // 只有连上本地后台才给「大脑设置」入口
   await pollStatus();
   await pollActivity();
   setInterval(pollStatus, 5000);
   setInterval(pollActivity, 1500);
   setInterval(tickClock, 1000);
 }
+/* ================= 大脑设置（页面里配供应商 / 模型 / key，保存后重启生效） ================= */
+/* key 只往本地 /api/settings 送一次，页面不存、不回显；读回来只有"有没有 + 尾号"。 */
+let cfgBusy = false;
+
+function cfgMsg(text, kind){
+  const el = document.getElementById('cfgMsg');
+  if(!el) return;
+  el.className = 'cfgmsg' + (kind ? ' ' + kind : '');
+  el.textContent = text || '';
+}
+
+function cfgShowBoxes(kind){
+  const llm = document.getElementById('cfgLlmBox');
+  const cmd = document.getElementById('cfgCmdBox');
+  const push = document.getElementById('cfgPushBox');
+  if(llm) llm.hidden = (kind !== 'llm');
+  if(cmd) cmd.hidden = (kind !== 'cmd');
+  if(push) push.hidden = (kind !== 'push');
+}
+
+function cfgCurrentKind(){
+  const el = document.querySelector('input[name=cfgkind]:checked');
+  return el ? el.value : 'builtin';
+}
+
+function fillCfg(obj){
+  const b = (obj && obj.brain) || {};
+  const kind = b.kind || 'builtin';
+  document.querySelectorAll('input[name=cfgkind]').forEach(el => { el.checked = (el.value === kind); });
+  const now = document.getElementById('cfgNow');
+  if(now){
+    const eff = obj && obj.effective;
+    now.textContent = '现在跑的是：' + (eff || '未知')
+      + ((obj && obj.restart_required) ? ' · 有改动还没生效，重启后才是新的' : '');
+  }
+  const llm = b.llm || {};
+  const q = id => document.getElementById(id);
+  if(q('cfgBaseUrl')) q('cfgBaseUrl').value = llm.base_url || '';
+  if(q('cfgModel')) q('cfgModel').value = llm.model || '';
+  if(q('cfgKey')){
+    q('cfgKey').value = '';
+    q('cfgKey').placeholder = llm.has_key
+      ? ('已保存 · 尾号 ' + (llm.key_tail || '') + '，留空不改')
+      : 'sk-…';
+  }
+  if(q('cfgKeyClearRow')) q('cfgKeyClearRow').hidden = !llm.has_key;
+  if(q('cfgClearKey')) q('cfgClearKey').checked = false;
+  if(q('cfgCmd')) q('cfgCmd').value = b.cmd || '';
+  if(q('cfgTimeout')) q('cfgTimeout').value = Math.round((b.timeout_ms || 60000) / 1000);
+  cfgShowBoxes(kind);
+}
+
+async function openBrainCfg(){
+  const modal = document.getElementById('cfgModal');
+  if(!modal) return;
+  modal.hidden = false;
+  cfgMsg('正在读取当前设置…');
+  try{
+    const r = await fetch('/api/settings', {cache: 'no-store'});
+    const obj = await r.json().catch(() => null);
+    if(!r.ok || !obj){ cfgMsg('读不到设置，稍后再试', 'bad'); return; }
+    fillCfg(obj);
+    cfgMsg('');
+  }catch(e){
+    cfgMsg('连不上本地后台，设置读不出来', 'bad');
+  }
+}
+
+async function saveBrainCfg(){
+  if(cfgBusy) return;
+  const kind = cfgCurrentKind();
+  const q = id => document.getElementById(id);
+  const sec = Number((q('cfgTimeout') && q('cfgTimeout').value) || 60);
+  const body = {brain: {kind: kind, timeout_ms: Math.round(sec * 1000)}};
+  if(kind === 'cmd') body.brain.cmd = (q('cfgCmd').value || '').trim();
+  if(kind === 'llm'){
+    body.brain.llm = {base_url: (q('cfgBaseUrl').value || '').trim(),
+                      model: (q('cfgModel').value || '').trim()};
+    const k = (q('cfgKey').value || '').trim();
+    if(k) body.brain.llm.api_key = k;                 // 空＝不改
+    if(q('cfgClearKey').checked) body.brain.llm.clear_key = true;
+  }
+  cfgBusy = true;
+  cfgMsg('正在保存…');
+  try{
+    const r = await fetch('/api/settings', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body)
+    });
+    const obj = await r.json().catch(() => null);
+    if(r.ok){
+      fillCfg(obj || {});
+      cfgMsg((obj && obj.message) || '已保存，重启后生效', 'ok');
+      if(q('cfgKey')) q('cfgKey').value = '';
+    } else {
+      cfgMsg((obj && (obj.error || obj.hint)) || '没保存成功，改一下再试', 'bad');
+    }
+  }catch(e){
+    cfgMsg('连不上后台（进程可能刚停），这次没保存', 'bad');
+  }finally{
+    cfgBusy = false;
+  }
+}
+
+function bindBrainCfg(){
+  const btn = document.getElementById('brainCfg');
+  if(!btn) return;
+  btn.onclick = openBrainCfg;
+  const q = id => document.getElementById(id);
+  const close = () => { q('cfgModal').hidden = true; };
+  if(q('cfgClose')) q('cfgClose').onclick = close;
+  if(q('cfgCancel')) q('cfgCancel').onclick = close;
+  if(q('cfgSave')) q('cfgSave').onclick = saveBrainCfg;
+  if(q('cfgModal')) q('cfgModal').onclick = e => { if(e.target && e.target.id === 'cfgModal') close(); };
+  document.querySelectorAll('input[name=cfgkind]').forEach(el => {
+    el.onchange = () => cfgShowBoxes(cfgCurrentKind());
+  });
+  document.addEventListener('keydown', e => {
+    if(e.key === 'Escape'){ const m = q('cfgModal'); if(m && !m.hidden) m.hidden = true; }
+  });
+}
+bindBrainCfg();
+
 boot();
 </script>
 </body>

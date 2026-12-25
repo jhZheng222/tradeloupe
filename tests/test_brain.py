@@ -336,11 +336,17 @@ class BrainCmdTest(unittest.TestCase):
         self.assertIn("什么都没输出", res["error"])
 
     def test_nonzero_exit(self):
+        """子进程自己说了原因，就用它那句话：页面上要看到"为什么"，不是"退出码 3"。"""
         b = self._brain("import sys\nsys.stderr.write('我崩了\\n')\nsys.exit(3)\n")
         res = b.ask(brain.build_context(11000, {"AAAUSDT": _bars()}))
         self.assertEqual(res["status"], "invalid")
-        self.assertIn("3", res["error"])
-        self.assertIn("我崩了", res["error"])
+        self.assertEqual(res["error"], "我崩了")
+
+    def test_nonzero_exit_without_a_word(self):
+        b = self._brain("import sys\nsys.exit(7)\n")
+        res = b.ask(brain.build_context(11000, {"AAAUSDT": _bars()}))
+        self.assertEqual(res["status"], "invalid")
+        self.assertIn("7", res["error"], "一句解释都没有时，退出码是唯一的线索")
 
     def test_command_is_argv_not_shell(self):
         """不用 shell=True：带空格的参数是一个参数，不是两条命令。"""
