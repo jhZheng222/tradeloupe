@@ -280,7 +280,7 @@ def count_trades(conn, symbol=None):
 
 _REJECTED = ("already_in_position", "no_stop_distance",
              "nothing_to_add", "add_rejected")   # 规则不允许
-_LOST = ("slot_taken", "too_small")                        # 允许，但仓位/现金没抢到
+_LOST = ("slot_taken", "too_small", "open_risk_full")   # 允许，但仓位/现金/组合风险没抢到
 _CANCELLED = ("unfilled", "no_bar", "duplicate", "pending_at_end",
               "no_position")   # 订单没成立（no_position：加仓单排到下一拍，仓位已经没了）
 

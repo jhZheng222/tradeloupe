@@ -21,6 +21,7 @@ DEFAULTS = {
     "risk_pct": 1.0,               # 每笔最多亏净值百分之几（止损打到就亏这么多）
     "max_position_pct": 20.0,      # 单个标的的市值上限（占净值）
     "max_total_exposure_pct": 80.0,  # 全部持仓市值上限 → 现金永远 ≥20%（缓冲）
+    "max_open_risk_pct": 5.0,      # 所有持仓的止损风险之和上限（组合级，v1.18）
     "max_positions": 0,            # 同时最多几个仓位；0 = 跟随观察池数量
     "max_adds": 2,                 # 每个仓位最多加几次（只给盈利且止损已抬到成本之上的仓）
     "min_order_pct": 0.5,          # 单笔低于净值这个比例就不下单（省手续费）
@@ -29,11 +30,21 @@ DEFAULTS = {
 
 MAX_SYMBOLS_CAP = 50
 
+# 哪些参数"改了就是另一本账"：它们决定买多少、什么时候买，成交会不一样。
+# 只有这些进 run_id 的 policy 指纹；改观察池上限（max_symbols）不该换账本 ——
+# 那只是"我最多看几个"，不是"我怎么下单"。
+# max_positions 也算账本型：它决定"最多能同时拿几个仓"，改成交不等于改显示。
+LEDGER_KEYS = ("sizing", "risk_pct", "max_position_pct", "max_total_exposure_pct",
+               "max_open_risk_pct", "max_positions", "max_adds", "min_order_pct")
+# 展示型/容量型：只影响看得到多少、看得到什么，不改变已有成交。
+DISPLAY_KEYS = ("max_symbols",)
+
 # 每项的合法区间 + 一句人话。页面直接拿它做提示与校验，不另写一份。
 RANGES = {
     "risk_pct": (0.05, 5.0, "每笔最多亏净值的百分比"),
     "max_position_pct": (1.0, 100.0, "单个标的占净值上限"),
     "max_total_exposure_pct": (10.0, 100.0, "全部持仓占净值上限（剩下的就是现金缓冲）"),
+    "max_open_risk_pct": (0.5, 20.0, "所有持仓的止损风险合计上限（组合级）"),
     "max_positions": (0, MAX_SYMBOLS_CAP, "同时最多持仓数，0 = 跟随观察池"),
     "max_adds": (0, 5, "每个仓位最多加几次"),
     "min_order_pct": (0.0, 5.0, "单笔低于净值的这个比例就不下单"),
@@ -128,10 +139,14 @@ def save(patch, path=CONFIG_PATH):
 
 
 def fingerprint(policy):
-    """进 run_id：参数一变就是另一本账（旧账保留，不是删除）。"""
+    """进 run_id：**账本型**参数一变就是另一本账（旧账保留，不是删除）。
+
+    v1.18 起只算 `LEDGER_KEYS`：改 `max_symbols`（观察池上限）不再换账本。
+    换观察池的**标的清单**仍然换账本（`symbols` 在 run_id 里另算），因为那换的是
+    "哪些东西会被买"，跟"最多看几个"不是一回事。
+    """
     p = policy or DEFAULTS
-    keys = ("sizing",) + tuple(RANGES)
-    return "|".join("%s=%s" % (k, p.get(k)) for k in keys)
+    return "|".join("%s=%s" % (k, p.get(k)) for k in LEDGER_KEYS)
 
 
 def summary(policy):
@@ -142,9 +157,10 @@ def summary(policy):
     if p["sizing"] == "full":
         return "单标的全押（仅对照用，风险极高）。"
     return ("每笔最多亏净值 %.2f%%（按止损距离反推数量）· 单仓 ≤%g%% · "
-            "总敞口 ≤%g%%（现金至少留 %g%%）· 每仓最多加 %d 次"
+            "总敞口 ≤%g%%（现金至少留 %g%%）· 全部仓位合计最多亏 %g%% · 每仓最多加 %d 次"
             % (p["risk_pct"], p["max_position_pct"], p["max_total_exposure_pct"],
-               100 - p["max_total_exposure_pct"], p["max_adds"]))
+               100 - p["max_total_exposure_pct"],
+               p.get("max_open_risk_pct", DEFAULTS["max_open_risk_pct"]), p["max_adds"]))
 
 
 def as_fractions(policy):
@@ -155,6 +171,7 @@ def as_fractions(policy):
         "risk": p["risk_pct"] / 100.0,
         "max_position": p["max_position_pct"] / 100.0,
         "max_exposure": p["max_total_exposure_pct"] / 100.0,
+        "max_open_risk": p.get("max_open_risk_pct", DEFAULTS["max_open_risk_pct"]) / 100.0,
         "max_positions": int(p["max_positions"]),
         "max_adds": int(p["max_adds"]),
         "min_order": p["min_order_pct"] / 100.0,

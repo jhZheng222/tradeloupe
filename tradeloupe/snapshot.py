@@ -452,7 +452,10 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
         # "这笔最多还亏多少"：止损打到时的亏损。止损被抬到成本之上时这个式子是负数，
         # 那不是"最多亏 -291 元"（页面会照直印出来），而是"止损打掉反而锁住了盈利"：
         # 风险额只认 ≥0，锁住的利润单独给一个数，页面按它换话术。
-        risk = (row.get("qty") * (row.get("cost") / row.get("qty") - row.get("stop"))
+        # 口径与账户级 open_risk 一致：qty ×（买入价 − 止损价），**不含买入费**。
+        # 用 cost/qty 会把这笔的买入费算进"最多还亏多少"，于是持仓表那一行
+        # 和资金条"未平仓风险 X / 上限 Y"加起来对不上（同一页两个数打架）。
+        risk = (row.get("qty") * ((row.get("entry_px") or 0.0) - (row.get("stop") or 0.0))
                 if row.get("qty") else 0.0)
         row["risk_amount"] = round(max(0.0, risk), 2)
         row["locked_profit"] = round(max(0.0, -risk), 2)
@@ -510,6 +513,10 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
         "policy_raw": dict(policy) if policy is not None else None,
         # 现金缓冲：净值的百分之几还是现金。risk 模式下这就是"永远有钱"那条线
         "cash_buffer_pct": round((cash_now / equity * 100), 2) if equity else None,
+        # 组合级未平仓风险（v1.18 第 2 步）：全部持仓真打到止损合计亏多少 / 上限多少。
+        # 页面资金条那一格直接读这两个数，不自己把 risk_amount 加一遍 —— 页面不算账。
+        "open_risk": round(acc.get("open_risk") or 0.0, 2),
+        "open_risk_cap": round(acc.get("open_risk_cap") or 0.0, 2),
         "adds": len(acc.get("adds") or []),
         "open_at_end": m["open_at_end"],
         "equity": eq,
