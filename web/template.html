@@ -387,6 +387,27 @@ header.top{backdrop-filter:blur(12px);background:linear-gradient(180deg,rgba(6,9
 .topstats .ts.bal b{font-size:26px}
 .topstats .ts.trd b{font-size:20px}
 .topstats .ts.wl b{font-size:17px}
+/* 首屏资金条：钱是主角，一进页面就看到 5 个数字，不用往下滚。
+   窄屏自动折成两列，净值单独占一行 —— 手机宽度也在第一屏。 */
+.money{grid-column:1/-1;display:grid;grid-template-columns:minmax(160px,1.3fr) repeat(4,minmax(0,1fr)) minmax(96px,.75fr);
+  gap:0 16px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:6px 0 7px}
+.money .mx{display:flex;flex-direction:column;gap:0;min-width:0}
+.money .mx .k{font-size:10px;letter-spacing:.03em;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.money .mx .k i{font-style:normal;color:rgba(139,149,161,.72)}
+.money .mx b{font-family:var(--mono);font-variant-numeric:tabular-nums;font-weight:600;
+  font-size:17px;line-height:1.2;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.money .mx.net b{font-size:25px}
+.money .mx .n{font-size:10.5px;color:rgba(139,149,161,.9);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:1000px){
+  .money{grid-template-columns:1fr 1fr 1fr;gap:6px 12px}
+  .money .mx.net{grid-column:1/-1}
+  .money .mx.net b{font-size:23px}
+}
+@media (max-width:640px){
+  .money{grid-template-columns:1fr 1fr}
+  .money .mx b{font-size:15px}
+  .money .mx.net b{font-size:22px}
+}
 .topbar2{grid-column:1/-1;display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;border-top:1px dashed var(--line);padding-top:7px}
 .runtime{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);white-space:nowrap}
 .runtime b{font-family:var(--mono);font-size:13px;color:var(--ink);font-variant-numeric:tabular-nums}
@@ -606,15 +627,21 @@ body.can-cfg #brainCfg{display:inline-flex}
       <div class="tag">纸面交易运行台 · 6 个器官 · log first · 4h · 只做多</div>
     </div>
     <div class="heart" id="statuscard"></div>
-    <div class="topstats">
-      <div class="ts bal"><span class="k">余额</span><b id="topBalance">—</b></div>
-      <div class="ts trd"><span class="k">交易</span><b id="topTrades">—</b></div>
-      <div class="ts wl"><span class="k">胜 / 负</span><b><span class="up" id="topWins">—</span> / <span class="down" id="topLosses">—</span></b></div>
+    <div class="money" id="money">
+      <div class="mx net"><span class="k">账户净值 <i>（含持仓估值）</i></span>
+        <b id="topBalance">—</b><span class="n" id="topNetNote">现金 + 持仓，不全是现金</span></div>
+      <div class="mx"><span class="k">可用现金</span><b id="topCash">—</b><span class="n" id="topCashNote">还没买成仓位的钱</span></div>
+      <div class="mx"><span class="k">持仓市值</span><b id="topPos">—</b><span class="n" id="topPosNote">按最新收盘估</span></div>
+      <div class="mx"><span class="k">浮动盈亏 <i>（没卖）</i></span><b id="topFloat">—</b><span class="n" id="topFloatNote">空仓时不计</span></div>
+      <div class="mx"><span class="k">已落袋 <i>（真卖了）</i></span><b id="topReal">—</b><span class="n" id="topRealNote">只算平掉的</span></div>
+      <div class="mx"><span class="k">已平仓 · 胜 / 负</span>
+        <b><span id="topTrades">—</span> <span class="up" id="topWins">—</span>/<span class="down" id="topLosses">—</span></b>
+        <span class="n">期末估值那笔不算</span></div>
     </div>
     <div class="topbar2">
       <span class="runtime"><span class="run-dot"></span><span id="runtimeLabel">已连接</span> <b id="runtime">—</b></span>
       <span class="capsule" id="capsule">等待第一拍…</span>
-      <span class="pill" id="vertag">v1.10 · 交易损益</span>
+      <span class="pill" id="vertag">v1.11 · 资金首屏</span>
       <button class="btn" id="brainCfg" title="配判断从哪来：内置 / 外部命令 / 推送式 / LLM">⚙ 大脑设置</button>
       <span id="gen" class="note" style="margin:0"></span>
       <span class="clocks">
@@ -1154,19 +1181,28 @@ function brainIdentity(){
 }
 
 /* ================= 顶栏大数字 + RESULT 条 ================= */
+function moneyTone(el, v){
+  // 浮动盈亏 / 已落袋 才有红绿；现金和市值不带颜色（它们不是"赚了还是亏了"）
+  if(!el) return;
+  el.classList.remove('up','down');
+  if(v == null || !isFinite(v) || v === 0) return;
+  el.classList.add(v > 0 ? 'up' : 'down');
+}
+
 function renderTop(){
   const a = DATA && DATA.account;
   const s = DATA ? (DATA.symbols[current] || DATA.symbols[Object.keys(DATA.symbols)[0]]) : null;
-  let final = null, trades = null, wr = null, wins = null, losses = null;
+  let net = null, trades = null, wr = null, wins = null, losses = null;
   if(a){
     // 顶栏只显示"你能拿得出的钱"和"真的结账过的交易"：
     // 净值 = 现金 + 持仓市值；期末按收盘估值的那笔不算成交，也不进胜负。
-    final = (a.equity_now != null ? a.equity_now : a.final);
+    net = (a.equity_now != null ? a.equity_now : a.final);
     trades = (a.realized_count != null ? a.realized_count : a.trades);
     if(a.realized_count != null){ wins = a.realized_wins; losses = a.realized_losses; }
     else { wr = a.win_rate; }
-  } else if(s && s.metrics){ final = s.metrics.final; trades = s.metrics.trades; wr = s.metrics.win_rate; }
-  setText('topBalance', final==null ? "—" : "$" + Number(final).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}));
+  } else if(s && s.metrics){ net = s.metrics.final; trades = s.metrics.trades; wr = s.metrics.win_rate; }
+
+  setText('topBalance', px2(net));
   setText('topTrades', trades==null ? "—" : String(trades));
   if(wins==null && trades!=null && wr!=null){
     wins = Math.round(trades * wr);
@@ -1174,6 +1210,33 @@ function renderTop(){
   }
   if(wins!=null){ setText('topWins', String(wins)); setText('topLosses', String(losses==null?0:losses)); }
   else { setText('topWins', "—"); setText('topLosses', "—"); }
+
+  // 其余四个数：同一个 account，页面不另算一遍
+  const held = (a && a.open_positions) || [];
+  const cash = a ? a.cash : null;
+  const posv = a ? a.positions_value : null;
+  const unreal = a ? a.unrealized_pnl : null;
+  const real = a ? a.realized_pnl : null;
+  const hasUnreal = held.length > 0 && unreal != null;
+
+  setText('topCash', cash==null ? "—" : px2(cash));
+  setText('topCashNote', cash==null ? "—"
+    : "占净值 " + ((net ? (cash/net*100) : 0).toFixed(0)) + "% · 还没买成仓位的钱");
+  setText('topPos', posv==null ? "—" : px2(posv));
+  setText('topPosNote', posv==null ? "—"
+    : (held.length ? held.length + " 个标的按最新收盘估" : "此刻空仓，钱全在现金里"));
+  setText('topFloat', !hasUnreal ? "—" : signedMoney(unreal));
+  setText('topFloatNote', !hasUnreal ? "空仓，没有浮动盈亏"
+    : fmtSigned(a.unrealized_pct||0) + " · 未扣将来卖出的手续费");
+  setText('topReal', real==null ? "—" : signedMoney(real));
+  setText('topRealNote', real==null ? "—"
+    : "已平 " + (a.realized_count||0) + " 笔 · " + (a.realized_wins||0) + " 胜 / " + (a.realized_losses||0) + " 负");
+  setText('topNetNote', net==null || cash==null ? "现金 + 持仓，不全是现金"
+    : (posv ? "现金 " + px2(cash) + " + 持仓 " + px2(posv) : "全在现金里"));
+
+  moneyTone(document.getElementById('topFloat'), hasUnreal ? unreal : null);
+  moneyTone(document.getElementById('topReal'), real);
+  moneyTone(document.getElementById('topBalance'), (a && a.initial) ? Number(net||0) - Number(a.initial) : null);
 }
 
 function renderResult(){
@@ -1289,9 +1352,11 @@ function organFacts(){
   const posCount = (LIVE_STATUS && LIVE_STATUS.positions)
     ? Object.keys(LIVE_STATUS.positions).filter(k=>LIVE_STATUS.positions[k].has_position).length : null;
   const rs = d.risk_state;
+  const LI = lineInfo(d);
   const nowSig = d.has_position
-    ? (d.exit_line!=null ? "持仓中：看离场线 " + px2(d.exit_line) : "持仓中")
-    : d.signal ? "触发成立：收盘过了前 20 根最高" : "未触发：还没突破";
+    ? (LI.key != null ? "持仓中：看止损线 " + px2(LI.key) : "持仓中：离场听大脑的")
+    : d.signal ? (LI.key != null ? "触发成立：收盘过了前 20 根最高" : "触发成立：大脑给了买入")
+    : (LI.key != null ? "未触发：还没突破" : "未触发：大脑没给买入");
 
   let brainNum, brainUnit, brainLabel, brainNow, brainState, brainLight;
   if(B){
@@ -1335,6 +1400,7 @@ function organFacts(){
                    + (f && f.blocked ? "（拦下 " + f.blocked + " 次）" : "")),
       now: rs==="blocked" ? "拦下：" + (d.risk_note||d.risk_code||"")
          : rs==="pass" ? "通过：两条规则都没拦，等下一根开盘"
+         : d.has_position ? "已持仓，这根不重复买入"
          : "无事可做：这根没有买入信号",
       state: rs==="blocked" ? "拦下" : rs==="pass" ? "通过" : "无事",
       light: rs==="pass" ? "ok" : rs==="blocked" ? "bad" : "none"
@@ -1499,15 +1565,39 @@ function renderTabs(){
   document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{ current=b.dataset.sym; render(); });
 }
 
+/* 关键线（止损/离场线、触发线）到底有没有？
+   内置 Donchian 才有 low10/upper；换成大脑（brain_echo、LLM、外部命令）时这些字段是 null，
+   硬套就会出现"离场线 — · 还差 Infinity 百分比"、"20 根最高 —"这种穿帮。
+   所以一律先问"有没有这条线"，再决定说什么话。 */
+function lineInfo(d){
+  if(!d) return {hasPos:false, key:null, kind:"none"};
+  const hasPos = !!d.has_position;
+  if(hasPos){
+    const v = (d.exit_line != null) ? d.exit_line : (d.stop != null ? Number(d.stop) : null);
+    return {hasPos:true, key:(isFinite(v) ? v : null), kind:(d.exit_line != null ? "channel" : "none")};
+  }
+  const u = (d.upper != null) ? d.upper : null;
+  return {hasPos:false, key:(isFinite(u) ? u : null), kind:(u != null ? "channel" : "none")};
+}
+
+/* 收盘离关键线还差多少（%）。线没有就返回 null —— 绝不给 Infinity / NaN。 */
+function lineGapPct(d, key){
+  if(!d || key == null || !d.close) return null;
+  const g = (d.close - key) / key * 100;
+  return isFinite(g) ? g : null;
+}
+
 function renderFocus(){
   const s = DATA.symbols[current], d = s.last_decision;
   const has = d.has_position;
-  const lineV = has ? d.exit_line : d.upper;
+  const LI = lineInfo(d);
+  const lineV = LI.key;
+  const lineGap = lineGapPct(d, lineV);
   const stateTxt = has ? "持仓中" : (d.signal ? "信号成立 · 待成交" : "空仓观察");
   const stateCls = has ? "hold" : (d.risk_state==="blocked" ? "warn" : (d.signal ? "warn" : "flat"));
 
   let gauge = "";
-  if(lineV && d.close){
+  if(lineV != null && d.close){
     const span = 0.05;
     const posPx = clamp(50 + ((d.close-lineV)/lineV)/span*50, 6, 94);
     const lb = has ? "离场线" : "触发线";
@@ -1547,13 +1637,17 @@ function renderFocus(){
     </div>
     ${judge}
     <div class="fgrid">
-      <div class="fcell"><div class="k">${has?"离场线（前 10 根最低）":"触发线（前 20 根最高）"}</div>
-        <div class="v">${px2(lineV)}</div>
+      <div class="fcell"><div class="k">${has
+          ? (LI.kind==="channel" ? "止损线（前 10 根最低）" : "止损 / 离场线")
+          : (LI.kind==="channel" ? "触发线（前 20 根最高）" : "触发条件")}</div>
+        <div class="v">${lineV != null ? px2(lineV) : "—"}</div>
         <div class="sub">${has
-          ? "跌破就平仓，还差 " + Math.abs((d.close-d.exit_line)/d.exit_line*100).toFixed(2) + "%"
-          : (d.gap_pct==null ? "指标还没热够"
-             : d.signal ? "已经冲过 " + Math.abs(d.gap_pct).toFixed(2) + "%，等下一根开盘成交"
-             : "还差 " + Math.abs(d.gap_pct).toFixed(2) + "% 才突破")}</div></div>
+          ? (lineV == null ? "这套判断没给止损线，离场由大脑自己定"
+             : "跌破就平仓，还差 " + Math.abs(lineGap == null ? 0 : lineGap).toFixed(2) + "%")
+          : (lineV == null ? "没有通道触发线，买不买听大脑的"
+             : (lineGap == null ? "指标还没热够"
+                : d.signal ? "已经冲过 " + Math.abs(lineGap).toFixed(2) + "%，等下一根开盘成交"
+                : "还差 " + Math.abs(lineGap).toFixed(2) + "% 才突破"))}</div></div>
       <div class="fcell"><div class="k">${has?"持仓成本":"仓位"}</div>
         <div class="v">${has?px2(d.entry_px):"空仓"}</div>
         <div class="sub">${has
@@ -1574,27 +1668,39 @@ function renderFocus(){
 
 function renderSteps(){
   const s = DATA.symbols[current], d = s.last_decision;
-  const gapTxt = (d.gap_pct==null) ? "—"
-    : (d.signal ? "已超过 "+Math.abs(d.gap_pct).toFixed(2)+"%" : "还差 "+Math.abs(d.gap_pct).toFixed(2)+"%");
+  const LI = lineInfo(d);
+  const lineGap = lineGapPct(d, LI.key);
+  const gapTxt = (lineGap==null) ? "—"
+    : (d.signal ? "已超过 "+Math.abs(lineGap).toFixed(2)+"%" : "还差 "+Math.abs(lineGap).toFixed(2)+"%");
   document.getElementById('steps').innerHTML = `
     <div class="step"><div class="n">第 1 步</div><h3>数据检查</h3>
       <p>最后一根 K 线在 ${dt(d.bar_ts)} 开盘，收盘价 ${d.close.toFixed(2)}</p>
       <div class="res ${d.data_ok?"up":"down"}">${d.data_ok?"通过：数据连续，缺口 0":"拦截：数据有缺口"}</div></div>
-    <div class="step"><div class="n">第 2 步</div><h3>大脑判断${qmark("Donchian 通道")}</h3>
-      ${d.has_position && d.exit_line!=null
-        ? `<p>离场线（前 10 根最低）${d.exit_line.toFixed(2)}，收盘 ${d.close.toFixed(2)}<br>
-             还差 <b>${((d.close-d.exit_line)/d.exit_line*100).toFixed(2)}%</b> 才跌破</p>
-           <div class="res" style="color:var(--accent);border-color:rgba(77,163,255,.35);background:rgba(77,163,255,.08)">持仓中：看的是离场线，不是突破</div>`
-        : `<p>20 根最高 ${d.upper!=null?d.upper.toFixed(2):"—"}，收盘 ${d.close.toFixed(2)}<br>
-             <b>${gapTxt}</b></p>
-           <div class="res ${d.signal?"up":"warnc"}">${d.signal?"触发：条件成立":"未触发：条件不成立"}</div>`}</div>
+    <div class="step"><div class="n">第 2 步</div><h3>大脑判断${qmark(LI.kind==="channel" ? "Donchian 通道" : "这是谁在判断")}</h3>
+      ${d.has_position
+        ? (LI.key != null
+          ? `<p>止损线 ${LI.key.toFixed(2)}，收盘 ${d.close.toFixed(2)}<br>
+               还差 <b>${Math.abs(lineGap==null?0:lineGap).toFixed(2)}%</b> 才跌破</p>
+             <div class="res" style="color:var(--accent);border-color:rgba(77,163,255,.35);background:rgba(77,163,255,.08)">持仓中：看的是止损线，不是突破</div>`
+          : `<p>这套判断没给止损线 —— 离场由它自己决定，系统只如实记下它说的话：</p>
+             <p style="color:var(--ink)">“${esc(d.reason||"—")}”</p>
+             <div class="res" style="color:var(--accent);border-color:rgba(77,163,255,.35);background:rgba(77,163,255,.08)">持仓中：等它的离场判断</div>`)
+        : (LI.key != null
+          ? `<p>触发线 ${LI.key.toFixed(2)}，收盘 ${d.close.toFixed(2)}<br>
+               <b>${gapTxt}</b></p>
+             <div class="res ${d.signal?"up":"warnc"}">${d.signal?"触发：条件成立":"未触发：条件不成立"}</div>`
+          : `<p>没有通道触发线，这一拍买不买全看大脑怎么说：</p>
+             <p style="color:var(--ink)">“${esc(d.reason||"—")}”</p>
+             <div class="res ${d.signal?"up":"warnc"}">${d.signal?"大脑给了买入判断":"大脑没给买入判断"}</div>`)}</div>
     <div class="step"><div class="n">第 3 步</div><h3>风控检查</h3>
       <p>${(d.risk_rules||[]).map(r=>"· "+esc(r.text)).join("<br>")}</p>
       ${d.risk_state==="blocked"
         ? `<div class="res down">拦截：${esc(d.risk_note)}</div>`
         : d.risk_state==="pass"
           ? `<div class="res up">通过：${(d.risk_rules||[]).length} 条规则都没拦，等下一根开盘成交</div>`
-          : `<div class="res" style="color:#8b95a1">这根没有买入信号，风控无事可做</div>`}
+          : `<div class="res" style="color:#8b95a1">${d.has_position
+              ? "已经在持仓里，这根不重复买入，风控无事可做"
+              : "这根没有买入信号，风控无事可做"}</div>`}
       <p style="margin-top:8px;font-size:11.5px;line-height:1.65;color:#7d8794">补充：${esc(d.risk_limits||"")}</p></div>
     <div class="step"><div class="n">第 4 步</div><h3>执行结果</h3>
       <p><b>${d.action}</b></p>
@@ -1764,8 +1870,9 @@ function cardDistance(d){
   if(!d || d.close == null) return _insWrap("离关键线", "—", "", "这一拍还没有决策", true);
   const hasPos = !!d.has_position;
   const key = hasPos ? d.exit_line : d.upper;
-  const keyName = hasPos ? "离场线" : "触发线";
-  if(key == null) return _insWrap("离关键线", px2(d.close), "", "这一拍没有关键线", true);
+  const keyName = hasPos ? "止损线" : "触发线";
+  if(key == null) return _insWrap("离关键线", px2(d.close), "",
+    hasPos ? "这套判断没给止损线，离场由大脑自己定" : "这一拍没有通道触发线，买不买听大脑的", true);
   const W=200, H=58, P=8;
   const lo = Math.min(d.close, key) * 0.994, hi = Math.max(d.close, key) * 1.006;
   const span = (hi - lo) || 1;
@@ -1784,7 +1891,7 @@ function cardDistance(d){
   g += '<text x="'+xc.toFixed(1)+'" y="'+(yMid+23)+'" fill="'+col+'" font-size="8.5" text-anchor="'+anch(xc)+'">'+px2(d.close)+'</text>';
   const gap = d.gap_pct;
   const cap = hasPos
-    ? "收盘 "+px2(d.close)+" · 离场线 "+px2(key)+" · 还差 "+Math.abs(gap==null?0:gap).toFixed(2)+"% 就止损"
+    ? "收盘 "+px2(d.close)+" · 止损线 "+px2(key)+" · 还差 "+Math.abs(gap==null?0:gap).toFixed(2)+"% 就止损"
     : (gap != null && gap < 0
         ? "收盘 "+px2(d.close)+" · 已冲过触发线 "+px2(key)+" "+Math.abs(gap).toFixed(2)+"%"
         : "收盘 "+px2(d.close)+" · 触发线 "+px2(key)+" · 还差 "+(gap==null?0:gap).toFixed(2)+"%");
@@ -2030,7 +2137,9 @@ function renderTape(){
         <span>${dt(sig.ts)} 收盘</span>
         <span>${current.replace("USDT","/USDT")}</span>
         <span style="margin-left:auto">${pill}</span></div>
-      <div class="ln"><div class="lb">扫描</div><div>收盘 <b>${px2(sig.close)}</b> ／ 触发线（前 20 根最高）<b>${px2(sig.upper)}</b> → 冲过了，出信号</div></div>
+      <div class="ln"><div class="lb">扫描</div><div>收盘 <b>${px2(sig.close)}</b> ／ ${sig.upper!=null
+        ? "触发线（前 20 根最高）<b>" + px2(sig.upper) + "</b> → 冲过了，出信号"
+        : "大脑给了买入判断 → 出信号"}</div></div>
       <div class="ln"><div class="lb">能不能买</div><div>${esc(r.judge.text)}</div></div>`;
 
     if(r.entry){
@@ -2577,8 +2686,12 @@ async function pollStatus(){
     missCount = 0; LIVE = true; PROC_DOWN = false;
     if(!LIVE_SINCE) LIVE_SINCE = Date.now();
     paintRunDot('live');
-    document.getElementById('banner').innerHTML =
-      '模拟盘 · <span class="live">后台运行中</span> · 只记纸面账，不接真钱 · 非投资建议';
+    const wait = (st && st.waiting && st.waiting.length) ? st.waiting : null;
+    document.getElementById('banner').innerHTML = wait
+      ? '模拟盘 · <span class="live">后台运行中</span> · 正在等 <b>' +
+        wait.map(function(x){ return esc(x.replace("USDT","/USDT")); }).join("、") +
+        '</b> 的历史行情到位 —— 到齐了才算、才成交，账本不会先按少一个标的的预算下单'
+      : '模拟盘 · <span class="live">后台运行中</span> · 只记纸面账，不接真钱 · 非投资建议';
     document.body.classList.remove('offline');
     LIVE_STATUS = st;
     paintStatus();

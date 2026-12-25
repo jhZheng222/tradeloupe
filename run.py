@@ -57,6 +57,10 @@ BANNER = "模拟盘（paper）· 不接真钱 · 不发任何真实交易请求"
 # 某个标的下载失败后，隔多久再自动试一次（秒）。
 RETRY_AFTER_S = 120
 
+# 新加的标的还没下载完时，最多让"重算"等这么久。等够了就用**有数据的标的**先算，
+# 并且 run_id 也只算这些 —— 否则预算按 7 份成交、账本却按 8 个标的记，永久对不上。
+HOLD_FOR_DATA_S = 180
+
 
 def now_ms():
     return int(time.time() * 1000)
@@ -135,6 +139,8 @@ class Runner:
         self._last_try = {}
         self._state_json = None
         self._payload_cache = None      # (signature, payload)：数据没变时复用，不重算
+        self._waiting = []              # 还缺行情、正在等的标的（页面据此说"等它到位再算"）
+        self._missing_since = {}        # 缺数据的标的从什么时候开始缺（等太久就不再等）
         self._quotes = {}               # 24h ticker：此刻多少钱，与 K 线状态机无关
         self._quotes_at = None
         self._ledger = None             # 账本落库与对账的结果（/api/status 里给人看）
@@ -160,6 +166,37 @@ class Runner:
     def _scan_symbols(self):
         """真的有数据、能参与扫描的标的（顺序跟用户的列表一致）。"""
         return [s for s in self.watchlist if self.store.last_open_time(s)]
+
+    def _book_symbols(self):
+        """账本真正用的标的 = watchlist 里已经有 K 线的那部分。
+
+        pipeline 只喂有数据的标的，run_id 必须跟它用同一份清单：
+        以前 run_id 按 watchlist 算（8 个）、pipeline 按有数据的算（7 个），
+        预算就从 1250 变成 1428.57 —— 而 fills 是幂等写入，旧的 1428.57 行改不掉，
+        账本从此永久"对不上"。两边同一份清单，这个洞就不可能再出现。
+        """
+        ready = set(self._scan_symbols())
+        return [s for s in self.watchlist if s in ready]
+
+    def _hold_for_missing(self, missing):
+        """还有标的在下载时，先别重算（不成交、不记账）。返回 True 表示这一拍等一等。"""
+        now = now_ms()
+        with self._lock:
+            for s in missing:
+                self._missing_since.setdefault(s, now)
+            for s in list(self._missing_since):
+                if s not in missing:
+                    self._missing_since.pop(s, None)       # 到位了就不再等
+            waited = {s: now - t for s, t in self._missing_since.items()}
+        stuck = [s for s, ms in waited.items() if ms >= HOLD_FOR_DATA_S * 1000]
+        waiting = [s for s in missing if s not in stuck]
+        with self._lock:
+            self._waiting = waiting
+        if waiting:
+            return True
+        # 等够了还在缺：不再拦，用有数据的先算（run_id 也只用这些，账本自洽）。
+        # 通常意味着那个标的一直下载失败 —— 页面会把它列进待办。
+        return False
 
     def _last_bar_ts(self):
         stamps = [self.store.last_open_time(s) for s in self._scan_symbols()]
@@ -310,19 +347,26 @@ class Runner:
             upper = d.get("upper")
             exit_line = d.get("exit_line")
             gap = d.get("gap_pct")
+            # 关键线不是永远有：换成大脑（brain_echo / LLM / 外部命令）时，
+            # 通道的 upper / low10 是 null，硬拼就会出现"看离场线 —""冲过触发线 —"。
             if d.get("has_position"):
-                line = f"{sym} 持仓中，看离场线 {self._money(exit_line)}，收盘 {self._money(close)}"
-                if exit_line:
-                    line += f"（离跌破还有 {abs((close - exit_line) / exit_line * 100):.2f}%）"
+                if exit_line is not None and close:
+                    line = (f"{sym} 持仓中，看止损线 {self._money(exit_line)}，"
+                            f"收盘 {self._money(close)}"
+                            f"（离跌破还有 {abs((close - exit_line) / exit_line * 100):.2f}%）")
+                else:
+                    line = f"{sym} 持仓中，这套判断没给止损线，收盘 {self._money(close)}"
             elif d.get("signal"):
-                line = f"{sym} 收盘 {self._money(close)} 冲过触发线 {self._money(upper)}"
+                line = (f"{sym} 收盘 {self._money(close)} 冲过触发线 {self._money(upper)}"
+                        if upper is not None
+                        else f"{sym} 收盘 {self._money(close)}，大脑给了买入判断（没有通道触发线）")
                 if gap is not None:
                     line += f"（超过 {abs(gap):.2f}%）"
-            elif upper:
+            elif upper is not None:
                 line = (f"{sym} 收盘 {self._money(close)}，触发线 {self._money(upper)}，"
                         f"还差 {abs(gap or 0):.2f}% 没突破")
             else:
-                line = f"{sym} 收盘 {self._money(close)}，指标还没热够"
+                line = f"{sym} 收盘 {self._money(close)}，这套判断没有通道触发线"
             per.append({"symbol": sym, "text": line,
                         "has_position": bool(d.get("has_position")),
                         "signal": bool(d.get("signal")),
@@ -432,6 +476,8 @@ class Runner:
             "quotes_at": self._quotes_at,
             "ledger": self._ledger,
             "pending": loading,
+            # 还缺行情、这一拍故意不重算的标的：页面横幅要说"在等它到位再算"
+            "waiting": list(self._waiting),
             "symbol_errors": errors,
             "strategy": self.strategy,
             "positions": self._position_summary(),
@@ -620,6 +666,12 @@ class Runner:
 
     def _rebuild_state_locked(self):
         ready = self._scan_symbols()
+        missing = [s for s in self.watchlist if s not in ready]
+        # 缺了就等（页面写"等 XXX 到位再算"）；不缺了这里顺手把 _waiting 清掉
+        if self._hold_for_missing(missing):
+            # 这一拍不重算：保留上一拍的快照（页面会写"等 XXX 历史到位再算"）。
+            # 冷启动时还没有快照，state_json 那边会回"还没有数据 + 在等谁"。
+            return False
         bars_by_symbol = {s: self.store.bars(s) for s in ready}
         bars_by_symbol = {k: v for k, v in bars_by_symbol.items() if v}
         if not bars_by_symbol:
@@ -760,7 +812,8 @@ class Runner:
         同一 run_id 的旧 fills 还是老成交，重放必然对不上、永久亮红。
         带上指纹，代码一变就另起一本账，旧账原样留着 —— 代价是一轮重算。
         """
-        syms = ",".join(sorted(self.watchlist))
+        # 用"有数据的那份清单"，不是 watchlist：两者一致，预算和账本才是一本账
+        syms = ",".join(sorted(self._book_symbols()))
         try:
             pj = json.dumps(strategies.load(self.strategy).p, sort_keys=True,
                             ensure_ascii=False, default=str)
@@ -933,6 +986,8 @@ class Runner:
         block["heartbeat_at"] = now_ms()
         block["poll_seconds"] = self.poll_seconds
         with self._lock:
+            block["waiting"] = list(self._waiting)   # 还缺行情、这一拍不重算的标的
+        with self._lock:
             block["ledger"] = self._ledger      # 库里的账 + 对账结果，页面要显示
         return block
 
@@ -958,8 +1013,11 @@ class Runner:
             return blob
         with self._lock:
             loading = sorted(s for s in self._loading if s in self.watchlist)
-        hint = ("新加的标的还在补历史行情，稍等一会儿（页面每 5 秒自动重试）。"
-                if loading else
+        with self._lock:
+            waiting = list(self._waiting) or loading
+        hint = ("还在等 %s 的历史行情到位 —— 到齐了才算、才成交，"
+                "这样账户不会按少算一个标的的预算去下单。" % "、".join(waiting)
+                if waiting else
                 "还没拿到任何行情数据，等第一次下载完成，或检查网络。")
         return json.dumps({"error": "还没有数据", "hint": hint,
                            "watchlist": list(self.watchlist),
