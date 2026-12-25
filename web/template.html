@@ -1099,7 +1099,7 @@ function renderPick(){
   const wl = p.watchlist || [], ready = p.ready || [];
   const pending = p.pending || [], errors = p.errors || {};
   const q = (LIVE_STATUS && LIVE_STATUS.quotes) || null;
-  document.getElementById('pickcount').textContent = wl.length + " / " + (p.max || 8) + " 个";
+  document.getElementById('pickcount').textContent = "（" + wl.length + " 个 / 上限 " + (p.max || 8) + "）";
   document.getElementById('pickaddrow').style.display = LIVE ? '' : 'none';
   document.getElementById('pickhint').textContent = LIVE
     ? "点一下加入或移出；新加的会先补历史行情；↗ 是此刻 24h 涨跌（来自 /api/status）"
@@ -1455,8 +1455,13 @@ function renderFlowStats(){
   const bs = brainStatusInfo(B);
   const holding = AC ? (AC.holding||[]) : [];
   const cells = [
-    {k:"SCAN · 扫描", b: AC ? AC.scanned.toLocaleString() + " 次" : "—",
-     s: (ACT && ACT.scan) ? ("第 " + ACT.scan.cycle + " 拍 · 新 K 线 " + ACT.scan.new_bars) : "离线快照"},
+    {k:"SCAN · 扫描", b: (ACT && ACT.cycles != null) ? ("第 " + ACT.cycles + " 拍")
+                            : (AC ? "回放 " + AC.scanned.toLocaleString() + " 根" : "—"),
+     s: (ACT && (ACT.beat || ACT.scan))
+        ? ("每 " + ((ACT.poll_seconds) || 60) + " 秒一拍 · 新 K 线 " +
+           ((ACT.beat && ACT.beat.new_bars) || (ACT.scan && ACT.scan.new_bars) || 0) +
+           " 根 · 回放 " + (AC ? AC.scanned.toLocaleString() : "—") + " 根")
+        : "离线快照"},
     {k:"BRAIN · 大脑", b: brainIdentity(),
      s: B ? (bs.t + (B.latency_ms!=null ? " · " + B.latency_ms + " ms" : "") + (B.error ? " · " + B.error : ""))
           : ("当前 " + (current ? current.replace("USDT","/USDT") : "—"))},
@@ -1508,6 +1513,22 @@ function renderCapsule(){
     el.innerHTML = '<span class="cap-org">BOOT</span>等待第一拍扫描…';
     if(fs) fs.textContent = "等待第一拍扫描…";
   }
+}
+
+/* 下一根 4h K 线什么时候收盘：北京时间 00/04/08/12/16/20 点整。
+   放在这里是因为"扫描卡"和"扫描行"都要说同一句话 —— 两处各算一遍一定会出现两个时间。 */
+function next4hClose(){
+  const now = new Date();
+  const h = now.getHours();
+  const next = Math.floor(h / 4) * 4 + 4;          // 4 → 8 → 12 → 16 → 20 → 24
+  const d = new Date(now.getTime());
+  d.setMinutes(0, 0, 0);
+  d.setHours(next);
+  const ms = d.getTime() - now.getTime();
+  const hhmm = p2(d.getHours() === 0 ? 0 : d.getHours()) + ":00";
+  const mm = Math.max(0, Math.round(ms / 60000));
+  const left = mm >= 60 ? Math.floor(mm / 60) + " 小时 " + (mm % 60) + " 分" : mm + " 分钟";
+  return "下一根 4h 收盘 " + hhmm + "（还有 " + left + "）—— 那一刻才重新问策略";
 }
 
 /* ================= 六个器官 + 你 ================= */
@@ -1565,10 +1586,23 @@ function organFacts(){
 
   return {
     scan: {
-      num: AC ? AC.scanned.toLocaleString() : (f ? f.scanned.toLocaleString() : "—"), unit: "次",
-      label: AC ? "账户累计问过策略的次数（每标的每根一次）" : "当前标的累计问过策略的 4h K 线",
-      now: (newBars!=null && newBars>0) ? "本拍新增 " + newBars + " 根 K 线，已入库"
-         : (LIVE ? "本拍没有新 K 线，等下一根收盘" : "离线快照：不会自己扫"),
+      // 主数字是**实时心跳拍数**：它每 30 秒就变，用户一眼能看出"系统在动"。
+      // 历史回放计数（几万根）挪去副行并写明它是回放 —— 以前放主位，
+      // 用户盯着一个 4 小时才动一次的数字，很自然会以为"没在扫"。
+      // 拍数取「每一拍都刷新」的 ACT.beat（跌倒回旧字段 ACT.scan）：拿 scan 当拍数，
+      // 没新 K 线的那几百拍它不更新，用户看到的永远是同一个数字。
+      num: LIVE ? String((ACT && ((ACT.beat && ACT.beat.cycle) || (ACT.scan && ACT.scan.cycle) || ACT.cycles)) || 0)
+         : (AC ? AC.scanned.toLocaleString() : (f ? f.scanned.toLocaleString() : "—")),
+      unit: LIVE ? "拍" : "根",
+      label: LIVE ? ("每约 " + ((ACT && ACT.poll_seconds) || 60) + " 秒一拍，只查有没有新 K 线、有没有该做的事")
+                  : "离线快照不扫行情：这里是已回放的 4h K 线根数",
+      now: LIVE
+        ? (("上次 " + (ACT && ACT.last_cycle_at ? hms(ACT.last_cycle_at) : "—") +
+            " · 检查 " + ((ACT && ((ACT.beat && ACT.beat.bars) || (ACT.scan && ACT.scan.bars))) || 0) +
+            " 个标的 · 本拍新 K 线 " + (newBars==null ? 0 : newBars) + " 根") +
+           "｜" + next4hClose())
+        : ("已回放历史 4h K 线 " + (AC ? AC.scanned.toLocaleString() : (f ? f.scanned.toLocaleString() : "—")) +
+           " 根（每收一根 +" + ((AC && (AC.symbols||[]).length) || 1) + "）"),
       state: LIVE ? ((LIVE_STATUS && LIVE_STATUS.light==="red") ? "注意" : "正常") : "离线",
       light: LIVE ? ((LIVE_STATUS && LIVE_STATUS.light==="red") ? "bad" : "ok") : "none"
     },
@@ -2092,7 +2126,7 @@ function cardDistance(d){
 
 function cardFunnel(f){
   if(!f || !f.scanned) return _insWrap("从扫到平", "—", "", "还没有漏斗数据", true);
-  const rows = [["扫描", f.scanned||0], ["出信号", f.signals||0], ["成交", f.bought||0], ["平仓", f.closed||0]];
+  const rows = [["回放 4h K 线", f.scanned||0], ["出信号", f.signals||0], ["成交", f.bought||0], ["平仓", f.closed||0]];
   const mx = Math.max(rows[0][1], 1);
   let body = '<div style="display:flex;flex-direction:column;gap:3.5px;margin:5px 0 3px">';
   rows.forEach(function(r){
@@ -2295,8 +2329,8 @@ function renderTape(){
   const f = t.funnel;
   const pct = (a,b)=> b>0 ? (a/b*100).toFixed(1)+"%" : "—";
   document.getElementById('funnel').innerHTML = `
-    <div class="fcell2"><div class="k">① 扫描</div><div class="v">${f.scanned.toLocaleString()}</div>
-      <div class="sub">根 4h K 线，每根收盘都问一次策略<br>其中 ${(f.scanned_ready||0).toLocaleString()} 根指标已热、有数字可比</div></div>
+    <div class="fcell2"><div class="k">① 历史回放 4h K 线</div><div class="v">${f.scanned.toLocaleString()}</div>
+      <div class="sub">根 4h K 线，每根收盘问一次策略（不是"扫了几次行情"）<br>其中 ${(f.scanned_ready||0).toLocaleString()} 根指标已热、有数字可比</div></div>
     <div class="fcell2"><div class="k">② 出信号</div><div class="v">${f.signals}</div>
       <div class="sub">占扫描的 ${pct(f.signals, f.scanned)}</div></div>
     <div class="fcell2"><div class="k">③ 实际买入</div><div class="v">${f.bought}</div>

@@ -179,14 +179,6 @@ class Runner:
         self._bar_event = threading.Event()
         self._kline_stop = threading.Event()
         self._kline_thread = None
-        if kline_stream and not offline:
-            self._kline_thread = threading.Thread(
-                target=livefeed.run_klines,
-                args=(lambda: list(self.watchlist), self._kline_intervals,
-                      self._on_kline_closed, self._kline_stop),
-                kwargs={"log": self.log}, name="tl-klines", daemon=True)
-            self._kline_thread.start()
-
         self._lock = threading.Lock()            # 保护 watchlist / 下载进度 / 快照缓存
         self._rebuild_lock = threading.RLock()   # 同一时间只跑一次快照重算（可重入：页面线程要探它）
         self._closed = False                     # 关掉之后后台线程不许再碰库
@@ -212,9 +204,24 @@ class Runner:
         self._event_seq = 0
         self._last_event_key = {}
         self._last_scan = None
+        # 每一拍都更新的"心跳"：和 _last_scan 分开，因为 _last_scan 只在
+        # 真重算快照时写（没新 K 线就不写）—— 拿它当"第几拍"会一直停在旧数字上，
+        # 用户看到的就是"扫描次数不变"。
+        self._beat = None
         self.last_cycle_at = None
         self.last_cycle_ms = None
         self.new_bars = 0
+
+        # K 线推流线程**最后**才起：它一跑就会调 _on_kline_closed，
+        # 那条路径要用 _lock / _bar_event / store —— 上面任何一个字段没就绪，
+        # 第一帧就有可能撞 AttributeError（只在启动瞬间出现，最难查）。
+        if kline_stream and not offline:
+            self._kline_thread = threading.Thread(
+                target=livefeed.run_klines,
+                args=(lambda: list(self.watchlist), self._kline_intervals,
+                      self._on_kline_closed, self._kline_stop),
+                kwargs={"log": self.log}, name="tl-klines", daemon=True)
+            self._kline_thread.start()
 
     # ---- 状态 ----
     def _empty_status(self):
@@ -505,6 +512,7 @@ class Runner:
             "next_cycle_in_s": next_in,
             "seq": self._event_seq,
             "scan": self._last_scan,
+            "beat": getattr(self, "_beat", None),
             "recent_cycles": list(getattr(self, "_cycles_hist", [])),
             "events": events,
         }
@@ -1211,6 +1219,13 @@ class Runner:
         `upsert_klines` 的返回值就是"真正新写入几根"。它等于 0 有两种来路：
         REST 已经先补过、或者重连时同一帧又送了一次 —— 两种都不该再决策一次。
         """
+        # 重订阅窗口里旧连接可能还在送帧（关闭要一秒）。不在这儿挡一道，
+        # 已经移出观察池的标的会被"最后一帧"写进库，页面就多出一个不该有的币。
+        wl = getattr(self, "watchlist", None)      # 测试里的假 runner 没有这份清单，就不筛
+        if wl is not None and symbol not in wl:
+            return 0
+        if interval not in self._kline_intervals():
+            return 0
         with self._db_lock:
             n = self.store.upsert_klines(symbol, [bar], interval)
         if not n:
@@ -1251,9 +1266,9 @@ class Runner:
             res = self.feed.sync_once()
             inserted, ok = res["inserted"], res["ok"]
             # 推流之外的兜底：WS 活着但某标的的收盘帧丢了，它永远等不到下一次决策。
-            # 这里对账最近 2 根已收盘 K 线，缺的用 REST 补；inserted==0 表示没缺。
-            rec = self.feed.reconcile_recent(count=2,
-                                             symbols=ready or list(self.watchlist))
+            # 缺多少补多少（按本地最后一根和"最新已收盘那根"的差值算，最多 20 根），
+            # 不是固定 2 根——断网两小时就缺两根，断一天就是六根，固定 2 永远追不上。
+            rec = self.feed.reconcile_recent(symbols=ready or list(self.watchlist))
             inserted += rec["inserted"]
             self._refresh_quotes()
         if inserted or self._state_json is None:
@@ -1261,6 +1276,8 @@ class Runner:
         # 这一拍的生命周期与事件：页面靠它显示"系统此刻在干什么"
         self.last_cycle_ms = now_ms() - started
         self.new_bars = inserted
+        self._beat = {"cycle": self.cycles, "ts": started,
+                      "new_bars": inserted, "bars": len(ready)}
         with self._lock:
             self._cycles_hist.append({"ts": started, "ms": self.last_cycle_ms, "bars": inserted})
         try:

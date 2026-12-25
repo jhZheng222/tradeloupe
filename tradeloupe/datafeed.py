@@ -38,6 +38,10 @@ INTERVAL_MS = {
     "1d": 24 * 60 * 60 * 1000,
 }
 
+# 对账一次最多追多少根：缺得比这还多就说明"停了很久/库是残的"，
+# 交给首次下载或手动补数据，不在一拍里硬拉（每根一次写库，一拍几千根会把心跳拖死）。
+RECONCILE_MAX_BARS = 20
+
 # 2025-01-01T00:00:00Z，和回测文档的样本窗口对齐
 SEED_MS = 1735689600000
 
@@ -232,14 +236,24 @@ class Feed:
         # 正在走的那根 open 在 floor(now/step)*step；它还没收盘，所以上一根才算数
         return (now_ms // step) * step - step
 
-    def reconcile_recent(self, count=2, now_ms=None, symbols=None, interval=None):
-        """对账最近 `count` 根已收盘 K 线：本地缺哪根，就用 REST 补哪根。
+    def reconcile_recent(self, count=None, now_ms=None, symbols=None, interval=None,
+                         max_bars=RECONCILE_MAX_BARS):
+        """对账：本地缺几根就补几根（按最后一根的差值算），最多 `max_bars` 根。
 
         为什么推流之外还要这一步：WS 活着不代表每根 K 线都送到了 ——
         某标的的收盘帧丢一次，没有兜底它就**永远**不会再决策（页面还会显示"推流正常"）。
+
+        为什么不是"固定补 2 根"：断网两小时缺两根、断一天就缺六根，
+        固定 2 根一拍只能追两根，越追越远；而"缺多少补多少"一次就追平。
+        上限 `max_bars` 是防"库里只有半年前的尾巴"时一次拉几百根：
+        缺得太多就交给首次下载/手动补数据，不在这里硬追。
+
+        `count` 只为兼容老调用点（等于给 max_bars），新代码传 `max_bars`。
         这里和推流共用 `upsert_klines`：`inserted == 0` 表示这根本来就在，
         上层因此不会因为"对账"再决策第二次。
         """
+        if count is not None:
+            max_bars = int(count)
         name = interval or self.interval
         step = INTERVAL_MS.get(name, INTERVAL_MS["4h"])
         now_ms = int(now_ms if now_ms is not None else self.clock() * 1000)
@@ -255,10 +269,14 @@ class Feed:
             if last >= target:
                 continue
             out["behind"].append(sym)
+            gap = (target - last) // step          # 缺了几根
+            want = max(1, min(int(max_bars), int(gap)))
+            # 一页最多 1000 根，want 一般远小于它；页数按 want 算，别固定 2 页慢慢爬
+            pages = max(1, min(2, (want + 999) // 1000 + 1))
             try:
                 bars = fetch_since(sym, last + step, now_ms, name, self.base_url,
-                                   self.timeout, self.get_json, max_pages=2,
-                                   limit=max(2, int(count)))
+                                   self.timeout, self.get_json, max_pages=pages,
+                                   limit=want)
                 if bars:
                     out["inserted"] += self.store.upsert_klines(sym, bars, name)
             except Exception:                  # 对账失败不许拖垮这一拍

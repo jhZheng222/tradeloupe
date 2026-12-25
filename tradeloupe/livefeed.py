@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import socket
 import ssl
@@ -498,6 +499,11 @@ def parse_kline_message(text):
         interval = str(k["i"])
     except (KeyError, TypeError, ValueError):
         return None
+    # 价格必须是有限数：NaN/inf 会一路进库、进指标、最后在页面上变成 "NaN"。
+    # REST 那边（datafeed.parse_rows）已经这么挡了，推流和 REST 要同口径。
+    for key in ("open", "high", "low", "close"):
+        if not math.isfinite(bar[key]) or bar[key] <= 0:
+            return None
     return (obj["s"], interval, bar, bool(k.get("x")))
 
 
@@ -505,6 +511,19 @@ def connect_stream(url, on_text, stop_event, idle_timeout=90):
     """连一次、读到断为止。和 `stream_once` 同一套帧处理，只是不碰 quotes。"""
     return stream_once(url, None, stop_event, idle_timeout=idle_timeout,
                        on_frame=on_text)
+
+
+def _bridge_stop(outer, inner):
+    """外层叫停（进程要退）时，也把这条连接的 sleeve_stop 置位。
+
+    不桥这一下，`connect_stream` 只认 sleeve_stop：进程退出时正在读 socket 的
+    那条连接会一直读到 idle_timeout 才放手，close() 的 join(3s) 必然超时，
+    库先关了、线程还在写 —— 退出瞬间最容易出 "disk I/O error" 的就是这里。
+    """
+    try:
+        outer.wait()
+    finally:
+        inner.set()
 
 
 def run_klines(symbols_fn, intervals_fn, on_bar, stop_event, log=print,
@@ -543,6 +562,8 @@ def run_klines(symbols_fn, intervals_fn, on_bar, stop_event, log=print,
                           backoff, idle_timeout),
                     name="tl-kline-%d" % idx, daemon=True)
                 th.start()
+                threading.Thread(target=_bridge_stop, args=(stop_event, ev),
+                                 name="tl-kline-stop-%d" % idx, daemon=True).start()
                 sleeves[idx] = (ev, th)
         stop_event.wait(wake_s)
 

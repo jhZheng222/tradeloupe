@@ -173,7 +173,11 @@ class BarClosedWiringTest(unittest.TestCase):
         self.fake = SimpleNamespace(
             store=self.st, _db_lock=threading.Lock(), _lock=threading.Lock(),
             kline_new=0, _bar_event=threading.Event(),
+            watchlist=["BTCUSDT"],
             feed=SimpleNamespace(interval="4h"))
+        # 订阅周期是 Runner 的真方法（老表只有 4h、v2 才订上下文周期），
+        # 假的 runner 也要用真的那份，否则测的就不是线上逻辑。
+        self.fake._kline_intervals = lambda: runmod.Runner._kline_intervals(self.fake)
         self.call = runmod.Runner._on_kline_closed
 
     def tearDown(self):
@@ -204,6 +208,21 @@ class BarClosedWiringTest(unittest.TestCase):
             st.close()
         self.assertEqual(n, 1)
         self.assertFalse(self.fake._bar_event.is_set(), "1h 只作上下文，不触发决策")
+
+    def test_frame_for_a_symbol_out_of_watchlist_is_dropped(self):
+        """重订阅窗口里旧连接送的最后一帧：标的已经移出池子，不许再写库。"""
+        self.fake.watchlist = ["ETHUSDT"]
+        n = self.call(self.fake, "BTCUSDT", "4h",
+                      datafeed.parse_rows([_row(TS0)], "BTCUSDT")[0])
+        self.assertEqual(n, 0)
+        self.assertIsNone(self.st.last_open_time("BTCUSDT"), "移出的标的不能进库")
+        self.assertFalse(self.fake._bar_event.is_set())
+
+    def test_interval_outside_subscriptions_is_dropped(self):
+        """老表不订 1h（klines 主键没有 interval）：1h 帧来了也不能往老表里塞。"""
+        n = self.call(self.fake, "BTCUSDT", "1h",
+                      datafeed.parse_rows([_row(TS0, interval="1h")], "BTCUSDT")[0])
+        self.assertEqual(n, 0)
 
     def test_wait_next_returns_early_when_bar_arrives(self):
         stop = threading.Event()
@@ -237,6 +256,112 @@ class IntervalPlanTest(unittest.TestCase):
                              ["4h", "1h", "30m", "15m", "5m", "1m"])
         finally:
             st2.close()
+
+
+class KlineFrameGuardTest(unittest.TestCase):
+    """`parse_kline_message`：和 REST 同口径，坏价格一律不进库。"""
+
+    @staticmethod
+    def _msg(close="101.5", o="100", h="102", l="99"):
+        return json.dumps({"e": "kline", "s": "BTCUSDT",
+                           "k": {"t": TS0, "T": TS0 + FOUR_H - 1, "i": "4h", "x": True,
+                                 "o": o, "h": h, "l": l, "c": close}})
+
+    def test_nan_close_is_rejected(self):
+        self.assertIsNone(livefeed.parse_kline_message(self._msg(close="NaN")))
+
+    def test_inf_high_is_rejected(self):
+        self.assertIsNone(livefeed.parse_kline_message(self._msg(h="Infinity")))
+
+    def test_zero_or_negative_price_is_rejected(self):
+        self.assertIsNone(livefeed.parse_kline_message(self._msg(close="0")))
+        self.assertIsNone(livefeed.parse_kline_message(self._msg(o="-1")))
+
+    def test_good_frame_still_parses(self):
+        parsed = livefeed.parse_kline_message(self._msg())
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed[2]["close"], 101.5)
+
+
+class KlineSleeveStopTest(unittest.TestCase):
+    """外层叫停必须能把正在读 socket 的 sleeve 一起带走（ZCode P2-1）。"""
+
+    def test_outer_stop_sets_sleeve_stop_and_exits(self):
+        outer = threading.Event()
+        sleeve = threading.Event()
+        th = threading.Thread(target=livefeed._bridge_stop, args=(outer, sleeve), daemon=True)
+        th.start()
+        self.assertFalse(sleeve.is_set())
+        outer.set()
+        th.join(timeout=2.0)
+        self.assertTrue(sleeve.is_set(), "外层叫停要连带置位 sleeve 的 stop")
+
+    def test_run_klines_stops_promptly_on_outer_stop(self):
+        stop = threading.Event()
+        opened = []
+
+        def fake_connect(url, on_text, stop_event, idle_timeout=90):
+            opened.append(url)
+            stop_event.wait(5.0)              # 假装在 socket 上阻塞
+
+        old = livefeed.connect_stream
+        livefeed.connect_stream = fake_connect
+        try:
+            th = threading.Thread(
+                target=livefeed.run_klines,
+                args=(lambda: ["BTCUSDT"], lambda: ["4h"], lambda *a: None, stop),
+                kwargs={"log": lambda *a: None, "idle_timeout": 1}, daemon=True)
+            th.start()
+            for _ in range(50):
+                if opened:
+                    break
+                time.sleep(0.02)
+            self.assertTrue(opened, "应该已经连过一次")
+            stop.set()
+            th.join(timeout=3.0)
+            self.assertFalse(th.is_alive(), "叫停后 3 秒内必须退出，不能拖到 idle_timeout")
+        finally:
+            livefeed.connect_stream = old
+
+
+class ReconcileGapTest(unittest.TestCase):
+    """对账按缺口补、有上限（leader 拍板 2）。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.st = store.Store(os.path.join(self.tmp, "t.db"))
+
+    def tearDown(self):
+        self.st.close()
+
+    def _feed(self, rows, now_ms, **kw):
+        calls = []
+
+        def get(url, timeout=None):
+            calls.append(url)
+            return rows
+
+        feed = datafeed.Feed(self.st, ["BTCUSDT"], get_json=get,
+                             timeout=10, clock=lambda: now_ms / 1000.0, **kw)
+        return feed, calls
+
+    def test_gap_of_six_bars_asks_for_six_not_two(self):
+        self.st.upsert_klines("BTCUSDT", datafeed.parse_rows([_row(TS0)], "BTCUSDT"))
+        now = TS0 + 7 * FOUR_H + 60_000       # 缺 6 根
+        rows = [_row(TS0 + i * FOUR_H, 100.0 + i) for i in range(1, 8)]
+        feed, calls = self._feed(rows, now)
+        rec = feed.reconcile_recent()
+        self.assertEqual(rec["inserted"], 6)
+        self.assertIn("limit=6", calls[0], "要按缺口要根数，不是固定 2 根")
+
+    def test_gap_is_capped(self):
+        self.st.upsert_klines("BTCUSDT", datafeed.parse_rows([_row(TS0)], "BTCUSDT"))
+        now = TS0 + 100 * FOUR_H + 60_000     # 缺 99 根，超过上限
+        rows = [_row(TS0 + i * FOUR_H, 100.0 + i) for i in range(1, 100)]
+        feed, calls = self._feed(rows, now)
+        feed.reconcile_recent()
+        self.assertIn("limit=%d" % datafeed.RECONCILE_MAX_BARS, calls[0],
+                      "缺口再大也只追上限那么多根")
 
 
 if __name__ == "__main__":
