@@ -47,6 +47,35 @@ ECHO_ALL = ("import json,sys\n"
 
 
 class BrainContractTest(unittest.TestCase):
+    def test_parse_watchlist_rechecked(self):
+        """POST 时按**此刻**的 watchlist 重校验：GET 之后被移除的标的必须拒。"""
+        payload = {"request_id": "brain-1", "decisions": [
+            {"symbol": "AAAUSDT", "enter": True, "stop_distance": 1.0, "reason": "买"},
+            {"symbol": "BBBUSDT", "enter": True, "stop_distance": 1.0, "reason": "买"},
+        ]}
+        d, rejects, status = brain.parse_answer(
+            payload, "brain-1", {"AAAUSDT", "BBBUSDT"}, watchlist={"AAAUSDT"})
+        self.assertEqual(list(d), ["AAAUSDT"])
+        self.assertEqual(status, "partial")
+        self.assertEqual(rejects[0]["code"], "not_in_watchlist")
+        self.assertEqual(rejects[0]["symbol"], "BBBUSDT")
+
+    def test_empty_decisions_is_ok_not_invalid(self):
+        """一个字不说 = 这一拍全部不动手，不是格式错（P2）。"""
+        d, rejects, status = brain.parse_answer(
+            {"request_id": "brain-1", "decisions": []}, "brain-1", {"AAAUSDT"})
+        self.assertEqual((d, rejects, status), ({}, [], "ok"))
+
+    def test_bad_trailing_stop_is_rejected(self):
+        """trailing_stop 写成 "1" / true / 负数都要拒，不能静默变 None（P2）。"""
+        for bad in ("1", True, -5, 0, float("nan")):
+            payload = {"request_id": "brain-1", "decisions": [
+                {"symbol": "AAAUSDT", "enter": False, "reason": "不动",
+                 "trailing_stop": bad}]}
+            _, rejects, status = brain.parse_answer(payload, "brain-1", {"AAAUSDT"})
+            self.assertEqual(status, "invalid", bad)
+            self.assertEqual(rejects[0]["code"], "bad_trailing", bad)
+
     def test_context_shape(self):
         """请求里必须有这些东西 —— 少一个，外部 brain 就没法做判断。"""
         ctx = brain.build_context(11000, {"AAAUSDT": _bars()},
@@ -121,7 +150,8 @@ class BrainContractTest(unittest.TestCase):
             payload, "brain-1", {"AAAUSDT", "BBBUSDT", "CCCUSDT", "DDDUSDT"})
         self.assertEqual(d, {})
         codes = [r["code"] for r in rejects]
-        self.assertIn("not_in_watchlist", codes)
+        # ZZZUSDT 这一拍根本没问过（不在 context 里）：不是"被移除"，是"没问"
+        self.assertIn("not_in_context", codes)
         self.assertIn("bad_stop", codes)
         self.assertIn("reason_empty", codes)
         self.assertIn("not_object", codes)
@@ -720,3 +750,312 @@ class BrainInPipelineTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StubBrain:
+    """不走子进程的假大脑：只看 context 就回话，用来盯"它到底看见了什么"。
+
+    真 bug（ZCode 复核 P0-1）就是从这里出来的：context 里永远空仓 → 大脑永远不动手。
+    所以这里的重点不是"能不能回话"，而是"回话时它看到的那张牌桌是不是真的"。
+    """
+
+    def __init__(self, exit_when_held=True, enter=True):
+        self.timeout_ms = 2000
+        self.calls = 0
+        self.seen = []
+        self.exit_when_held = exit_when_held
+        self.enter = enter
+
+    def ask(self, ctx, positions=None):
+        self.calls += 1
+        self.seen.append((json.loads(json.dumps(ctx)), dict(positions or {})))
+        items = []
+        for s, v in ctx["symbols"].items():
+            if v["has_position"] and self.exit_when_held:
+                items.append({"symbol": s, "exit": True, "reason": "脑子说要出"})
+            elif self.enter:
+                items.append({"symbol": s, "enter": True, "stop_distance": 3.0,
+                              "reason": "脑子说要进"})
+        payload = {"request_id": ctx["request_id"], "decisions": items}
+        d, rej, st = brain.parse_answer(payload, ctx["request_id"],
+                                        set(ctx["symbols"]), positions)
+        return {"status": st, "latency_ms": 1, "decisions": d, "rejects": rej,
+                "request_id": ctx["request_id"], "as_of": ctx["as_of"]}
+
+
+def _price_bars(prices, t0=0, spread=0.3, step=1000):
+    return [{"ts": t0 + i * step, "open": p, "high": p + spread, "low": p - spread,
+             "close": p, "close_ts": t0 + i * step + step - 1}
+            for i, p in enumerate(prices)]
+
+
+class BrainSeesRealDeskTest(unittest.TestCase):
+    """P0：大脑必须看到真实现金与持仓，而且它说的"平仓"必须真的能成交。"""
+
+    def _run(self, prices, session_brain=None):
+        b = session_brain or StubBrain()
+        ses = brain.BrainSession(b)
+        brain.install(ses)
+        data = {"AAAUSDT": _price_bars(prices)}
+        ses.ask_from_ts = 0                    # 每一拍都问（等价于 warmup 全开）
+        ses.bind(data)
+        p = engine.PortfolioPipeline(data, lambda: strategies.load("brain"),
+                                     sizing="equal")
+        return b, ses, p.run()
+
+    def test_context_shows_position_and_cash(self):
+        prices = [100.0 + i for i in range(30)]        # 一路上涨，不会被止损打掉
+        b, ses, res = self._run(prices)
+        held = [(ctx, pos) for ctx, pos in b.seen
+                if any(v["has_position"] for v in ctx["symbols"].values())]
+        self.assertTrue(held, "大脑一次都没看到持仓 —— 它就会永远以为空仓")
+        ctx, pos = held[0]
+        one = ctx["symbols"]["AAAUSDT"]
+        self.assertGreater(one["position"]["qty"], 0)
+        self.assertIsNotNone(one["stop_line"])
+        self.assertLess(ctx["account"]["cash"], 10_000.0, "手里花了钱，现金就该少了")
+        self.assertTrue(ctx["account"]["positions"], "账户里必须列出这个仓")
+        self.assertEqual(ctx["account"]["positions"][0]["symbol"], "AAAUSDT")
+        self.assertTrue(pos, "positions 也要递进来（校验用它判断'有没有仓'）")
+
+    def test_exit_actually_produces_a_sell(self):
+        """以前 exit 恒被 exit_while_flat 拒 —— 大脑永远无法平仓。"""
+        prices = [100.0 + i for i in range(30)]
+        b, ses, res = self._run(prices)
+        reasons = [t["reason_text"] for t in res["account"]["trades"]]
+        self.assertIn("脑子说要出", reasons, "大脑说要出，就必须真的卖出去")
+        sell_reasons = [t["reason"] for t in res["account"]["trades"]]
+        self.assertIn("strategy_exit", sell_reasons)
+
+    def test_stop_out_makes_context_flat_again(self):
+        """盘中止损掉仓之后，同一拍的 context 必须已经变空（止损在问之前跑）。"""
+        prices = [100.0 + i for i in range(30)] + [110.0, 111.0]
+        b, ses, res = self._run(prices)
+        crash_ts = 30 * 1000
+        at_crash = [ctx for ctx, _ in b.seen if ctx["as_of"] == crash_ts]
+        self.assertTrue(at_crash)
+        one = at_crash[0]["symbols"]["AAAUSDT"]
+        self.assertFalse(one["has_position"], "止损已经把这个仓打掉了，context 还说是持仓")
+        self.assertEqual(at_crash[0]["account"]["positions"], [])
+
+
+class BrainPushContractTest(unittest.TestCase):
+    """推送式在真实时序下的三件事：watchlist 现查、过期入口判、等待可打断。"""
+
+    def _pending(self, watchlist=None, timeout_ms=8000):
+        wl = watchlist if watchlist is not None else ["AAAUSDT", "BBBUSDT"]
+        b = brain.Brain(mode="push", timeout_ms=timeout_ms,
+                        watchlist_fn=lambda: list(wl))
+        ctx = brain.build_context(2000, {"AAAUSDT": _bars(3), "BBBUSDT": _bars(3)},
+                                  account={"cash": 1000.0, "equity": 1000.0})
+        th = threading.Thread(target=b.ask, args=(ctx,), kwargs={"positions": {}},
+                              daemon=True)
+        th.start()
+        for _ in range(200):
+            if b.context() is not None:
+                break
+            time.sleep(0.01)
+        return b, th, ctx, wl
+
+    def test_watchlist_rechecked_at_submit_time(self):
+        """GET 之后把 BBBUSDT 移出清单，再 POST 它 —— 必须拒（不是 200 ok）。"""
+        b, th, ctx, wl = self._pending()
+        wl.remove("BBBUSDT")                 # 真实场景：页面把标的删了
+        payload = {"request_id": ctx["request_id"], "decisions": [
+            {"symbol": "BBBUSDT", "enter": True, "stop_distance": 1.0, "reason": "买"}]}
+        code, body, decisions = b.submit(payload)
+        self.assertEqual(code, 200)
+        self.assertEqual(body["status"], "invalid")
+        self.assertEqual(decisions, {})
+        self.assertEqual(body["rejects"][0]["code"], "not_in_watchlist")
+        th.join(timeout=5)
+
+    def test_expired_is_judged_at_entry(self):
+        """卡着 deadline 交上来：入口就判 410，不许先落库再装作过期。"""
+        b, th, ctx, wl = self._pending()
+        with b._lock:
+            b._pending["deadline"] = time.time() * 1000 - 1     # 已经过期
+        payload = {"request_id": ctx["request_id"], "decisions": []}
+        code, body, _ = b.submit(payload)
+        self.assertEqual(code, 410)
+        self.assertEqual(body["status"], "expired")
+        th.join(timeout=5)
+
+    def test_stop_interrupts_wait(self):
+        """进程要退时，等待必须立刻放行 —— 不能陪 agent 等满一个超时。"""
+        b, th, ctx, wl = self._pending(timeout_ms=30000)
+        t0 = time.time()
+        b.stop()                              # 等价于 SIGTERM 之后的动作
+        th.join(timeout=5)
+        self.assertFalse(th.is_alive(), "还卡在等待里")
+        self.assertLess(time.time() - t0, 3.0)
+
+
+class BrainInterruptTest(unittest.TestCase):
+    """P1：子进程等待要可打断，超时后要补 SIGKILL，不许留孤儿。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def _brain(self, body, timeout_ms):
+        path = _write(self.tmp, "s_%d.py" % (int(time.time() * 1000) % 10 ** 9), body)
+        return brain.Brain(mode="cmd", cmd="%s %s" % (sys.executable, path),
+                           timeout_ms=timeout_ms)
+
+    def test_stop_cuts_a_sleeping_child(self):
+        b = self._brain("import time\ntime.sleep(30)\n", timeout_ms=60000)
+        res = {}
+        th = threading.Thread(target=lambda: res.update(
+            b.ask(brain.build_context(2000, {"AAAUSDT": _bars(3)}))), daemon=True)
+        th.start()
+        time.sleep(0.5)                       # 让它真的跑起来
+        t0 = time.time()
+        b.stop()
+        th.join(timeout=8)
+        self.assertFalse(th.is_alive(), "叫停之后还卡着")
+        self.assertLess(time.time() - t0, 4.0)
+        self.assertEqual(res.get("status"), "stopped")
+
+    def test_term_ignoring_child_gets_sigkill(self):
+        """子进程把 SIGTERM 忽略掉：也要在超时后被 SIGKILL 收掉，不留孤儿。"""
+        body = ("import signal,time\n"
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                "time.sleep(30)\n")
+        b = self._brain(body, timeout_ms=600)
+        t0 = time.time()
+        res = b.ask(brain.build_context(2000, {"AAAUSDT": _bars(3)}))
+        spent = time.time() - t0
+        self.assertEqual(res["status"], "timeout")
+        self.assertLess(spent, 8.0, "超时之后还等了很久：SIGKILL 没兜住")
+        b.close()
+
+    def test_huge_output_is_killed_while_reading(self):
+        body = "import sys\nsys.stdout.write('x'*3000000)\n"
+        b = self._brain(body, timeout_ms=8000)
+        res = b.ask(brain.build_context(2000, {"AAAUSDT": _bars(3)}))
+        self.assertEqual(res["status"], "invalid")
+        self.assertIn("1MB", res["error"])
+
+
+class BrainPersistTest(unittest.TestCase):
+    """P2：落不了库 = 这一拍不动手；被拒的条目也要留痕，但重放时不算决策。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def test_persist_failure_means_no_action(self):
+        class Boom:
+            def put_brain_decisions(self, run_id, rows):
+                raise RuntimeError("disk full")
+        b = brain.Brain(mode="cmd", cmd="%s -c pass" % sys.executable, timeout_ms=8000,
+                        store=Boom(), run_id_fn=lambda: "r1",
+                        log_path=os.path.join(self.tmp, "b.jsonl"))
+        ok, err = b._persist(2000, {"AAAUSDT": brain.Decision(
+            enter=True, exit=False, stop_distance=1.0, reason="买")}, [], "ok", 3, None)
+        self.assertFalse(ok)
+        self.assertIn("没能落库", err)
+        with open(os.path.join(self.tmp, "b.jsonl"), encoding="utf-8") as fh:
+            row = json.loads(fh.readline())
+        self.assertFalse(row["persisted"])
+        self.assertIn("disk full", row["error"])
+
+    def test_rejected_rows_are_stored_but_never_replayed(self):
+        conn = store.connect(os.path.join(self.tmp, "p.db"))
+        try:
+            b = brain.Brain(mode="cmd", store=store.Store(os.path.join(self.tmp, "p.db")),
+                            run_id_fn=lambda: "r1")
+            ok, _ = b._persist(2000, {}, [{"symbol": "AAAUSDT", "code": "exit_while_flat",
+                                           "text": "空仓却说平仓"}], "invalid", 5, None)
+            self.assertTrue(ok)
+            rows = conn.execute("SELECT symbol, diag FROM brain_decisions").fetchall()
+            self.assertEqual(len(rows), 1, "拒因也要留一行，重放才看得到")
+            self.assertIn("exit_while_flat", rows[0]["diag"])
+            self.assertEqual(store.brain_decision_map(conn, "r1"), {},
+                             "被拒的条目绝不能变成决策")
+            b.store.close()
+        finally:
+            conn.close()
+
+
+DESK_BRAIN = (
+    "import json,sys\n"
+    "c=json.load(sys.stdin)\n"
+    "out=[]\n"
+    "for s,v in c['symbols'].items():\n"
+    "    if v['has_position']:\n"
+    "        out.append({'symbol':s,'exit':True,'reason':'脑子说要出'})\n"
+    "    else:\n"
+    "        out.append({'symbol':s,'enter':True,"
+    "'stop_distance':max(v.get('atr14') or 1.0,1.0),'reason':'脑子说要进'})\n"
+    "json.dump({'request_id':c['request_id'],'decisions':out},sys.stdout)\n"
+)
+
+
+class BrainRunnerIntegrationTest(unittest.TestCase):
+    """ZCode 复核的教训：单点测试全绿不等于接进 Runner 还是对的。
+
+    这个用例走的是真路径：Runner → snapshot.build_payload → 账户那本 → pipeline，
+    盯两件事：大脑看得见持仓（context.has_position），它说的"出"真的会成交。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.db = os.path.join(self.tmp, "r.db")
+        self.brain_path = _write(self.tmp, "desk.py", DESK_BRAIN)
+
+    def _runner(self, warmup=20):
+        import run as runner_mod
+        conn = store.connect(self.db)
+        st = store.Store(self.db)
+        for sym, mult in (("AAAUSDT", 1.0), ("BBBUSDT", 0.5)):
+            st.upsert_klines(sym, _price_bars([(100.0 + i) * mult for i in range(60)],
+                                              t0=1_700_000_000_000,
+                                              step=4 * 3600 * 1000))
+        st.close()
+        conn.close()
+        return runner_mod.Runner(
+            self.db, ["AAAUSDT", "BBBUSDT"], "donchian_atr", "http://fake.local",
+            poll_seconds=60, offline=True, log=lambda *a, **k: None,
+            brain_cmd="%s %s" % (sys.executable, self.brain_path),
+            brain_timeout=10000, brain_warmup=warmup)
+
+    def test_runner_lets_brain_exit_positions(self):
+        r = self._runner()
+        try:
+            r.rebuild_state()
+            payload = json.loads(r.state_json())
+            acc = payload["account"]
+            self.assertGreater(acc["trades"], 0, "大脑一张单都没成交")
+            rows = [t for blk in payload["symbols"].values() for t in blk["trades"]]
+            reasons = {t["reason"] for t in rows}
+            self.assertIn("strategy_exit", reasons, "大脑说要出，结果一笔都没卖出去")
+            texts = {t["reason_text"] for t in rows if t.get("exit_ts")}
+            self.assertIn("脑子说要出", texts, "理由没传到账本上")
+            conn = store.connect(self.db)
+            try:
+                bad = conn.execute(
+                    "SELECT COUNT(*) FROM brain_decisions WHERE diag LIKE '%exit_while_flat%'"
+                ).fetchone()[0]
+                self.assertEqual(bad, 0, "还在把'有仓说要出'当成空仓说平仓")
+            finally:
+                conn.close()
+        finally:
+            r.close()
+
+    def test_runner_replay_after_restart_keeps_decisions(self):
+        r = self._runner()
+        try:
+            r.rebuild_state()
+            first = json.loads(r.state_json())["account"]["final"]
+            r.close()
+            r2 = self._runner()
+            try:
+                r2.rebuild_state()
+                p2 = json.loads(r2.state_json())
+                self.assertEqual(p2["brain"]["calls"], 0, "重启后又问了一遍")
+                self.assertEqual(p2["brain"]["state"], "replay")
+                self.assertAlmostEqual(p2["account"]["final"], first, places=6)
+            finally:
+                r2.close()
+        finally:
+            pass

@@ -43,7 +43,7 @@ def screen(decision, has_position):
     return True, "", ""
 
 
-def run(bars, strat, initial=10_000.0):
+def run(bars, strat, initial=10_000.0, symbol=None):
     """撮合引擎：与策略无关。策略只回答 enter / exit / 止损，其余都在这里。
 
     除了 trades，还会额外收集三份"给人看的过程记录"：signals（策略说可以买的根）、
@@ -114,6 +114,15 @@ def run(bars, strat, initial=10_000.0):
             pos = None
 
         # 3) 收盘后问策略
+        # 单标的这一路也要把真实牌桌递进去（大脑看的是现金与持仓，不是"这一根怎么看"）：
+        # 少了这一步，单标的预演时大脑永远以为空仓，平仓判断会被恒拒。
+        _live = getattr(getattr(strat, "session", None), "set_live", None)
+        if _live is not None:
+            sym_name = symbol or getattr(strat, "_sym", None) or "?"
+            eq = cash + (pos["qty"] * b["close"] if pos else 0.0)
+            _live(cash=cash, equity=eq,
+                  positions=({sym_name: pos} if pos else {}),
+                  max_positions=1, sizing="full")
         d = strat.on_bar(bars, i, pos is not None, cache)
         scanned += 1            # 每根收盘都问过策略，就算扫了一次（含最前面的预热期）
         if d.diag:
@@ -384,6 +393,19 @@ class PortfolioPipeline:
                                                self.pos[sym]["stop"]))
 
         # 3) 收盘后问策略：每个标的一次，持仓与否各问各的
+        # 先把"这一刻的真实牌桌"递给策略（如果它想看牌桌）：
+        # 现金、按本拍收盘价算的净值、当前持仓。大脑必须看到真的持仓，
+        # 否则它永远以为空仓 —— 说要平仓会被当成"空仓还说平仓"拒掉。
+        equity = self.cash
+        for sym, p in self.pos.items():
+            i = here.get(sym)
+            px = self.bars[sym][i]["close"] if i is not None else p["entry_px"]
+            equity += p["qty"] * px
+        for s in self.syms:
+            _live = getattr(getattr(self.strats[s], "session", None), "set_live", None)
+            if _live is not None:
+                _live(cash=self.cash, equity=equity, positions=self.pos,
+                      max_positions=self.max_positions, sizing=self.sizing)
         wanted = []
         for s in self.syms:
             i = here[s]

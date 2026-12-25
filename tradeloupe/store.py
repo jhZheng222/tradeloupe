@@ -391,11 +391,15 @@ def brain_decision_map(conn, run_id):
     """一次读全这本 run 的判断：{(bar_ts, symbol): row}。rebuild 时按拍取，不走 DB。"""
     out = {}
     for r in conn.execute("SELECT * FROM brain_decisions WHERE run_id=?", (run_id,)):
+        diag = _loads(r["diag"]) if r["diag"] else {}
+        if isinstance(diag, dict) and diag.get("rejected"):
+            # 被拒的条目也落库（重放能看到拒因），但它不是决策 —— 绝不能变成下单依据
+            continue
         out[(r["bar_ts"], r["symbol"])] = {
             "bar_ts": r["bar_ts"], "symbol": r["symbol"],
             "enter": bool(r["enter"]), "exit": bool(r["exit"]),
             "stop_distance": r["stop_distance"], "trailing_stop": r["trailing_stop"],
-            "reason": r["reason"] or "", "diag": _loads(r["diag"]) if r["diag"] else {},
+            "reason": r["reason"] or "", "diag": diag,
             "request_id": r["request_id"]}
     return out
 

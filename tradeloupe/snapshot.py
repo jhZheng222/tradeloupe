@@ -319,12 +319,25 @@ def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
     strat = strategies.load(strategy_name)
     generated_at = generated_at or int(datetime.now(timezone.utc).timestamp() * 1000)
     needed = [strategy_name] + [n for n in (books or []) if n != strategy_name]
+    # 账户这本先算，单标的明细后算 —— 顺序是有讲究的：
+    # 接外部大脑时，判断只能在"账户视角"里问一次（大脑看的是整张牌桌：谁有仓、还剩多少钱）。
+    # 以前先跑单标的明细，那里是"各 10,000 全仓"的平行宇宙，大脑按那个视角回的判断
+    # 会被账户那本原样重用 —— 于是它永远以为空仓，说要平仓还会被当成"空仓说平仓"拒掉。
+    # 现在账户先跑，判断落进 session；单标的明细只读不重问。
+    accounts = {}
+    if with_account:
+        for name in needed:
+            one = build_account(bars_by_symbol, name, initial, sizing=sizing,
+                                order=list(bars_by_symbol),
+                                ledger=ledger if name == strategy_name else None)
+            if one:
+                accounts[name] = one
     runs = {}
     for name in needed:
         strat_name = strategies.load(name)
         for sym, bars in bars_by_symbol.items():
             if bars:
-                runs[(name, sym)] = engine.run(bars, strat_name, initial)
+                runs[(name, sym)] = engine.run(bars, strat_name, initial, symbol=sym)
     symbols = {}
     for sym, bars in bars_by_symbol.items():
         if not bars:
@@ -358,16 +371,9 @@ def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
         "symbols": symbols,
     }
     if with_account:
-        # 每个策略都按"同一个账户"跑一遍，才谈得上对比。
+        # 每个策略都按"同一个账户"跑一遍，才谈得上对比（上面已经算完）。
         # 之前 books 里那本对照账是"8 个标的各 10,000"，和自己主账户不是一个口径 ——
         # 两个数字并排放着，读者会以为在比同一件事。
-        accounts = {}
-        for name in needed:
-            one = build_account(bars_by_symbol, name, initial, sizing=sizing,
-                                order=list(bars_by_symbol),
-                                ledger=ledger if name == strategy_name else None)
-            if one:
-                accounts[name] = one
         if accounts.get(strategy_name):
             payload["account"] = accounts[strategy_name]
             payload["accounts"] = accounts

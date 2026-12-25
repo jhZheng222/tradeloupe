@@ -53,7 +53,9 @@ REJECT_TEXT = {
     "not_object": "这一条不是对象",
     "no_symbol": "没写 symbol",
     "symbol_not_str": "symbol 不是字符串",
-    "not_in_watchlist": "不在扫描清单里",
+    "not_in_watchlist": "不在扫描清单里（这一拍之后被移除了）",
+    "not_in_context": "这一拍没问这个标的（GET 之后才加进来的不算）",
+    "bad_trailing": "trailing_stop 不是有限数字",
     "enter_not_bool": "enter 不是 true/false（写成字符串或数字不认）",
     "exit_not_bool": "exit 不是 true/false（写成字符串或数字不认）",
     "enter_and_exit": "同一条里既说进又说出",
@@ -155,7 +157,7 @@ def build_context(as_of, bars_by_symbol, positions=None, account=None,
     }
 
 
-def parse_answer(payload, request_id, symbols, positions=None):
+def parse_answer(payload, request_id, symbols, positions=None, watchlist=None):
     """把 Brain 的回答校验成 Decision。
 
     返回 (decisions, rejects, status)：
@@ -164,6 +166,11 @@ def parse_answer(payload, request_id, symbols, positions=None):
       status    = ok / partial / invalid
 
     「不动手」才是默认：任何一处说不清，这一条就不作数，但原因必须留下。
+
+    `symbols` 是**这一拍问过哪些标的**（context 里的那张牌桌），
+    `watchlist` 是**此刻**的扫描清单 —— 两个都要过：
+    GET 之后被移除的标的必须拒（P0：POST 时按当时 watchlist 重校验），
+    GET 之后才加进来的标的这一拍根本没问，也不许它替这一拍做决定。
     """
     positions = positions or {}
     if not isinstance(payload, dict):
@@ -178,6 +185,9 @@ def parse_answer(payload, request_id, symbols, positions=None):
     if not isinstance(items, list):
         return {}, [{"symbol": None, "code": "decisions_not_list",
                      "text": WHOLE_TEXT["decisions_not_list"]}], "invalid"
+    if not items:
+        # 一个字不说也是一种回答：这一拍全部不动手。不是"格式错"。
+        return {}, [], "ok"
     if len(items) > len(symbols):
         return {}, [{"symbol": None, "code": "too_many",
                      "text": "%s（%d > %d）" % (WHOLE_TEXT["too_many"], len(items),
@@ -200,6 +210,10 @@ def parse_answer(payload, request_id, symbols, positions=None):
                             "text": REJECT_TEXT["symbol_not_str"]})
             continue
         if sym not in symbols:
+            rejects.append({"symbol": sym, "code": "not_in_context",
+                            "text": REJECT_TEXT["not_in_context"]})
+            continue
+        if watchlist is not None and sym not in watchlist:
             rejects.append({"symbol": sym, "code": "not_in_watchlist",
                             "text": REJECT_TEXT["not_in_watchlist"]})
             continue
@@ -265,13 +279,18 @@ def parse_answer(payload, request_id, symbols, positions=None):
             rejects.append({"symbol": sym, "code": "diag_too_big",
                             "text": REJECT_TEXT["diag_too_big"]})
             continue
-        trail = _strict_num(it.get("trailing_stop")) if "trailing_stop" in it else None
+        trail = None
+        if "trailing_stop" in it and it["trailing_stop"] is not None:
+            trail = _strict_num(it["trailing_stop"])
+            if trail is None or trail <= 0:
+                rejects.append({"symbol": sym, "code": "bad_trailing",
+                                "text": REJECT_TEXT["bad_trailing"]})
+                continue
         decisions[sym] = Decision(enter=enter, exit=exit_, stop_distance=stop,
                                   trailing_stop=trail, reason=reason, diag=diag)
     if not decisions:
         return {}, rejects, "invalid"
     return decisions, rejects, ("ok" if not rejects else "partial")
-
 
 class Brain:
     """一个可插拔的判断来源。mode = "cmd" | "push"。
@@ -288,7 +307,8 @@ class Brain:
     """
 
     def __init__(self, mode="cmd", cmd=None, timeout_ms=DEFAULT_TIMEOUT_MS,
-                 name=None, log_path=None, store=None, run_id_fn=None):
+                 name=None, log_path=None, store=None, run_id_fn=None,
+                 watchlist_fn=None, stop_event=None):
         self.mode = mode
         self.cmd = cmd
         self.timeout_ms = int(timeout_ms)
@@ -296,6 +316,10 @@ class Brain:
         self.log_path = log_path
         self.store = store                 # 判断落库（SQLite）
         self.run_id_fn = run_id_fn         # 写进哪一本账
+        # 此刻的扫描清单。POST 到达时按它重校验 —— 建请求时的那份可能已经变了。
+        self.watchlist_fn = watchlist_fn
+        # 进程要退时置位：等待必须能被它打断，否则 SIGTERM 要等满一个超时
+        self._stop = stop_event or threading.Event()
         self._lock = threading.Lock()
         self._log_lock = threading.Lock()  # jsonl 单写者：主循环和 POST 线程会同时来
         self._pending = None               # push：当前这一拍
@@ -310,10 +334,29 @@ class Brain:
             return "push:" + (self.name or "")
         return "cmd:%s" % (self.cmd or "")
 
+    def stop(self):
+        """叫停：正在等的请求立刻放行，不再等满超时。"""
+        self._stop.set()
+
+    def has_pending(self):
+        with self._lock:
+            p = self._pending
+            return bool(p is not None and p["status"] == "pending")
+
+    def _watchlist(self):
+        """此刻的扫描清单；没接就返回 None（= 不额外校验）。"""
+        fn = self.watchlist_fn
+        if fn is None:
+            return None
+        try:
+            return set(fn() or ())
+        except Exception:
+            return None
+
     # ---------- 命令式 ----------
     def _ask_cmd(self, context):
         started = time.time()
-        payload = json.dumps(context, ensure_ascii=False)
+        payload = json.dumps(context, ensure_ascii=False).encode("utf-8")
         try:
             argv = shlex.split(self.cmd or "")
         except ValueError as exc:
@@ -331,27 +374,56 @@ class Brain:
             return {"status": "invalid", "latency_ms": 0,
                     "error": "起不来：%s: %s" % (type(exc).__name__, exc), "raw": ""}
         self._procs.add(proc)
+        box = {"out": b"", "err": b"", "too_big": False, "eof": False}
+        workers = [
+            threading.Thread(target=self._feed, args=(proc, payload), daemon=True),
+            threading.Thread(target=self._read_stdout, args=(proc, box), daemon=True),
+            threading.Thread(target=self._read_stderr, args=(proc, box), daemon=True),
+        ]
+        for t in workers:
+            t.start()
+        deadline = started + self.timeout_ms / 1000.0
         try:
-            out_b, err_b = proc.communicate(input=payload.encode("utf-8"),
-                                            timeout=self.timeout_ms / 1000.0)
-        except subprocess.TimeoutExpired:
-            self._kill(proc)
-            return {"status": "timeout",
-                    "latency_ms": int((time.time() - started) * 1000),
-                    "error": "超过 %.1f 秒没回话" % (self.timeout_ms / 1000.0), "raw": ""}
+            while True:
+                if box["eof"] or box["too_big"]:
+                    break
+                if self._stop.wait(0.05):        # 期间被叫停：立刻收手
+                    self._kill(proc)
+                    return {"status": "stopped",
+                            "latency_ms": int((time.time() - started) * 1000),
+                            "error": "进程要退，这一拍不等了", "raw": ""}
+                if time.time() >= deadline:
+                    self._kill(proc)
+                    return {"status": "timeout",
+                            "latency_ms": int((time.time() - started) * 1000),
+                            "error": "超过 %.1f 秒没回话" % (self.timeout_ms / 1000.0),
+                            "raw": ""}
+            if box["too_big"]:
+                # 边读边判：超过 1MB 立刻杀，不是等它说完再判断
+                self._kill(proc)
+                return {"status": "invalid",
+                        "latency_ms": int((time.time() - started) * 1000),
+                        "error": "输出超过 1MB，这不像是判断", "raw": ""}
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self._kill(proc)
         finally:
             self._procs.discard(proc)
+            # 管道是我们开的，就得我们关：超时/叫停的那条路上读线程可能还挂着
+            for f in (proc.stdin, proc.stdout, proc.stderr):
+                try:
+                    f.close()
+                except (OSError, ValueError, AttributeError):
+                    pass
         ms = int((time.time() - started) * 1000)
-        err = (err_b or b"")[-MAX_STDERR:].decode("utf-8", "replace").strip()
+        err = (box["err"] or b"").decode("utf-8", "replace").strip()
         if proc.returncode != 0:
             tail = err.splitlines()[-1] if err else ""
             return {"status": "invalid", "latency_ms": ms,
                     "error": "退出码 %d%s" % (proc.returncode, ("：" + tail) if tail else ""),
                     "raw": ""}
-        if len(out_b or b"") > MAX_STDOUT:
-            return {"status": "invalid", "latency_ms": ms,
-                    "error": "输出超过 1MB，这不像是判断", "raw": ""}
-        out = (out_b or b"").decode("utf-8", "replace").strip()
+        out = (box["out"] or b"").decode("utf-8", "replace").strip()
         if not out:
             return {"status": "invalid", "latency_ms": ms,
                     "error": "什么都没输出%s" % (("（stderr: %s）" % err) if err else ""),
@@ -363,7 +435,59 @@ class Brain:
             return {"status": "invalid", "latency_ms": ms,
                     "error": "输出的不是合法 JSON：%s" % exc, "raw": out[:MAX_STDERR]}
 
+    @staticmethod
+    def _feed(proc, payload):
+        """把 context 写进 stdin 再关掉 —— 关流是对面子进程"我讲完了"的唯一信号。
+
+        单独一个线程：子进程不读 stdin 时，写会堵在管道里，不能拖住主线程。
+        """
+        try:
+            proc.stdin.write(payload)
+            proc.stdin.flush()
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except (OSError, ValueError):
+                pass
+
+    @staticmethod
+    def _read_stdout(proc, box):
+        """边读边数：超过上限就停手，不给它把内存写爆的机会。"""
+        buf = []
+        total = 0
+        try:
+            while True:
+                chunk = proc.stdout.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                buf.append(chunk)
+                if total > MAX_STDOUT:
+                    box["too_big"] = True
+                    break
+        except (OSError, ValueError):
+            pass
+        box["out"] = b"".join(buf)
+        box["eof"] = True
+
+    @staticmethod
+    def _read_stderr(proc, box):
+        """stderr 只留尾巴：它是给人看的线索，不是数据。"""
+        buf = b""
+        try:
+            while True:
+                chunk = proc.stderr.read(4096)
+                if not chunk:
+                    break
+                buf = (buf + chunk)[-MAX_STDERR:]
+        except (OSError, ValueError):
+            pass
+        box["err"] = buf
+
     def _kill(self, proc):
+        """先礼后兵：SIGTERM 整组，2 秒不走就 SIGKILL。"""
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
         except OSError:
@@ -372,12 +496,25 @@ class Brain:
             except OSError:
                 pass
         try:
-            proc.communicate(timeout=2)
-        except Exception:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except OSError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+        except OSError:
             pass
 
     def close(self):
         """进程要退时把还活着的子进程收掉，别留孤儿。"""
+        self._stop.set()
         with self._lock:
             procs = list(self._procs)
             p = self._pending
@@ -405,11 +542,19 @@ class Brain:
                         "deadline_ms": max(0, int(p["deadline"] - time.time() * 1000))}
         return {"request_id": None, "status": "idle"}
 
+    def _expire_locked(self, p, why="timeout"):
+        """锁内把这一拍判死：置终态 + 叫醒等待者。"""
+        if p["status"] == "pending":
+            p["status"] = "expired"
+            self._known[p["request_id"]] = why
+            p["event"].set()
+
     def submit(self, payload):
         """长驻 agent 来交判断。返回 (http_code, body, decisions)。
 
-        第一个合法 POST 在锁内 claim + 校验 + 落库；同一个 request_id 之后：
+        第一个合法 POST 在锁内 claim + 校验 + 落库标记；同一个 request_id 之后：
         内容相同 200 duplicate、内容不同 409、过期 410、不认识 404。
+        过期在入口就判（§8.4）：卡点交上来的判断不能先落库再装作过期。
         """
         rid = payload.get("request_id") if isinstance(payload, dict) else None
         with self._lock:
@@ -426,6 +571,12 @@ class Brain:
                 return 404, {"status": "unknown",
                              "error": "不认识的 request_id（现在等的是 %s）"
                                       % p["request_id"]}, {}
+            if p["status"] == "pending" and time.time() * 1000 > p["deadline"]:
+                # 入口判过期：即便等待线程还没醒，也一律不收
+                self._expire_locked(p)
+                return 410, {"status": "expired",
+                             "error": "这一拍已经过期了（等了 %.1f 秒）"
+                                      % (self.timeout_ms / 1000.0)}, {}
             if p["status"] == "applied":
                 same = (json.dumps(payload, sort_keys=True, ensure_ascii=False)
                         == p.get("fingerprint"))
@@ -437,9 +588,11 @@ class Brain:
             if p["status"] != "pending":
                 return 410, {"status": "expired",
                              "error": "这一拍已经结束（%s）" % p["status"]}, {}
-            # 校验发生在锁里：并发两个 POST，只有一个能走到这里
+            # 校验发生在锁里：并发两个 POST，只有一个能走到这里。
+            # 用的是**此刻**的 watchlist，不是建请求时那份。
             decisions, rejects, status = parse_answer(
-                payload, rid, set(p["context"]["symbols"]), p.get("positions") or {})
+                payload, rid, set(p["context"]["symbols"]), p.get("positions") or {},
+                watchlist=self._watchlist())
             p["status"] = "applied"
             p["decisions"], p["rejects"], p["result"] = decisions, rejects, status
             p["fingerprint"] = json.dumps(payload, sort_keys=True, ensure_ascii=False)
@@ -448,10 +601,19 @@ class Brain:
             as_of, ms = p["context"]["as_of"], p["latency_ms"]
             event = p["event"]
         # 落库放到锁外：HTTP 线程不该在持 Brain 锁的同时去等数据库的锁
-        self._persist(as_of, decisions, rejects, status, ms, None)
+        persisted, persist_err = self._persist(as_of, decisions, rejects, status, ms, None)
+        if not persisted:
+            # 落不了库 = 重算时读不到 = 这一拍必须不动手，否则"看到的下单"和"重放的账"对不上
+            with self._lock:
+                p["decisions"], p["result"] = {}, "invalid"
+                p["error"] = persist_err
+                decisions, status = {}, "invalid"
         event.set()
-        return 200, {"status": status, "decisions_n": len(decisions),
-                     "rejects_n": len(rejects), "rejects": rejects}, decisions
+        body = {"status": status, "decisions_n": len(decisions),
+                "rejects_n": len(rejects or []), "rejects": rejects or []}
+        if not persisted:
+            body["error"] = persist_err
+        return 200, body, decisions
 
     def _ask_push(self, context, positions=None):
         event = threading.Event()
@@ -470,27 +632,42 @@ class Brain:
                 old["event"].set()
             self._known.setdefault(context["request_id"], "pending")
             self._pending = req
-        got = event.wait(self.timeout_ms / 1000.0)
+        # 分片等待：一秒看一次，进程要退就立刻走，不陪着这个请求等满超时
+        stopped = False
+        while True:
+            if event.wait(0.05):
+                break
+            if self._stop.is_set():
+                stopped = True
+                break
+            if time.time() * 1000 > req["deadline"]:
+                break
         ms = int(time.time() * 1000 - now)
         with self._lock:
             status = req["status"]
-            if not got and status == "pending":
-                req["status"] = "expired"
+            if stopped and status == "pending":
+                self._expire_locked(req, why="stopped")
+                status = "stopped"
+            elif not event.is_set() and status == "pending":
+                self._expire_locked(req)
                 status = "expired"
-                self._known[req["request_id"]] = "timeout"
+            if status == "expired":
+                status = "timeout"
+        base = {"request_id": req["request_id"], "as_of": context["as_of"],
+                "decisions": {}, "rejects": []}
         if status == "applied":
-            return {"status": req["result"], "latency_ms": ms, "error": None,
-                    "decisions": req["decisions"], "rejects": req["rejects"],
-                    "request_id": req["request_id"], "as_of": context["as_of"]}
+            out = dict(base, status=req["result"], latency_ms=ms,
+                       decisions=req["decisions"], rejects=req["rejects"],
+                       error=req.get("error"))
+            return out
         if status == "superseded":
-            return {"status": "superseded", "latency_ms": ms,
-                    "error": "这一拍还没等到回答，就被下一拍顶掉了",
-                    "decisions": {}, "rejects": [],
-                    "request_id": req["request_id"], "as_of": context["as_of"]}
-        return {"status": "timeout", "latency_ms": ms,
-                "error": "超过 %.1f 秒没人来交判断" % (self.timeout_ms / 1000.0),
-                "decisions": {}, "rejects": [],
-                "request_id": req["request_id"], "as_of": context["as_of"]}
+            return dict(base, status="superseded", latency_ms=ms,
+                        error="这一拍还没等到回答，就被下一拍顶掉了")
+        if status == "stopped":
+            return dict(base, status="stopped", latency_ms=ms,
+                        error="进程要退，这一拍不等了")
+        return dict(base, status="timeout", latency_ms=ms,
+                    error="超过 %.1f 秒没人来交判断" % (self.timeout_ms / 1000.0))
 
     # ---------- 对外 ----------
     def ask(self, context, positions=None):
@@ -505,39 +682,67 @@ class Brain:
             if res["status"] == "ok":
                 decisions, rejects, status = parse_answer(
                     res.get("payload"), context["request_id"],
-                    set(context["symbols"]), positions or {})
+                    set(context["symbols"]), positions or {},
+                    watchlist=self._watchlist())
+                persisted = True
+                if decisions or rejects or status != "ok":
+                    persisted, persist_err = self._persist(
+                        context["as_of"], decisions, rejects, status,
+                        res["latency_ms"], None)
                 res["decisions"], res["rejects"] = decisions, rejects
                 res["status"] = status
                 res["request_id"] = context["request_id"]
                 res["as_of"] = context["as_of"]
                 if status == "invalid":
                     res["error"] = rejects[0]["text"] if rejects else "没有一条能用"
+                if not persisted:
+                    res["decisions"], res["status"] = {}, "invalid"
+                    res["error"] = persist_err
                 res.pop("payload", None)
-                self._persist(context["as_of"], decisions, rejects, status,
-                              res["latency_ms"], res.get("error"))
             else:
                 res["decisions"], res["rejects"] = {}, []
                 res["request_id"] = context["request_id"]
                 res["as_of"] = context["as_of"]
-                self._persist(context["as_of"], {}, [], res["status"],
-                              res.get("latency_ms") or 0, res.get("error"))
+                if res["status"] != "stopped":
+                    self._persist(context["as_of"], {}, [], res["status"],
+                                  res.get("latency_ms") or 0, res.get("error"))
         self._last = res
         return res
 
     def _persist(self, as_of, decisions, rejects, status, latency_ms, error):
-        """判断按 (bar_ts, symbol) 落库 —— 重算时只读这里。留痕写 jsonl。"""
-        if self.store is not None and decisions and self.run_id_fn is not None:
-            try:
-                rows = [{"bar_ts": int(as_of), "symbol": sym,
-                         "enter": d.enter, "exit": d.exit,
-                         "stop_distance": d.stop_distance,
-                         "trailing_stop": d.trailing_stop,
-                         "reason": d.reason, "diag": d.diag or {},
-                         "request_id": request_id_for(as_of)}
-                        for sym, d in decisions.items()]
-                self.store.put_brain_decisions(self.run_id_fn(), rows)
-            except Exception:
-                pass       # 落库失败不连累判断；下一次重算会重新问
+        """判断按 (bar_ts, symbol) 落库 —— 重算时只读这里。留痕写 jsonl。
+
+        返回 (ok, error)：写不进去必须让调用方知道，那一拍按不动手处理。
+        被拒的条目也落一行（diag.rejected = code），重放时能看到"这条为什么没生效"，
+        但读库时会跳过它们 —— 拒掉的判断永远不能变成决策。
+        """
+        ok = True
+        if self.store is not None and self.run_id_fn is not None:
+            rows = [{"bar_ts": int(as_of), "symbol": sym,
+                     "enter": d.enter, "exit": d.exit,
+                     "stop_distance": d.stop_distance,
+                     "trailing_stop": d.trailing_stop,
+                     "reason": d.reason, "diag": d.diag or {},
+                     "request_id": request_id_for(as_of)}
+                    for sym, d in (decisions or {}).items()]
+            for r in rejects or []:
+                if not r.get("symbol"):
+                    continue           # 没有标的的拒因（整份格式错）只进 jsonl
+                rows.append({"bar_ts": int(as_of), "symbol": r["symbol"],
+                             "enter": False, "exit": False,
+                             "stop_distance": None, "trailing_stop": None,
+                             "reason": r.get("text") or "",
+                             "diag": {"rejected": r.get("code") or "rejected"},
+                             "request_id": request_id_for(as_of)})
+            if rows:
+                try:
+                    self.store.put_brain_decisions(self.run_id_fn(), rows)
+                except Exception as exc:      # 不许吞：这一次必须算失败
+                    ok = False
+                    error = ("判断没能落库（%s: %s），这一拍按不动手处理"
+                             % (type(exc).__name__, exc))
+        if status in ("ok", "partial") and decisions and not ok:
+            status = "invalid"
         self._append_log({"request_id": request_id_for(as_of), "as_of": int(as_of),
                           "status": status, "latency_ms": latency_ms,
                           "decisions": [{"symbol": s, "enter": d.enter, "exit": d.exit,
@@ -545,7 +750,9 @@ class Brain:
                                          "reason": d.reason}
                                         for s, d in (decisions or {}).items()],
                           "rejects": rejects or [], "error": error,
+                          "persisted": ok,
                           "ts": int(time.time() * 1000)})
+        return ok, error
 
     def _append_log(self, row):
         if not self.log_path:
@@ -620,6 +827,21 @@ class BrainSession:
         self.ask_from_ts = None           # None = 只问最新一拍
         self.asked_before = None          # 上次已经问过到哪一根（库里 meta）
         self.asked_as_of = set()          # 这次重建里问过哪些拍
+
+    def set_live(self, cash=None, equity=None, positions=None,
+                 max_positions=None, sizing=None):
+        """pipeline 每次问之前把**这一刻**的真实牌桌递进来。
+
+        为什么必须这样：以前这里用的是"上一次重算出来的 payload"，而那份 payload
+        里根本没有持仓（`account` 没有 `open` 字段），于是大脑看到的永远是空仓 ——
+        它说要平仓，校验就回 exit_while_flat 恒拒；它也不知道手里有多少现金。
+        现在仓位/现金由 pipeline 当场给，和后面真正下单的是同一份 state。
+        """
+        self.account = {"cash": (round(cash, 2) if cash is not None else None),
+                        "equity": (round(equity, 2) if equity is not None else None),
+                        "max_positions": max_positions,
+                        "sizing": sizing}
+        self.positions = dict(positions or {})
 
     def bind(self, bars_by_symbol, account=None, positions=None):
         """每次重建都要重新绑：库里读出来的 bars 是新对象，id() 会变。"""
@@ -703,10 +925,6 @@ class BrainSession:
         ctx = build_context(ts, upto, positions=self.positions,
                            account=self.account, timeframe=self.timeframe,
                            timeout_ms=self.brain.timeout_ms)
-        if sym is not None and sym in ctx["symbols"]:
-            # 当前这个标的的持仓是 pipeline 当场给的（最新的）；其余标的用上一拍结束时
-            # 那份，差一拍。4h 周期下可以接受 —— 而且仓位和风控本来由系统把关。
-            ctx["symbols"][sym]["has_position"] = bool(held)
         res = self.brain.ask(ctx, positions=self.positions)
         return res.get("decisions") or {}
 

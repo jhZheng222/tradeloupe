@@ -89,6 +89,7 @@ class Runner:
         # 判断落在库里（brain_decisions 表），所以 brain 要在 store 之后建。
         self.brain = None
         self.brain_session = None
+        self._brain_stop = threading.Event()   # 进程要退时置位：让大脑的等待立刻放行
         self._brain_warmup = int(brain_warmup or 0)
         if brain_cmd or brain_push:
             data_dir = os.path.join(ROOT, "data")
@@ -97,7 +98,10 @@ class Runner:
                 timeout_ms=brain_timeout,
                 name=brain_name or brain_cmd or "外部大脑（推送式）",
                 log_path=os.path.join(data_dir, "brain_decisions.jsonl"),
-                store=self.store, run_id_fn=self._config_run_id)
+                store=self.store, run_id_fn=self._config_run_id,
+                # POST 到达时按**此刻**的 watchlist 重校验：建请求时那份可能已经变了
+                watchlist_fn=lambda: list(self.watchlist),
+                stop_event=self._brain_stop)
             self.brain_session = brain.BrainSession(self.brain)
             brain.install(self.brain_session)
             self.strategy = "brain"
@@ -432,8 +436,20 @@ class Runner:
             self._errors = {k: v for k, v in self._errors.items() if k in target}
         self.store.set_meta(watchlist.META_KEY, watchlist.dumps(target))
         if before != target:
-            # 快照跟着 watchlist 走：去掉的立刻消失；本地已有历史的立刻长出来（不用等下载）
-            self.rebuild_state()
+            # 快照跟着 watchlist 走：去掉的立刻消失；本地已有历史的立刻长出来（不用等下载）。
+            # 但如果大脑正卡在等 agent 回话上，同步重算会把这次 POST 拖到超时 ——
+            # 那就交给后台线程：HTTP 先返回"改好了"，页面下一次拉取自然看到新结果。
+            # 大脑没在等的时候保持原来的同步语义（页面改完立刻就能看到新快照）。
+            if self.brain is not None and self.brain.has_pending():
+                if self._rebuild_lock.acquire(blocking=False):
+                    try:
+                        self.rebuild_state()
+                    finally:
+                        self._rebuild_lock.release()
+                else:
+                    threading.Thread(target=self._rebuild_soon, daemon=True).start()
+            else:
+                self.rebuild_state()
         for sym in fresh:
             self._start_load(sym)
 
@@ -515,6 +531,16 @@ class Runner:
                 self._start_load(sym)
 
     # ---- 快照 ----
+    def _rebuild_soon(self):
+        """后台补一次重算：watchlist 变了但主循环正占着重算锁。"""
+        try:
+            self.rebuild_state()
+        except Exception as exc:      # 后台线程里的失败只能记一笔，不能抛给谁也接不住
+            try:
+                self.log(f"  后台重算出问题（已跳过）：{type(exc).__name__}: {exc}")
+            except Exception:
+                pass
+
     def rebuild_state(self):
         with self._rebuild_lock:
             return self._rebuild_state_locked()
@@ -555,10 +581,6 @@ class Runner:
         # 把这一份 bars 绑给大脑，并告诉它"账户现在长什么样"（上一次重算的结果）。
         # 每次重建都要重绑：库里读出来的 bars 是新对象，id() 会变。
         if self.brain_session is not None:
-            prev = (cache[1] if cache else None) or {}
-            acc_prev = prev.get("account") or {}
-            pos_prev = {p["symbol"]: p for p in (acc_prev.get("open") or [])
-                        if p.get("symbol") and p.get("qty")}
             # 判断是事件源：重算时先读库，库里有的拍绝不重问 —— 否则同一根 K 线
             # 每次重算都问一遍，既不一致也不可持续。
             run_id = self._config_run_id()
@@ -569,10 +591,10 @@ class Runner:
             except Exception:
                 self.brain_session.decisions = {}
                 self.brain_session.asked_before = None
-            self.brain_session.bind(bars_by_symbol, account={
-                "cash": acc_prev.get("cash"), "equity": acc_prev.get("final"),
-                "max_positions": acc_prev.get("max_positions"),
-                "sizing": acc_prev.get("sizing")}, positions=pos_prev)
+            # 现金/净值/持仓**不在这里塞** —— 上一拍 payload 里没有持仓字段，
+            # 拿它喂大脑会让它永远以为空仓。仓位由 pipeline 在问的那一刻当场给
+            # （见 engine.PortfolioPipeline.step 里的 set_live）。
+            self.brain_session.bind(bars_by_symbol)
             self.brain_session.ask_from_ts = self._brain_ask_from(bars_by_symbol)
 
         led = {}
@@ -1045,6 +1067,12 @@ def main(argv=None):
 
     def _ask_stop(signum, frame):
         stop.set()
+        # 让大脑的等待立刻放行：不然 SIGTERM 之后还要陪它等满 60 秒
+        if runner.brain is not None:
+            try:
+                runner.brain.stop()
+            except Exception:
+                pass
 
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
