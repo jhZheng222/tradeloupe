@@ -90,6 +90,7 @@ class Runner:
         self._errors = {}
         self._last_try = {}
         self._state_json = None
+        self._payload_cache = None      # (signature, payload)：数据没变时复用，不重算
         self._status = self._empty_status()
         self.cycles = 0
 
@@ -480,7 +481,26 @@ class Runner:
         if not bars_by_symbol:
             with self._lock:
                 self._state_json = None
+                self._payload_cache = None
             return False
+
+        # 数据没变就不重算。2 策略 × 8 标的要 2.7 秒，而 4h 周期里 240 拍只有 1 拍
+        # 真的有新 K 线 —— 其余 239 拍重算出来的东西和上一次逐字节相同。
+        # 只更新 live（灯/心跳/最后一根）与 generated_at，其余原样复用。
+        sig = (self.strategy, tuple(sorted(self.watchlist)),
+               tuple((sym, bars[-1]["ts"], len(bars))
+                     for sym, bars in sorted(bars_by_symbol.items())))
+        with self._lock:
+            cache = self._payload_cache
+        if cache is not None and cache[0] == sig:
+            payload = cache[1]
+            payload["live"] = self.live_block()
+            payload["meta"]["generated_at"] = now_ms()
+            blob = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            with self._lock:
+                self._state_json = blob
+            return True
+
         # 快照里带一份轻量 live（心跳/灯/最后一根），契约与离线页只差这一个顶层字段
         payload = snapshot.build_payload(bars_by_symbol, self.strategy,
                                          generated_at=now_ms(), live=self.live_block(),
@@ -488,6 +508,7 @@ class Runner:
         blob = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         with self._lock:
             self._state_json = blob
+            self._payload_cache = (sig, payload)
         for sym, block in payload["symbols"].items():
             self.store.record_trades(sym, block["trades"])
         return True

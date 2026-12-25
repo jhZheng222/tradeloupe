@@ -21,6 +21,10 @@ import urllib.request
 BASE_URL = "https://data-api.binance.vision"
 KLINES_PATH = "/api/v3/klines"
 
+# 一根 K 线收盘后等这么久再去问：交易所落库有几十秒延迟，
+# 卡着 00:00:00 去拉容易拿到上一根，白等一整拍。
+CLOSE_GRACE_MS = 90 * 1000
+
 INTERVAL_MS = {
     "1h": 60 * 60 * 1000,
     "4h": 4 * 60 * 60 * 1000,
@@ -152,6 +156,7 @@ class Feed:
         self.next_retry_s = 0
         self.inserted_last_cycle = 0
         self.failed_symbols = []
+        self.skipped_last_cycle = []      # 这拍因为"下一根还没收盘"而没有发请求的标的
 
     # ---- 状态 ----
     def _retry_hint_s(self):
@@ -191,9 +196,21 @@ class Feed:
         now_ms = int(now_ms if now_ms is not None else self.clock() * 1000)
         inserted = 0
         failed = []
+        skipped = []
         first_exc = None
         symbols = list(self.symbols)
+        interval_ms = INTERVAL_MS.get(self.interval, INTERVAL_MS["4h"])
         for sym in symbols:
+            # 下一根还没收盘就别问交易所：4h 周期下 240 拍里只有 1 拍真的有新 K 线，
+            # 其余 239 拍都会拉回一根未收盘的、再被 only_closed 丢掉 —— 纯浪费，
+            # 而且是对公开 API 的不礼貌。只有"本地已经落后一根以上"才会到这里。
+            last = self.store.last_open_time(sym)
+            # 我们要拉的是"本地最后一根的下一个"：它 open 在 last+1 根，收盘在 last+2 根。
+            # 所以等到 last + 2×interval + 宽限 才动手。少算这一根会把"刚收盘的那根"
+            # 当成"已经在库里"，于是每一拍都去问、每一拍都拿回 unrclosed 的那根 —— 白拉。
+            if last is not None and now_ms < last + 2 * interval_ms + CLOSE_GRACE_MS:
+                skipped.append(sym)
+                continue
             try:
                 bars = fetch_since(sym, self.next_start(sym), now_ms, self.interval,
                                    self.base_url, self.timeout, self.get_json)
@@ -208,6 +225,7 @@ class Feed:
                 if first_exc is None:
                     first_exc = exc
         self.failed_symbols = failed
+        self.skipped_last_cycle = skipped
 
         if failed and len(failed) == len(symbols):
             # 一个都没取到才算是"这一轮行情失败"
