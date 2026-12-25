@@ -221,3 +221,62 @@ ZCode 复核指出 7 处漏掉的契约，**全部采纳**。本节优先级高�
 - 事件进 `/api/activity`：发出请求 / 收到 / 部分拒绝 / 超时 / 迟到。
 - `payload.brain` 字段形状由 Doubao 公布（建议含：`name, kind(internal|cmd|push), state, request_id, as_of, latency_ms, last_reason, last_decisions_n, rejects_n, last_error`）。
 - 测试断言：坏决策不产生任何 fill / account 变化；信号守恒 `signals = fills + blocks` 仍成立。
+
+---
+
+## 9. 上下文 v2（2026-12-25，用户 seq449/451 拍板）
+
+用户问：「这点数据足够支撑大脑判断么」→ 结论是**不够**：原来只有最近 48 根裸 K 线
+（约 8 天）+ ATR，没有量、没有均线、没有多周期、没有账户约束、也没有自己上一拍说过什么。
+在这一版里补齐，`context_version: 2`。本节优先于 §2.1 的字段表。
+
+### 9.1 每个标的（`symbols[sym]`）
+
+| 字段 | 含义 | 历史不够时 |
+|---|---|---|
+| `close` / `atr14` / `atr_pct` | 收盘价、ATR14、ATR 占价格百分比 | `null` |
+| `rsi14` | Wilder RSI14 | `null` |
+| `trend.ma20/60/120/200` | 均线（收盘价简单平均） | `null` |
+| `trend.ma20_pct` … | 收盘距各均线的百分比（正=在上方） | `null` |
+| `channel.high20/low20/high60/low60` | 唐奇安通道上下沿（**不含当前这根**，与策略同口径） | `null` |
+| `channel.to_high20_pct` | 收盘距 20 根上沿的百分比（差多少突破） | `null` |
+| `return_pct.d1/d7/d30` | 近 6 / 42 / 180 根（≈1/7/30 天）涨跌幅 | `null` |
+| `range_30d.high/low` + `from_high_pct/from_low_pct` | 30 天高低点与当前位置 | `null` |
+| `volume.available/last/ma20/ratio` | 最新一根量、20 根均量、量比 | `available: false` |
+| `regime.state/text` | 制度开关的现成结论（trend_up/range/trend_down/high_vol），**不另算一套** | `unknown` |
+| `my_last.action/reason` | 上一拍**它自己**对这个标的的结论（买入/加仓/离场/不动手 + 理由 120 字） | `null` |
+| `recent_bars` | 最近 48 根 4h（收盘价窗口含 `volume`，老数据为 `null`） | — |
+| `context["1h"/"15m"]` | 上下文周期摘要：`close/bars/ma20/ma20_pct/atr_pct/chg20_pct/where` | `{"missing": true}` |
+
+纪律：所有数字由 `tradeloupe/indicators.py` + `regime.py` 算（和回测、页面同一份代码），
+且**只用 `ts <= as_of` 的已收盘 K 线**。缺数据一律 `null` / `missing`，绝不用 0 或近似值填。
+
+### 9.2 账户块（`account`）
+
+原字段不变（`cash/equity/positions/max_positions/sizing`），新增：
+
+- `risk_limits`：`sizing, risk_pct, max_position_pct, max_total_exposure_pct, max_open_risk_pct,
+  max_positions, max_adds, min_order_pct, open_risk, open_risk_held, open_risk_pending, open_risk_cap`
+  —— 数字全部来自 `policy`，**不是让大脑算钱**，是让它知道"系统最多给这笔多少空间"。
+- `recent_trades`：最近 ≤5 笔已平仓（`symbol/entry_ts/entry_px/exit_ts/exit_px/net/reason/reason_text`）。
+
+### 9.3 体积与截断
+
+- 目标：24 标的 ≤ 150 KB（`context.SIZE_TARGET`）；硬顶 200 KB（`SIZE_CAP`）。
+- 超顶依次降级，并写进 `ctx_truncated`：`recent_bars`（48→24）→ `context_tfs`
+  （1h/15m 只留收盘 + 均线位置）→ `summaries`（拿掉长窗口摘要，只留价格/ATR/持仓/最近 K 线）。
+- `ctx_bytes` 每次都会带上，页面/日志可以直接显示"这一拍喂了多大"。
+- 实测（2026-12-25，生产库副本、10 标的、无量）：48 根窗口下约 6 KB/标的。
+
+### 9.4 版本与账本
+
+- `context_version: 2`；`context_tfs`（默认 `("1h","15m")`，1m 永不进上下文）进
+  `interval_fp`，进而进 `run_id`：改了上下文就是另一本账。
+- 老大脑（`brain_echo` 等只读 `close`/`recent_bars` 的脚本）**不需要改**：新增字段只加不改。
+
+### 9.5 成交量怎么来（数据侧）
+
+- 新表 `klines_v2` 增 `volume` / `quote_volume`（可空）；`datafeed.parse_rows` 取 Binance 第 5/7 列，
+  `livefeed.parse_kline_message` 取 `k.v/k.q`。
+- 老表 `klines` 不动（仍只存 6 列）；迁移脚本把历史行的量写 `NULL`（不是 0）。
+- 回补：`scripts/backfill_volume.py --dst <副本>`（只写副本；只 UPDATE `volume IS NULL` 的行）。

@@ -35,6 +35,7 @@ import subprocess
 import threading
 import time
 
+from . import context
 from . import costs, indicators
 from .strategies.base import Decision, Strategy
 
@@ -149,14 +150,30 @@ def _strict_num(v):
 
 
 def build_context(as_of, bars_by_symbol, positions=None, account=None,
-                  timeframe="4h", timeout_ms=DEFAULT_TIMEOUT_MS):
-    """给 Brain 看的这一拍。一次覆盖全部标的 —— 它该看到整张牌桌。
+                  timeframe="4h", timeout_ms=DEFAULT_TIMEOUT_MS,
+                  context_bars=None, params=None):
+    """给 Brain 看的这一拍（context v2）。一次覆盖全部标的 —— 它该看到整张牌桌。
 
     只放 **bar_ts == as_of** 的标的：这一拍没有 K 线的标的，问了也没意义；
     给它一根旧价格，等于让它拿上一根的收盘价做这一拍的决定。
+
+    v2 相比 v1 多了什么（用户 12-25 seq449/451 / leader seq452）：
+    - 每个标的长窗口摘要：MA20/60/120/200、20/60 根通道、1/7/30 天涨跌、
+      ATR 占比、RSI14、30 天高低点、量比、制度标签、它自己上一拍的结论；
+    - 上下文周期（1h/15m）紧凑摘要：只看方向，1m 永不进来；
+    - 账户块带上风控约束与最近 5 笔已平仓 —— 不让大脑算钱，只让它知道边界；
+    - 体积硬顶与 `ctx_truncated`：超了先裁最近 K 线再降级摘要，并如实标注。
+
+    `context_bars`：{symbol: {interval: bars}}，只放**已收盘**的上下文周期 K 线。
+    `params`：{"context_tfs", "risk", "recent_trades", "my_last"}，缺省全为空。
     """
     positions = positions or {}
     account = dict(account or {})
+    params = dict(params or {})
+    context_bars = context_bars or {}
+    tfs = [t for t in (params.get("context_tfs") or context.CONTEXT_TFS)
+           if t != timeframe]          # 决策周期不重复放进上下文
+    my_last = params.get("my_last") or {}
     symbols = {}
     for sym, bars in bars_by_symbol.items():
         if not bars:
@@ -166,11 +183,9 @@ def build_context(as_of, bars_by_symbol, positions=None, account=None,
             continue                     # 掉队的标的不进这一拍
         b = bars[i]
         pos = positions.get(sym)
-        tail = bars[max(0, i - RECENT_BARS + 1):i + 1]
-        a = indicators.atr(bars, 14)[i]
-        symbols[sym] = {
-            "close": b["close"],
-            "atr14": round(a, 6) if a is not None else None,
+        tail = bars[max(0, i - context.RECENT_BARS + 1):i + 1]
+        blk = context.long_summary(bars, i)
+        blk.update({
             "has_position": bool(pos),
             "position": ({"qty": round(pos["qty"], 8),
                           "entry_px": pos["entry_px"],
@@ -178,16 +193,45 @@ def build_context(as_of, bars_by_symbol, positions=None, account=None,
                           "stop": pos.get("stop")} if pos else None),
             "stop_line": pos.get("stop") if pos else None,
             "recent_bars": [{"ts": x["ts"], "open": x["open"], "high": x["high"],
-                             "low": x["low"], "close": x["close"]} for x in tail],
-        }
+                             "low": x["low"], "close": x["close"],
+                             "volume": x.get("volume")} for x in tail],
+        })
+        if tfs:
+            per = {}
+            for tf in tfs:
+                sub = (context_bars.get(sym) or {}).get(tf)
+                if not sub:
+                    # 缺数据就说缺，不拿 4h 的数冒充 1h —— 那比不给更糟
+                    per[tf] = {"missing": True, "note": "这个周期还没有数据（等切到 klines_v2）"}
+                    continue
+                s = context.tf_summary(sub, level=1)   # 默认给全档；体积超了由 pack 降级
+                if s:
+                    s["as_of_close_ts"] = sub[-1].get("close_ts")
+                    per[tf] = s
+            if per:
+                blk["context"] = per
+        last = my_last.get(sym)
+        blk["my_last"] = ({"action": last.get("action"),
+                           "reason": (last.get("reason") or "")[:120]} if last else None)
+        symbols[sym] = blk
+
     account.setdefault("positions", [{"symbol": s, "qty": round(p["qty"], 8),
                                       "entry_px": p["entry_px"]}
                                      for s, p in positions.items()])
+    risk = params.get("risk") or {}
+    if risk:
+        # 只报数字和上限，不让大脑自己算"能买多少"——下单金额由系统按风控算
+        account["risk_limits"] = risk
+    if params.get("recent_trades"):
+        account["recent_trades"] = params["recent_trades"]
+
     c = costs.describe()            # 成本只有一个来源，这里不写字面量
-    return {
+    ctx = {
         "request_id": request_id_for(as_of),
         "as_of": int(as_of),
         "timeframe": timeframe,
+        "context_version": context.CONTEXT_VERSION,
+        "context_tfs": list(tfs),
         "symbols": symbols,
         "account": account,
         "rules": ["只做多 1x（现货，不杠杆）",
@@ -198,7 +242,10 @@ def build_context(as_of, bars_by_symbol, positions=None, account=None,
         "costs": {"fee_rate": c["fee_rate"],
                   "slippage_bps": round(c["slippage_rate"] * 10_000, 6)},
         "deadline_ms": int(timeout_ms),
+        "units": {"price": "计价货币（USDT）", "pct": "百分比数字（-1.5 表示 -1.5%）",
+                  "volume": "标的数量（base 币）"},
     }
+    return context.pack(ctx)
 
 
 def parse_answer(payload, request_id, symbols, positions=None, watchlist=None):
@@ -787,6 +834,10 @@ class Brain:
         except (TypeError, ValueError):
             res["req_chars"] = None
         res["req_symbols"] = len(context.get("symbols") or [])
+        # 上下文 v2 的三个人话字段：大脑看到的是第几版、这一份多大、有没有被裁
+        res["req_version"] = context.get("context_version")
+        res["req_bytes"] = context.get("ctx_bytes")
+        res["req_truncated"] = context.get("ctx_truncated")
         self._last = res
         return res
 
@@ -892,6 +943,9 @@ class Brain:
             # 原文只给页面看，不参与决策、不回写账本。
             "request": {"symbols": last.get("req_symbols"),
                         "chars": last.get("req_chars"),
+                        "version": last.get("req_version"),
+                        "bytes": last.get("req_bytes"),
+                        "truncated": last.get("req_truncated"),
                         "request_id": last.get("request_id"),
                         "as_of": last.get("as_of")},
             "answer": (last.get("raw") or "")[:2000],
@@ -920,13 +974,16 @@ class BrainSession:
         self._index = {}                  # symbol -> {bar_ts: i}
         self.account = {}
         self.positions = {}
+        self.context_bars = {}            # {symbol: {interval: bars}}：上下文周期（1h/15m）
+        self.risk = {}                    # 账户块里的风控约束（数字来自 policy）
+        self.recent_trades = []           # 最近几笔已平仓：给大脑一点记忆
         self._asked = {}                  # as_of -> {symbol: Decision}
         self.ask_from_ts = None           # None = 只问最新一拍
         self.asked_before = None          # 上次已经问过到哪一根（库里 meta）
         self.asked_as_of = set()          # 这次重建里问过哪些拍
 
     def set_live(self, cash=None, equity=None, positions=None,
-                 max_positions=None, sizing=None):
+                 max_positions=None, sizing=None, risk=None, recent_trades=None):
         """pipeline 每次问之前把**这一刻**的真实牌桌递进来。
 
         为什么必须这样：以前这里用的是"上一次重算出来的 payload"，而那份 payload
@@ -939,6 +996,39 @@ class BrainSession:
                         "max_positions": max_positions,
                         "sizing": sizing}
         self.positions = dict(positions or {})
+        if risk is not None:
+            self.risk = dict(risk)
+        if recent_trades is not None:
+            self.recent_trades = list(recent_trades)[-5:]
+
+    def bind_context(self, context_bars):
+        """上下文周期（1h/15m）的 K 线：切到 klines_v2 之后才有，没有就空着。
+
+        空着不是"省略"：`build_context` 会在每个标的的 context 里写
+        `{"missing": true, "note": ...}` —— 大脑看到的是"这个周期没数据"，
+        而不是以为 1h 和 4h 一样。
+        """
+        self.context_bars = dict(context_bars or {})
+
+    def _my_last(self, ts):
+        """每个标的上一次（严格早于这一拍）大脑自己说了什么。
+
+        只读同一本账里已经落库的判断（`self.decisions`），不重新问 —— 这是记忆，
+        不是又一次判断。理由截 120 字，够它认出"我上次说等回踩"。
+        """
+        out = {}
+        for (bar_ts, sym), row in self.decisions.items():
+            if bar_ts >= ts:
+                continue
+            prev = out.get(sym)
+            if prev is not None and prev[0] >= bar_ts:
+                continue
+            action = ("离场" if row.get("exit") else
+                      ("加仓" if row.get("add") else
+                       ("买入" if row.get("enter") else "不动手")))
+            out[sym] = (bar_ts, {"action": action,
+                                 "reason": row.get("reason") or ""})
+        return {s: v[1] for s, v in out.items()}
 
     def bind(self, bars_by_symbol, account=None, positions=None):
         """每次重建都要重新绑：库里读出来的 bars 是新对象，id() 会变。"""
@@ -1024,7 +1114,12 @@ class BrainSession:
                 upto[s] = bars[:i + 1]
         ctx = build_context(ts, upto, positions=self.positions,
                            account=self.account, timeframe=self.timeframe,
-                           timeout_ms=self.brain.timeout_ms)
+                           timeout_ms=self.brain.timeout_ms,
+                           context_bars=self.context_bars,
+                           params={"context_tfs": context.CONTEXT_TFS,
+                                   "risk": self.risk,
+                                   "recent_trades": self.recent_trades,
+                                   "my_last": self._my_last(ts)})
         res = self.brain.ask(ctx, positions=self.positions)
         return res.get("decisions") or {}
 

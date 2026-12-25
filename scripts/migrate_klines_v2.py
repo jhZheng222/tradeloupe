@@ -95,6 +95,8 @@ def _create_v2(conn):
           low        REAL    NOT NULL,
           close      REAL    NOT NULL,
           close_time INTEGER NOT NULL,
+          volume       REAL,
+          quote_volume REAL,
           PRIMARY KEY (symbol, interval, open_time)
         )""")
 
@@ -188,10 +190,12 @@ def migrate(src, dst, interval="4h", now=None, force=False, log=print):
 
     try:
         _create_v2(dst_conn)
+        # 老表没有成交量：显式写 NULL（不是 0），回填脚本按"volume IS NULL"补。
         dst_conn.execute(
             "INSERT OR IGNORE INTO klines_v2"
-            "(symbol, interval, open_time, open, high, low, close, close_time)"
-            " SELECT symbol, ?, open_time, open, high, low, close, close_time"
+            "(symbol, interval, open_time, open, high, low, close, close_time,"
+            " volume, quote_volume)"
+            " SELECT symbol, ?, open_time, open, high, low, close, close_time, NULL, NULL"
             " FROM klines", (interval,))
         dst_conn.commit()
         stats = validate(dst_conn, interval=interval, log=log)

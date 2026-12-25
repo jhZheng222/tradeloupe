@@ -403,6 +403,43 @@ class PortfolioPipeline:
         return kw
 
     # ---- 买多少：全项目只有这一处算金额 ----
+    def risk_block(self, equity=None):
+        """给大脑看的"系统最多让它亏多少"：数字全来自 policy，不让它自己算。
+
+        为什么要给这段：大脑只知道 `sizing=risk` 时，会把"这个信号很好"当成
+        "该重仓"；它不知道每笔只 1%、单仓 20%、组合未平仓风险 5%。
+        告诉它边界，它给的判断才不会和风控打架（打起来永远是风控赢，白问一次）。
+        """
+        pol = self.pol
+        eq = self._last_eq if equity is None else equity
+        parts = self.open_risk_parts()
+        return {
+            "sizing": self.sizing,
+            "risk_pct": round(pol.get("risk", 0.0) * 100.0, 3),
+            "max_position_pct": round(pol.get("max_position", 0.0) * 100.0, 3),
+            "max_total_exposure_pct": round(pol.get("max_exposure", 0.0) * 100.0, 3),
+            "max_open_risk_pct": round(pol.get("max_open_risk", 0.0) * 100.0, 3),
+            "max_positions": self.max_positions,
+            "max_adds": pol.get("max_adds"),
+            "min_order_pct": round(pol.get("min_order", 0.0) * 100.0, 3),
+            "open_risk": round(parts["total"], 2),
+            "open_risk_held": round(parts["held"], 2),
+            "open_risk_pending": round(parts["pending"], 2),
+            "open_risk_cap": round((eq or 0.0) * pol.get("max_open_risk", 0.0), 2),
+        }
+
+    def recent_closed(self, n=5):
+        """最近 n 笔已平仓（给大脑一点"我上次赚没赚"的记忆），字段只留可读的。"""
+        out = []
+        for t in self.trades[-n:]:
+            out.append({"symbol": t.get("symbol"),
+                        "entry_ts": t.get("entry_ts"), "entry_px": t.get("entry_px"),
+                        "exit_ts": t.get("exit_ts"), "exit_px": t.get("exit_px"),
+                        "net": round(t.get("net") or 0.0, 2),
+                        "reason": t.get("reason") or "",
+                        "reason_text": t.get("reason_text") or ""})
+        return out
+
     def open_risk_used(self):
         """组合级已用风险：持仓的 risk_amount 之和 **加上** 已排队待成交单的预占。
 
@@ -799,11 +836,14 @@ class PortfolioPipeline:
             i = here.get(sym)
             px = self.bars[sym][i]["close"] if i is not None else p["entry_px"]
             equity += p["qty"] * px
+        _risk = self.risk_block(equity)
+        _recent = self.recent_closed()
         for s in self.syms:
             _live = getattr(getattr(self.strats[s], "session", None), "set_live", None)
             if _live is not None:
                 _live(cash=self.cash, equity=equity, positions=self.pos,
-                      max_positions=self.max_positions, sizing=self.sizing)
+                      max_positions=self.max_positions, sizing=self.sizing,
+                      risk=_risk, recent_trades=_recent)
         wanted = []
         for s in self.syms:
             i = here[s]

@@ -26,9 +26,15 @@ CREATE TABLE IF NOT EXISTS klines_v2 (
   low        REAL    NOT NULL,
   close      REAL    NOT NULL,
   close_time INTEGER NOT NULL,
+  -- 成交量（v1.18 3b 加）：老数据回填前是 NULL，不是 0 —— "没有量"和"零成交"是两件事。
+  volume       REAL,
+  quote_volume REAL,
   PRIMARY KEY (symbol, interval, open_time)
 );
 """
+
+# v2 表是"已经建好并灌了数据"的表，加列只能 ALTER；老库/老副本不会有这两列。
+V2_EXTRA_COLUMNS = (("volume", "REAL"), ("quote_volume", "REAL"))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS klines (
@@ -182,6 +188,26 @@ def kline_table(conn):
     return "klines"
 
 
+def ensure_v2_volume_columns(conn):
+    """老 v2 表补 volume / quote_volume 两列（幂等）。
+
+    为什么不在建表时一次到位就完事：v2 表是用户已经迁好、正在用的表，
+    `CREATE TABLE IF NOT EXISTS` 对已存在的表什么也不做 —— 不 ALTER 的话，
+    新代码写 10 列会直接报 "no such column: volume"。
+    """
+    if not has_table(conn, "klines_v2"):
+        return False
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(klines_v2)").fetchall()}
+    added = False
+    for name, typ in V2_EXTRA_COLUMNS:
+        if name not in cols:
+            conn.execute("ALTER TABLE klines_v2 ADD COLUMN %s %s" % (name, typ))
+            added = True
+    if added:
+        conn.commit()
+    return added
+
+
 def upsert_klines(conn, symbol, bars, interval=DEFAULT_INTERVAL):
     """写 K 线，已存在的不覆盖、不报错。返回真正新写入的条数。
 
@@ -193,12 +219,14 @@ def upsert_klines(conn, symbol, bars, interval=DEFAULT_INTERVAL):
     table = kline_table(conn)
     before = conn.total_changes
     if table == "klines_v2":
+        ensure_v2_volume_columns(conn)      # 老副本没有量列：先补列再写（幂等）
         conn.executemany(
             "INSERT OR IGNORE INTO klines_v2"
-            "(symbol, interval, open_time, open, high, low, close, close_time)"
-            " VALUES (?,?,?,?,?,?,?,?)",
+            "(symbol, interval, open_time, open, high, low, close, close_time,"
+            " volume, quote_volume)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
             [(symbol, interval, b["ts"], b["open"], b["high"], b["low"], b["close"],
-              b["close_ts"]) for b in bars],
+              b["close_ts"], b.get("volume"), b.get("quote_volume")) for b in bars],
         )
     else:
         # 老表只存 4h；把别的周期写进去会污染回测样本（同一标的两种节奏混在一起）
@@ -217,10 +245,15 @@ def upsert_klines(conn, symbol, bars, interval=DEFAULT_INTERVAL):
 def bars(conn, symbol, interval=DEFAULT_INTERVAL):
     """按时间正序取回，结构直接喂给撮合引擎。"""
     if kline_table(conn) == "klines_v2":
+        ensure_v2_volume_columns(conn)
         rows = conn.execute(
-            "SELECT open_time, open, high, low, close, close_time FROM klines_v2"
-            " WHERE symbol=? AND interval=? ORDER BY open_time", (symbol, interval)
+            "SELECT open_time, open, high, low, close, close_time, volume, quote_volume"
+            " FROM klines_v2 WHERE symbol=? AND interval=? ORDER BY open_time",
+            (symbol, interval)
         ).fetchall()
+        return [{"ts": r["open_time"], "open": r["open"], "high": r["high"],
+                 "low": r["low"], "close": r["close"], "close_ts": r["close_time"],
+                 "volume": r["volume"], "quote_volume": r["quote_volume"]} for r in rows]
     else:
         if interval != DEFAULT_INTERVAL:
             return []
@@ -228,8 +261,10 @@ def bars(conn, symbol, interval=DEFAULT_INTERVAL):
             "SELECT open_time, open, high, low, close, close_time FROM klines"
             " WHERE symbol=? ORDER BY open_time", (symbol,)
         ).fetchall()
+    # 老表没有量列：显式给 None，读的人不用 hasattr/键判断
     return [{"ts": r["open_time"], "open": r["open"], "high": r["high"],
-             "low": r["low"], "close": r["close"], "close_ts": r["close_time"]} for r in rows]
+             "low": r["low"], "close": r["close"], "close_ts": r["close_time"],
+             "volume": None, "quote_volume": None} for r in rows]
 
 
 def last_open_time(conn, symbol, interval=DEFAULT_INTERVAL):

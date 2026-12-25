@@ -504,6 +504,15 @@ def parse_kline_message(text):
     for key in ("open", "high", "low", "close"):
         if not math.isfinite(bar[key]) or bar[key] <= 0:
             return None
+    # 成交量（k.v 成交量、k.q 成交额）：缺了不是错误，给 None 就行 ——
+    # 老表不存这一列，量缺失时指标要能优雅降级，不能因为一个币没量就整帧丢掉。
+    for key, src in (("volume", "v"), ("quote_volume", "q")):
+        try:
+            v = float(k.get(src))
+        except (TypeError, ValueError):
+            bar[key] = None
+            continue
+        bar[key] = v if (math.isfinite(v) and v >= 0) else None
     return (obj["s"], interval, bar, bool(k.get("x")))
 
 

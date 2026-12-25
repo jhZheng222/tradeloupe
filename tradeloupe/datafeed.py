@@ -13,6 +13,7 @@ from __future__ import annotations
 
 
 import json
+import math
 import time
 import urllib.error
 import urllib.parse
@@ -78,6 +79,8 @@ def parse_rows(rows, symbol):
     out = []
     for r in rows:
         try:
+            vol = _opt_num(r[5] if len(r) > 5 else None)
+            qvol = _opt_num(r[7] if len(r) > 7 else None)
             out.append({
                 "symbol": symbol,
                 "ts": int(r[0]),
@@ -86,10 +89,27 @@ def parse_rows(rows, symbol):
                 "low": float(r[3]),
                 "close": float(r[4]),
                 "close_ts": int(r[6]),
+                # Binance 返回 12 列：索引 5 是成交量、7 是成交额（计价货币）。
+                # 拿不到就是 None —— "没有量"必须和"零成交"分开，0 会被指标当真。
+                "volume": vol,
+                "quote_volume": qvol,
             })
         except (IndexError, TypeError, ValueError):
             continue
     return out
+
+
+def _opt_num(v):
+    """可选数字：缺失/坏值/NaN/inf/负数一律 None（成交量不会是负的）。"""
+    if v is None:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(f) or f < 0:
+        return None
+    return f
 
 
 def is_closed(bar, now_ms):

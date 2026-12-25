@@ -3344,11 +3344,22 @@ function renderBeat(){
       '没有问外部大脑。要看规则本身，见下方每个标的的"策略说"。</div></div>');
   }else{
     const rq = b.request || {};
+    // 上下文 v2：把"大脑到底看到多少东西"写成人话（版本 / 体积 / 有没有被裁）
+    const ctxBits = [];
+    if(rq.version != null) ctxBits.push('上下文 v' + rq.version);
+    if(rq.bytes != null) ctxBits.push((rq.bytes/1024).toFixed(1) + ' KB');
+    if(rq.bytes != null) ctxBits.push(rq.truncated
+      ? ('超长已裁（' + ({recent_bars:'先砍最近 K 线',context_tfs:'再压缩细周期',
+                          summaries:'最后只留价格'})[rq.truncated] + '）')
+      : '未超限未截断');
     out.push('<div><div class="k">2 · 问了大脑什么</div>' +
       '<div class="note" style="margin:4px 0 0">' +
       '标的 ' + (rq.symbols == null ? '—' : rq.symbols) + ' 个 · 发出去 ' +
       (rq.chars == null ? '—' : rq.chars.toLocaleString()) + ' 个字符 · ' +
-      '请求号 ' + esc(rq.request_id || '—') + '</div></div>');
+      '请求号 ' + esc(rq.request_id || '—') + '</div>' +
+      (ctxBits.length ? '<div class="note" style="margin:2px 0 0">' +
+        esc(ctxBits.join(' · ')) + '</div>' : '') +
+      '</div>');
     const st = b.state || b.status || '—';
     const stTxt = ({ok:'答上了', partial:'部分答上', invalid:'回答格式不认',
                     timeout:'超时没答', refused:'拒绝回答', error:'出错',

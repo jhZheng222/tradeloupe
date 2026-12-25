@@ -40,8 +40,8 @@ if sys.version_info < MIN_PY:
 
 BOOKS = ["regime_portfolio", "donchian_atr"]   # 页面策略矩阵要看的几本账：主策略 + 对照组
 
-from tradeloupe import (brain, costs, datafeed, live, livefeed, proxy, settings,  # noqa: E402
-                        snapshot, store, watchlist)
+from tradeloupe import (brain, context as context_mod, costs, datafeed, live,  # noqa: E402
+                        livefeed, proxy, settings, snapshot, store, watchlist)
 from tradeloupe import policy as policy_mod  # noqa: E402
 from tradeloupe import strategies  # noqa: E402
 
@@ -894,6 +894,7 @@ class Runner:
             # 拿它喂大脑会让它永远以为空仓。仓位由 pipeline 在问的那一刻当场给
             # （见 engine.PortfolioPipeline.step 里的 set_live）。
             self.brain_session.bind(bars_by_symbol)
+            self.brain_session.bind_context(self._context_bars(list(bars_by_symbol)))
             self.brain_session.ask_from_ts = self._brain_ask_from(bars_by_symbol)
 
         led = {}
@@ -998,10 +999,21 @@ class Runner:
         ident = "-"
         if self.brain is not None:
             ident = hashlib.sha1(self.brain.fingerprint().encode()).hexdigest()[:8]
-        raw = "%s|%s|%s|%.2f|%s|%s|%s" % (
+        raw = "%s|%s|%s|%.2f|%s|%s|%s|%s" % (
             self.strategy, pj, policy_mod.fingerprint(self.policy), 10_000.0, syms,
-            _code_fingerprint(), ident)
+            _code_fingerprint(), ident, self._interval_fp())
         return "r" + hashlib.sha1(raw.encode()).hexdigest()[:10]
+
+    def _interval_fp(self):
+        """周期指纹：决策周期 + 上下文周期。改任何一个都是另一本账。
+
+        为什么上下文周期也要进 run_id（设计稿 rev2 §2.4 / leader seq452）：
+        大脑看到的东西变了，它给出的判断就会变；同一本账里混着"看了 1h"和
+        "没看 1h"的两种判断，回放时永远对不上。代价是改 context_tfs 要重算一轮。
+        """
+        raw = "%s|%s" % (self.feed.interval,
+                         ",".join(sorted(context_mod.CONTEXT_TFS)))
+        return hashlib.sha1(raw.encode()).hexdigest()[:8]
 
     def _write_ledger(self, led):
         """把这一次算出的账落到库里，再把库里的账重放一遍跟它对照。
@@ -1051,6 +1063,32 @@ class Runner:
             with self._lock:
                 self._quotes = quotes
                 self._quotes_at = now_ms()
+
+    def _context_bars(self, syms, keep=400):
+        """上下文周期（1h/15m）的 K 线：**只有切到 klines_v2 之后才有**。
+
+        老表 `klines` 的主键没有 interval，只能存 4h —— 这时候返回空字典，
+        大脑看到的会是"这个周期没有数据"，而不是拿 4h 冒充 1h。
+        `keep` 只留最近 400 根：摘要只用得上几十根，多读一遍库是白花时间。
+        """
+        if not syms:
+            return {}
+        try:
+            if self.store.kline_table() != "klines_v2":
+                return {}
+            out = {}
+            for s in syms:
+                per = {}
+                for tf in context_mod.CONTEXT_TFS:
+                    rows = self.store.bars(s, tf)
+                    if rows:
+                        per[tf] = rows[-keep:]
+                if per:
+                    out[s] = per
+            return out
+        except Exception as exc:      # 读上下文失败不许拖垮重建（大脑少一段就少一段）
+            self.log("  读上下文周期失败（已跳过）：%s" % exc)
+            return {}
 
     def _brain_ask_from(self, bars_by_symbol):
         """哪一段历史值得问外部大脑。
