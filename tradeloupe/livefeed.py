@@ -441,3 +441,141 @@ def _rest_until(symbols_fn, quotes, stop_event, base_url=BASE_URL, get_json=None
         poll_book_ticker(list(symbols_fn() or ()), quotes, base_url=base_url,
                          get_json=get_json)
         stop_event.wait(REST_POLL_S)
+
+
+# ---------------------------------------------------------------- K 线推流（v1.18 第 3 步）
+#
+# K 线这条线以前只有 REST：每 60 秒问一次"有没有新的一根"。4h 周期下 240 次里有 239 次
+# 白问，而且新 K 线最快也要等下一次轮询才被看见。这里改成推流：交易所在这根收盘的瞬间
+# 把 `k.x == true` 的帧推过来，进程立刻知道"有一根收完了"。
+#
+# 纪律（和报价那条线一样，不许越界）：
+# - 只订阅，不带 key、不下单；
+# - 一条连接最多 MAX_STREAMS 条流（订阅太多会被交易所断、也难排查）；
+# - 订阅是**固定**的：连上时要哪些就是哪些，不做运行中动态 SUBSCRIBE（少一类状态）；
+#   watchlist 变了就整条连接重来；
+# - 收到未收盘的帧只更新"此刻价"，**不进库、不决策**：策略只认已收盘的 K 线。
+
+MAX_STREAMS = 20        # 一条连接最多几条流
+
+
+def kline_streams(symbols, intervals):
+    """要订阅的流名：每个标的 × 每个周期一条。"""
+    return ["%s@kline_%s" % (str(s).lower(), i) for s in symbols for i in intervals]
+
+
+def chunk_streams(streams, size=MAX_STREAMS):
+    """把流名切成每块 ≤size 条：订阅太多会被交易所断线。"""
+    streams = list(streams)
+    size = max(1, int(size))
+    return [streams[i:i + size] for i in range(0, len(streams), size)]
+
+
+def kline_url(streams):
+    return "wss://%s%s%s" % (WS_HOST, WS_PATH, "/".join(streams))
+
+
+def parse_kline_message(text):
+    """推流一条 K 线消息 → (symbol, interval, bar, closed) 或 None。
+
+    bar 的键和 `datafeed.parse_rows` 一致（ts/open/high/low/close/close_ts），
+    这样"推流写库"和"REST 补库"是同一张表、同一份结构，谁也喂不进第二种形状。
+    """
+    try:
+        obj = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if isinstance(obj, dict) and isinstance(obj.get("data"), dict):
+        obj = obj["data"]
+    if not isinstance(obj, dict) or obj.get("e") != "kline":
+        return None                       # 订阅回执、报价、心跳都不是 K 线
+    k = obj.get("k") or {}
+    try:
+        bar = {"symbol": obj["s"], "ts": int(k["t"]),
+               "open": float(k["o"]), "high": float(k["h"]),
+               "low": float(k["l"]), "close": float(k["c"]),
+               "close_ts": int(k["T"])}
+        interval = str(k["i"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (obj["s"], interval, bar, bool(k.get("x")))
+
+
+def connect_stream(url, on_text, stop_event, idle_timeout=90):
+    """连一次、读到断为止。和 `stream_once` 同一套帧处理，只是不碰 quotes。"""
+    return stream_once(url, None, stop_event, idle_timeout=idle_timeout,
+                       on_frame=on_text)
+
+
+def run_klines(symbols_fn, intervals_fn, on_bar, stop_event, log=print,
+               backoff=(1, 2, 5, 10, 20, 30), idle_timeout=90, wake_s=5.0):
+    """一直跑：每条连接读 K 线帧，已收盘的交给 `on_bar(symbol, interval, bar)`。
+
+    - `on_bar` 负责幂等写库（`upsert_klines` 的返回值就是"真正新写入几根"）；
+    - 报价那条线（quotes）和这条线互不影响：一条断了另一条照常；
+    - 任何异常都不许把线程带出去：接不上就只是"没有推流"，REST 那条兜底还在。
+    """
+    last_sig = None
+    sleeves = {}                    # 连接编号 → threading.Thread
+    while not stop_event.is_set():
+        symbols = list(symbols_fn() or ())
+        intervals = list(intervals_fn() or ())
+        if not symbols or not intervals:
+            stop_event.wait(wake_s)
+            continue
+        streams = kline_streams(symbols, intervals)
+        sig = (tuple(symbols), tuple(intervals))
+        if sig != last_sig:
+            # watchlist / 周期变了：停掉旧连接，按新清单重建（固定订阅，不动态增删）
+            for ev, th in list(sleeves.values()):
+                ev.set()
+            for ev, th in list(sleeves.values()):
+                th.join(timeout=2.0)
+            sleeves.clear()
+            last_sig = sig
+            log("K 线推流：订阅 %d 个标的 × %d 个周期（%d 条连接）"
+                % (len(symbols), len(intervals), len(chunk_streams(streams))))
+            for idx, chunk in enumerate(chunk_streams(streams)):
+                ev = threading.Event()
+                th = threading.Thread(
+                    target=_kline_sleeve,
+                    args=(kline_url(chunk), on_bar, ev, stop_event, log,
+                          backoff, idle_timeout),
+                    name="tl-kline-%d" % idx, daemon=True)
+                th.start()
+                sleeves[idx] = (ev, th)
+        stop_event.wait(wake_s)
+
+
+def _kline_sleeve(url, on_bar, sleeve_stop, stop_event, log,
+                  backoff, idle_timeout):
+    """一条连接的循环：断了自己退避重连，直到被外层叫停。"""
+    fails = 0
+
+    def on_text(text):
+        parsed = parse_kline_message(text)
+        if parsed is None:
+            return
+        symbol, interval, bar, closed = parsed
+        if not closed:
+            return                    # 正在走的那根：不进库、不决策
+        try:
+            on_bar(symbol, interval, bar)
+        except Exception as exc:      # noqa: BLE001 - 一根写坏了不许断整条连接
+            log("K 线推流：%s %s 这根写库失败（%s）" % (symbol, interval, exc))
+
+    while not stop_event.is_set() and not sleeve_stop.is_set():
+        try:
+            connect_stream(url, on_text, sleeve_stop, idle_timeout=idle_timeout)
+            fails = 0                 # 正常返回 = 被叫停（要重订阅）
+            continue
+        except LiveError as exc:
+            fails += 1
+            if fails in (1, 3):
+                log("K 线推流断开（%s），第 %d 次重连" % (exc, fails))
+            sleeve_stop.wait(backoff[min(fails - 1, len(backoff) - 1)])
+        except Exception as exc:      # noqa: BLE001 - 线程不能死
+            fails += 1
+            if fails in (1, 3):
+                log("K 线推流出意外（%s），重连" % exc)
+            sleeve_stop.wait(backoff[min(fails - 1, len(backoff) - 1)])

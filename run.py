@@ -27,6 +27,10 @@ import time
 from datetime import datetime
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+
+# v1.18 第 3 步：决策只认 4h 收盘；其余周期只作"上下文"（喂大脑/画图），不触发决策。
+DECISION_INTERVAL = "4h"
+CONTEXT_TFS = ("1h", "30m", "15m", "5m", "1m")
 sys.path.insert(0, ROOT)
 
 MIN_PY = (3, 9)
@@ -99,7 +103,7 @@ class Runner:
                  offline=False, log=print, get_json=None,
                  brain_cmd=None, brain_timeout=60_000, brain_name=None, brain_warmup=0,
                  brain_push=False, brain_env=None, brain_fp=None,
-                 quote_stream=False, quotes=None, policy=None):
+                 quote_stream=False, quotes=None, policy=None, kline_stream=False):
         self.log = log
         self.strategy = strategy
         if brain_cmd and brain_push:
@@ -167,6 +171,21 @@ class Runner:
                 kwargs={"base_url": base_url, "get_json": get_json, "log": log},
                 name="tl-quotes", daemon=True)
             self._quote_thread.start()
+
+        # K 线推流（v1.18 第 3 步）：收盘帧到了就写库；写进去的是**新**一根就叫醒主循环。
+        # 写库和主线程共用一个连接（sqlite3 已开 check_same_thread=False），所以要一把锁。
+        self._db_lock = threading.Lock()
+        self.kline_new = 0
+        self._bar_event = threading.Event()
+        self._kline_stop = threading.Event()
+        self._kline_thread = None
+        if kline_stream and not offline:
+            self._kline_thread = threading.Thread(
+                target=livefeed.run_klines,
+                args=(lambda: list(self.watchlist), self._kline_intervals,
+                      self._on_kline_closed, self._kline_stop),
+                kwargs={"log": self.log}, name="tl-klines", daemon=True)
+            self._kline_thread.start()
 
         self._lock = threading.Lock()            # 保护 watchlist / 下载进度 / 快照缓存
         self._rebuild_lock = threading.RLock()   # 同一时间只跑一次快照重算（可重入：页面线程要探它）
@@ -1171,6 +1190,50 @@ class Runner:
                            "watchlist": list(self.watchlist),
                            "pending": loading}, ensure_ascii=False)
 
+    # ---- K 线推流（v1.18 第 3 步）----
+    def _kline_intervals(self):
+        """要订阅哪些周期：决策周期永远要；其余周期只在 klines_v2 生效后才订。
+
+        老表（klines）主键没有 interval，往里写 1m 会被 store 直接拒绝 ——
+        与其让每一分钟刷一条写库失败，不如等 12-31 之后切到 klines_v2 再订。
+        """
+        out = [self.feed.interval]
+        try:
+            if self.store.kline_table() == "klines_v2":
+                out += [i for i in CONTEXT_TFS if i != self.feed.interval]
+        except Exception:
+            pass
+        return out
+
+    def _on_kline_closed(self, symbol, interval, bar):
+        """一根 K 线收盘了：幂等写库，只有真写进去才叫醒主循环。
+
+        `upsert_klines` 的返回值就是"真正新写入几根"。它等于 0 有两种来路：
+        REST 已经先补过、或者重连时同一帧又送了一次 —— 两种都不该再决策一次。
+        """
+        with self._db_lock:
+            n = self.store.upsert_klines(symbol, [bar], interval)
+        if not n:
+            return 0
+        with self._lock:
+            self.kline_new += n
+        if interval == self.feed.interval:
+            self._bar_event.set()      # 决策周期收盘了：让主循环立刻跑一拍
+        return n
+
+    def wait_next(self, stop, timeout):
+        """等下一拍：定时到了就跑，或者推流说决策周期收盘了就叫醒。返回是否被 K 线叫醒。"""
+        step = 0.5
+        waited = 0.0
+        while waited < timeout:
+            if stop.is_set():
+                return False
+            if self._bar_event.wait(step):
+                self._bar_event.clear()
+                return True
+            waited += step
+        return False
+
     # ---- 主循环 ----
     def cycle(self):
         started = now_ms()
@@ -1187,6 +1250,11 @@ class Runner:
             self.feed.symbols = ready or list(self.watchlist)
             res = self.feed.sync_once()
             inserted, ok = res["inserted"], res["ok"]
+            # 推流之外的兜底：WS 活着但某标的的收盘帧丢了，它永远等不到下一次决策。
+            # 这里对账最近 2 根已收盘 K 线，缺的用 REST 补；inserted==0 表示没缺。
+            rec = self.feed.reconcile_recent(count=2,
+                                             symbols=ready or list(self.watchlist))
+            inserted += rec["inserted"]
             self._refresh_quotes()
         if inserted or self._state_json is None:
             self.rebuild_state()
@@ -1215,6 +1283,12 @@ class Runner:
         # 先让后台下载线程停手：它们和主线程共用一个 SQLite 连接，
         # 库关了还去写，会报 disk I/O error 或半截事务（WAL 允许多读单写）。
         self._closed = True
+        self._kline_stop.set()                  # 让 K 线推流线程别再重连
+        self._bar_event.set()                   # 正在等"下一拍"的循环立刻醒，别拖到超时
+        kt = self._kline_thread
+        if kt is not None and kt.is_alive():
+            kt.join(timeout=3.0)
+        self._kline_thread = None
         self._quote_stop.set()                  # 让实时报价线程别再重连
         for t in list(self._threads):
             t.join(timeout=3.0)
@@ -1264,6 +1338,8 @@ def main(argv=None):
     ap.add_argument("--base-url", default=datafeed.BASE_URL, help="行情地址（测试时可换成假服务）")
     ap.add_argument("--poll", type=int, default=60, help="多少秒问一次行情")
     ap.add_argument("--offline", action="store_true", help="不联网，只看已缓存的数据")
+    ap.add_argument("--no-kline-stream", action="store_true",
+                    help="不订阅 K 线推流，只靠每拍 REST 拉（调试用；正常不用开）")
     ap.add_argument("--sizing", default=None, choices=("risk", "equal", "full"),
                     help="买多少怎么算：risk = 按止损距离定仓（默认）；"
                          "equal = 本金平均分；full = 单标的全押（只做对照）。"
@@ -1367,7 +1443,9 @@ def main(argv=None):
                         brain_name=resolved["name"], brain_warmup=args.brain_warmup,
                         brain_env=resolved["env"], brain_fp=resolved["fp"],
                         # 实时报价只在真跑时开：离线 / 测试不连网，也不起后台线程
-                        quote_stream=not args.offline, policy=pol)
+                        quote_stream=not args.offline,
+                        kline_stream=not args.offline and not args.no_kline_stream,
+                        policy=pol)
     except watchlist.WatchlistError as exc:
         print(f"  标的列表有问题：{exc}")
         return 2
@@ -1460,7 +1538,9 @@ def main(argv=None):
 
     try:
         while not stop.is_set():
-            if stop.wait(runner.poll_seconds):
+            # 定时到点就跑；K 线推流说"决策周期又收了一根"时也立刻跑（不用等满 60 秒）
+            runner.wait_next(stop, runner.poll_seconds)
+            if stop.is_set():
                 break
             try:
                 runner.cycle()

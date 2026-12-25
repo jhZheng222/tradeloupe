@@ -29,6 +29,10 @@ KLINES_PATH = "/api/v3/klines"
 CLOSE_GRACE_MS = 90 * 1000
 
 INTERVAL_MS = {
+    "1m": 60 * 1000,
+    "5m": 5 * 60 * 1000,
+    "15m": 15 * 60 * 1000,
+    "30m": 30 * 60 * 1000,
     "1h": 60 * 60 * 1000,
     "4h": 4 * 60 * 60 * 1000,
     "1d": 24 * 60 * 60 * 1000,
@@ -218,6 +222,48 @@ class Feed:
         self.state = "retrying" if self.fail_count < 3 or self.last_success_at else "offline"
         self.last_error = HUMAN_ERRORS.get(getattr(exc, "kind", "network"), HUMAN_ERRORS["network"])
         self.next_retry_s = self._retry_hint_s()
+
+    # ---- REST 兜底对账（v1.18 第 3 步）----
+    def last_closed_open_time(self, now_ms=None, interval=None):
+        """最近一根**已经收盘**的 K 线，它的 open_time 是多少（毫秒）。"""
+        name = interval or self.interval
+        step = INTERVAL_MS.get(name, INTERVAL_MS["4h"])
+        now_ms = int(now_ms if now_ms is not None else self.clock() * 1000)
+        # 正在走的那根 open 在 floor(now/step)*step；它还没收盘，所以上一根才算数
+        return (now_ms // step) * step - step
+
+    def reconcile_recent(self, count=2, now_ms=None, symbols=None, interval=None):
+        """对账最近 `count` 根已收盘 K 线：本地缺哪根，就用 REST 补哪根。
+
+        为什么推流之外还要这一步：WS 活着不代表每根 K 线都送到了 ——
+        某标的的收盘帧丢一次，没有兜底它就**永远**不会再决策（页面还会显示"推流正常"）。
+        这里和推流共用 `upsert_klines`：`inserted == 0` 表示这根本来就在，
+        上层因此不会因为"对账"再决策第二次。
+        """
+        name = interval or self.interval
+        step = INTERVAL_MS.get(name, INTERVAL_MS["4h"])
+        now_ms = int(now_ms if now_ms is not None else self.clock() * 1000)
+        # 判据是"最新那根已收盘的有没有"：只到上一根也算落后（4h 周期下就是漏了 4 小时）。
+        # count 只决定"一次补几根"，不决定"缺到哪一根算缺"。
+        target = self.last_closed_open_time(now_ms, name)
+        out = {"checked": 0, "inserted": 0, "behind": [], "failed": []}
+        for sym in (list(symbols) if symbols is not None else list(self.symbols)):
+            last = self.store.last_open_time(sym, name)
+            if last is None:
+                continue                       # 一根都没有：交给首次下载，不在这里补
+            out["checked"] += 1
+            if last >= target:
+                continue
+            out["behind"].append(sym)
+            try:
+                bars = fetch_since(sym, last + step, now_ms, name, self.base_url,
+                                   self.timeout, self.get_json, max_pages=2,
+                                   limit=max(2, int(count)))
+                if bars:
+                    out["inserted"] += self.store.upsert_klines(sym, bars, name)
+            except Exception:                  # 对账失败不许拖垮这一拍
+                out["failed"].append(sym)
+        return out
 
     # ---- 同步 ----
     def next_start(self, symbol):
