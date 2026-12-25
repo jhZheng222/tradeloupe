@@ -88,6 +88,24 @@ class AccountPnlFieldsTest(unittest.TestCase):
         self.assertLess(a["equity_now"] - a["final"],
                         max(1.0, a["positions_value"] * 0.005))
 
+    def test_initial_plus_realized_plus_unrealized_equals_equity(self):
+        """账本恒等式：本金 + 已落袋 + 浮动盈亏 == 此刻净值。
+
+        这个式子一旦不成立，页面就会同屏出现"净值"和"本金+已落袋+浮动"两套数，
+        用户第一眼看到的就是假账。含买入费的口径下它必须成立（容差 1 分钱）。
+        """
+        cases = [
+            ({"B": mk_bars([50, 51, 52])}, {}),                                  # 刚开 1 仓
+            ({"A": mk_bars([100, 101, 104, 106, 108]), "B": mk_bars([50, 51, 52])}, {}),
+            ({"A": mk_bars([100, 100, 100, 100, 100, 90, 95]),
+              "B": mk_bars([50, 50, 51, 52, 53, 54, 55])}, {"sell": 5}),          # 一亏一盈后再开
+        ]
+        for bars, kw in cases:
+            a = account_of(bars, **kw)
+            got = a["initial"] + a["realized_pnl"] + a["unrealized_pnl"]
+            self.assertAlmostEqual(got, a["equity_now"], delta=0.02,
+                                   msg="本金+已落袋+浮动 != 净值：%r" % (a,))
+
     def test_no_open_position_means_zero_positions_value(self):
         bars = {"A": mk_bars([100, 101, 104, 106, 108, 110])}   # 第 4 根卖掉，期末空仓
         a = account_of(bars)
@@ -108,8 +126,13 @@ class AccountPnlFieldsTest(unittest.TestCase):
             self.assertIn(k, p, "持仓行少了字段：%s" % k)
         # cost = 名义额 + 买入费 = 这一笔实际花掉的钱
         self.assertAlmostEqual(p["cost"], p["qty"] * p["entry_px"] + a["last_entry"]["fee"], places=2)
+        # 浮动盈亏必须扣掉买入手续费：市值 − 成本（cost 含买入费）才和账本对得上
         self.assertAlmostEqual(p["unrealized_amount"],
-                               (p["close"] - p["entry_px"]) * p["qty"], places=2)
+                               p["market_value"] - p["cost"], places=2)
+        self.assertAlmostEqual(p["unrealized_pct"],
+                               p["unrealized_amount"] / p["cost"], places=6)
+        self.assertLess(p["unrealized_amount"], (p["close"] - p["entry_px"]) * p["qty"],
+                        "没扣买入费就说明口径又回去了")
         # 第 1 根收盘决定买、第 2 根开盘成交，而第 2 根就是最后一根 → 刚买进来，还没走过一根
         self.assertEqual(p["bars_held"], 0)
         self.assertAlmostEqual(p["weight_pct"], 1.0, places=6)

@@ -169,6 +169,30 @@ PROBE_JS = r"""
 })()
 """
 
+# 粘顶顶栏判据：滚到 1500px 后，视口中心点下最上层的东西不能还是 header.top。
+# 窄屏 header 会折成一整屏（390 宽实测 866px），只要还 sticky，正文就永远被盖着 ——
+# 溢出量不出来，只有"点一下中心是谁"能抓住。
+OCCLUDE_JS = """
+(function(){
+  const W = document.documentElement.clientWidth;
+  const H = window.innerHeight;
+  window.scrollTo(0, 1500);
+  const y = Math.round(H / 2), x = Math.round(W / 2);
+  const hit = document.elementFromPoint(x, y);
+  const hdr = document.querySelector('header.top');
+  const inHeader = !!(hit && hdr && hdr.contains(hit));
+  const hdrH = hdr ? Math.round(hdr.getBoundingClientRect().height) : 0;
+  const sticky = hdr ? getComputedStyle(hdr).position === 'sticky' : false;
+  const scrolled = Math.round(window.scrollY);
+  window.scrollTo(0, 0);
+  return JSON.stringify({
+    scrolled: scrolled, headerH: hdrH, headerSticky: sticky,
+    centerHit: hit ? (hit.tagName + '#' + (hit.id || '-') + '.' + String(hit.className||'').slice(0,24)) : null,
+    occluded: inHeader && scrolled > 0
+  });
+})()
+"""
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -205,6 +229,7 @@ def main():
             pg = Page(target, w, args.height)
             pg.goto(args.url)
             info = json.loads(pg.js(PROBE_JS) or "{}")
+            info.update(json.loads(pg.js(OCCLUDE_JS) or "{}"))
             png = "%s_%d.png" % (args.out, w)
             pg.shot(png)
             info["width"] = w
@@ -213,9 +238,13 @@ def main():
             pg.close()
             print(json.dumps(info, ensure_ascii=False))
 
-        bad = [r["width"] for r in rows if r.get("overflowN") or r.get("junk")]
+        bad = [r["width"] for r in rows if r.get("overflowN") or r.get("junk") or r.get("occluded")]
         print("---")
         print("有问题的宽度：%s" % (bad or "无"))
+        for r in rows:
+            if r.get("occluded"):
+                print("  %s 宽：粘顶顶栏盖住视口中心（header %spx，中心命中 %s）"
+                      % (r["width"], r.get("headerH"), r.get("centerHit")))
         return 0 if not bad else 1
     finally:
         proc.terminate()

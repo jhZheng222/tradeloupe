@@ -110,6 +110,31 @@ class EventStreamTest(unittest.TestCase):
         self.assertIn("signal", kinds)
         self.assertIn("pass", kinds)
 
+    def test_signal_text_does_not_fake_a_donchian_channel(self):
+        """大脑模式没有 upper：事件不能说"突破前 20 根最高 —"。"""
+        r = fake_runner({"ETHUSDT": decision()})
+        r._record_cycle(0)
+        r._state_json = json.dumps({"symbols": {"ETHUSDT": {"last_decision": decision(
+            bar_ts=1735689600000 + 4 * 3600 * 1000, signal=True, upper=None,
+            exit_line=None, reason="通道没给触发线，我决定买")}}})
+        r.cycles = 2
+        r._record_cycle(0)
+        sig = [e for e in r._events if e["kind"] == "signal"]
+        self.assertEqual(len(sig), 1)
+        self.assertNotIn("前 20 根最高", sig[0]["text"])
+        self.assertNotIn("—", sig[0]["text"])
+        self.assertIn("出现买入信号", sig[0]["text"])
+
+    def test_signal_text_keeps_channel_when_strategy_gives_one(self):
+        r = fake_runner({"ETHUSDT": decision()})
+        r._record_cycle(0)
+        r._state_json = json.dumps({"symbols": {"ETHUSDT": {"last_decision": decision(
+            bar_ts=1735689600000 + 4 * 3600 * 1000, signal=True, upper=1590.5)}}})
+        r.cycles = 2
+        r._record_cycle(0)
+        sig = [e for e in r._events if e["kind"] == "signal"]
+        self.assertIn("前 20 根最高", sig[0]["text"])
+
     def test_block_text_comes_from_the_field(self):
         r = fake_runner({"BTCUSDT": decision()})
         r._record_cycle(0)

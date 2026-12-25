@@ -310,12 +310,14 @@ class LiveValuationTest(unittest.TestCase):
         v = L["valuation"]
         self.assertAlmostEqual(v["equity"], 2000.0)          # 1000 现金 + 0.01×100000
         self.assertAlmostEqual(v["positions_value"], 1000.0)
-        self.assertAlmostEqual(v["unrealized"], 100.0)       # (100000-90000)*0.01
+        # 市值 − 成本（cost=900.5 含买入费）：1000 − 900.5 = 99.5，和 snapshot 同一式子
+        self.assertAlmostEqual(v["unrealized"], 99.5)
         self.assertEqual(v["using_close_n"], 0)
         self.assertFalse(L["stale"])
         self.assertEqual(L["items"]["BTCUSDT"]["mid"], 100_000.0)
         # 比率与权重也是服务端算的，页面不用乘除
-        self.assertAlmostEqual(v["unrealized_pct"], 100 / 900, places=3)
+        self.assertAlmostEqual(v["unrealized_pct"], 99.5 / 900.5, places=3)
+        self.assertAlmostEqual(v["unrealized_pct"], v["positions"][0]["unrealized_pct"], places=5)
         self.assertAlmostEqual(v["positions"][0]["weight_pct"], 1.0)
 
     def test_falls_back_to_close_and_names_the_symbol(self):

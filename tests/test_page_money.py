@@ -151,9 +151,66 @@ class NoBrokenRenderingTest(unittest.TestCase):
         html = page_html()
         self.assertIn("最近：持仓中，不重复买", html)
 
+    # ---------- v1.15：ZCode 体检剩下的 8 条 ----------
+
+    def test_narrow_header_is_not_sticky(self):
+        """390 宽顶栏会折成一整屏（866px），再 sticky 就永远滚不上来。"""
+        html = page_html()
+        self.assertRegex(html, r"@media \(max-width:1200px\)\{[^}]*header\.top\{position:static\}")
+        self.assertIn("header.top{position:sticky", html)      # 宽屏仍然粘顶
+
+    def test_focus_card_says_it_is_not_your_account(self):
+        """焦点卡的 10,000 是单标的独立回测，不是账户净值 —— 必须说清。"""
+        html = page_html()
+        self.assertIn("不是你的账户", html)
+        self.assertIn("单独回测", html)
+        self.assertNotIn('<div class="k">净值 / 累计</div>', html)
+
+    def test_book_organ_uses_equity_not_final(self):
+        """账本器官叫"账户净值"就必须是 equity_now；final 只能作为"假设全卖掉"的注脚。"""
+        html = page_html()
+        self.assertIn("AC.equity_now != null ? AC.equity_now : AC.final", html)
+        self.assertIn("假设此刻全卖掉", html)
+        self.assertIn("账户净值 · 含持仓估值（起点", html)
+
+    def test_offline_copy_distinguishes_cache_from_no_data(self):
+        html = page_html()
+        self.assertIn('st.last_bar_ts ? "离线模式 · 看的是缓存的 K 线"', html)
+
+    def test_first_beat_shows_backend_hint(self):
+        """推送式大脑首拍要等 agent 回话：页面要说"大脑思考中"+后端 hint，不是"离线快照"。"""
+        html = page_html()
+        self.assertIn("WAITING_BACKEND", html)
+        self.assertIn("大脑思考中", html)
+        self.assertIn("payload.hint", html)
+        self.assertIn("算完这里就能增删标的", html)
+
+    def test_modal_has_focus_trap(self):
+        html = page_html()
+        for fn in ("cfgFocusables", "cfgOpenModal", "cfgCloseModal"):
+            self.assertIn("function " + fn, html)
+        self.assertIn("document.body.classList.add('modal-open')", html)
+        self.assertIn("body.modal-open{overflow:hidden}", html)
+        # 关闭要还原焦点，ESC 仍然只是关弹窗
+        self.assertIn("back.focus()", html)
+        self.assertIn("if(e.key === 'Escape'){ cfgCloseModal(); return; }", html)
+
+    def test_small_text_meets_wcag_aa(self):
+        """10.5–11.5px 的小字对比度必须 ≥4.5:1（深底 #0e141c 上 #8b9bb0 ≈ 6.1）。"""
+        html = page_html()
+        for dead in ("#5f7086", "#63748a", "#556479"):
+            self.assertNotIn(dead, html.lower(), "低对比度颜色又回来了：%s" % dead)
+        self.assertIn(".ev .t{font-family:var(--mono);font-size:11px;color:#8b9bb0", html)
+        self.assertIn(".ins .ic{font-size:10.5px;color:#8b9bb0", html)
+
+    def test_hidden_attribute_really_hides(self):
+        """离线页曾经顶着一个"实时"胶囊：.pill 的 display 盖掉了 [hidden]。"""
+        html = page_html()
+        self.assertIn("[hidden]{display:none !important}", html)
+
     def test_version_pill_matches_current(self):
         html = page_html()
-        self.assertIn('id="vertag">v1.14', html)
+        self.assertIn('id="vertag">v1.15', html)
 
 
 if __name__ == "__main__":

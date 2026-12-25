@@ -36,7 +36,7 @@ if sys.version_info < MIN_PY:
 
 BOOKS = ["regime_portfolio", "donchian_atr"]   # 页面策略矩阵要看的几本账：主策略 + 对照组
 
-from tradeloupe import brain, datafeed, live, livefeed, settings, snapshot, store, watchlist  # noqa: E402
+from tradeloupe import brain, costs, datafeed, live, livefeed, settings, snapshot, store, watchlist  # noqa: E402
 from tradeloupe import strategies  # noqa: E402
 
 def _code_fingerprint():
@@ -416,10 +416,17 @@ class Runner:
             elif was_pos is True and not d.get("has_position"):
                 self._event_exit(sym)
             if d.get("signal") and not d.get("has_position"):
-                self._push_event("signal", sym,
-                                 f"收盘 {self._money(close)} 突破前 20 根最高 "
-                                 f"{self._money(d.get('upper'))}，条件成立",
-                                 {"close": close, "upper": d.get("upper"), "gap": d.get("gap_pct")})
+                # 这句话只能由策略自己给的数支撑：Donchian 有 upper（前 20 根最高），
+                # 大脑/其它策略没有这个通道，就不能硬套"突破前 20 根最高 —"。
+                upper = d.get("upper")
+                if upper is None:
+                    text = (f"收盘 {self._money(close)} 出现买入信号"
+                            f"（{d.get('reason') or '策略放行'}），下一根开盘看风控")
+                else:
+                    text = (f"收盘 {self._money(close)} 突破前 20 根最高 "
+                            f"{self._money(upper)}，条件成立")
+                self._push_event("signal", sym, text,
+                                 {"close": close, "upper": upper, "gap": d.get("gap_pct")})
             if d.get("risk_state") == "pass":
                 self._push_event("pass", sym,
                                  "空仓、止损距离有值 → 通过，下一根开盘成交",
@@ -500,16 +507,22 @@ class Runner:
                 if sym:
                     missing.append(sym)
             qty = p.get("qty") or 0.0
-            mv = qty * px
-            pv += mv
-            unreal += (px - (p.get("entry_px") or 0.0)) * qty
-            cost += p.get("cost") or 0.0
             entry = p.get("entry_px") or 0.0
+            mv = qty * px
+            pcost = p.get("cost")
+            if not pcost:                    # 老快照没给 cost 就按"名义额 + 买入费"补
+                pcost = qty * entry + costs.fee(qty * entry)
+            # 浮动盈亏 = 市值 − 成本（含买入费），与 snapshot 那本账同一个式子；
+            # 差一分钱页面就会同屏出现两个百分比。
+            pnl = mv - pcost
+            pv += mv
+            unreal += pnl
+            cost += pcost
             rows.append({"symbol": sym, "price": round(px, 6), "fresh": fresh,
                          "age_s": q.get("age_s"), "market_value": round(mv, 2),
-                         "unrealized": round((px - entry) * qty, 2),
+                         "unrealized": round(pnl, 2),
                          # 比率也在服务端算：页面一旦自己除，就会出现两套百分比
-                         "unrealized_pct": (round(px / entry - 1, 6) if entry else None),
+                         "unrealized_pct": (round(pnl / pcost, 6) if pcost else None),
                          "stop": p.get("stop")})
         for row in rows:            # 权重 = 占持仓市值（也是服务端算）
             row["weight_pct"] = (round(row["market_value"] / pv, 6) if pv else None)

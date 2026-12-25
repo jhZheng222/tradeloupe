@@ -82,8 +82,12 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
 
     if has_pos and open_trade:
         action = "继续持有，不动"
-        unreal = last["close"] / open_trade["entry_px"] - 1
         entry_px = open_trade["entry_px"]
+        # 和账户那本账同一个式子：市值 − 成本（含买入费），不是 close/entry − 1。
+        # 两个口径只要差一点点，页面同屏就会看到 2.77% 与 2.76% 两个数。
+        _qty = open_trade.get("qty") or 0.0
+        _cost = _qty * entry_px + (open_trade.get("entry_fee") or costs.fee(_qty * entry_px))
+        unreal = ((_qty * last["close"] - _cost) / _cost) if _cost else 0.0
     else:
         unreal, entry_px = 0.0, 0.0
         # 第 4 步不能和第 3 步打架：只有筛选真的放行才说"下一根开盘买入"，
@@ -241,8 +245,9 @@ def _pnl_position(p, bars, close, last_i, ts_index):
     """一笔还拿着的仓位，按"最新一根收盘"估成页面上能读的一行。
 
     口径与账本一致：cost = 买入名义额 + 买入手续费（**实际花掉的钱**），
-    浮动盈亏按 close − entry_px（entry_px 已含买入滑点），不预扣将来卖出的费用 ——
-    页面必须写明这一点，否则"浮动盈亏"会比真卖掉时多出一点。
+    浮动盈亏 = 市值 − 成本，所以**买入费已经扣掉了**（不预扣将来卖出的费用，页面要写明）。
+    以前写 (close − entry_px) × qty 漏了买入费，导致
+    「本金 + 已落袋 + 浮动 ≠ 净值」，差的正好是几笔买入费 —— 这是账对不上的根。
     """
     qty = p.get("qty") or 0.0
     entry_px = p.get("entry_px") or 0.0
@@ -252,7 +257,7 @@ def _pnl_position(p, bars, close, last_i, ts_index):
         entry_fee = costs.fee(notional)
     cost = notional + entry_fee
     market_value = qty * close
-    amount = (close - entry_px) * qty
+    amount = market_value - cost        # 含买入费：卖了才付的那部分不在这里扣
     entry_i = ts_index.get(p.get("entry_ts"))
     bars_held = (last_i - entry_i) if (entry_i is not None and last_i is not None) else None
     return {
