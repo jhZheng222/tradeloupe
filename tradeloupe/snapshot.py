@@ -266,6 +266,7 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
         ledger["signals"] = acc["signals"]
         ledger["blocks"] = acc["blocks"]
         ledger["snap"] = last
+        ledger["open"] = acc.get("open") or []
         ledger["initial"] = acc["initial"]
         ledger["final"] = acc["final"]
 

@@ -43,8 +43,11 @@ CREATE TABLE IF NOT EXISTS trades (
 );
 
 -- 账本：一笔成交一行，append-only，永不更新。可以由它重放整个账户。
+-- run_id 是"这一本账属于哪套配置"（策略/仓位/起点/标的清单）。
+-- 换配置就换一本账：旧 fills 不参与新账的重放，否则 reconcile 会永久亮红而且自愈不了。
 CREATE TABLE IF NOT EXISTS fills (
   id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id    TEXT    NOT NULL,
   ts        INTEGER NOT NULL,
   symbol    TEXT    NOT NULL,
   strategy  TEXT,
@@ -54,22 +57,25 @@ CREATE TABLE IF NOT EXISTS fills (
   qty       REAL    NOT NULL,
   fee       REAL    NOT NULL,
   reason    TEXT,
-  UNIQUE(ts, symbol, side)
+  UNIQUE(run_id, ts, symbol, side)
 );
 
 -- 账户快照：每拍一条（现金 + 持仓市值）。用来回答"账户是哪一刻停的、停在哪"
 CREATE TABLE IF NOT EXISTS account_snap (
-  ts      INTEGER PRIMARY KEY,
+  run_id  TEXT    NOT NULL DEFAULT '',
+  ts      INTEGER NOT NULL,
   cash    REAL    NOT NULL,
   equity  REAL    NOT NULL,
   in_pos  INTEGER NOT NULL,
   symbols TEXT,
-  sizing  TEXT
+  sizing  TEXT,
+  PRIMARY KEY (run_id, ts)
 );
 
 -- 信号：有身份、有结局。signals = fills + blocks 是这套流程的自检等式
 CREATE TABLE IF NOT EXISTS signals (
-  id        INTEGER PRIMARY KEY,
+  run_id    TEXT    NOT NULL DEFAULT '',
+  id        INTEGER NOT NULL,
   ts        INTEGER NOT NULL,
   symbol    TEXT    NOT NULL,
   strategy  TEXT,
@@ -77,7 +83,8 @@ CREATE TABLE IF NOT EXISTS signals (
   reason    TEXT,
   state     TEXT,
   code      TEXT,
-  text      TEXT
+  text      TEXT,
+  PRIMARY KEY (run_id, id)
 );
 """
 
@@ -90,8 +97,26 @@ def connect(path):
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     conn.commit()
     return conn
+
+
+def _migrate(conn):
+    """把早期版本的账本表升到带 run_id 的结构。
+
+    早期 fills 的唯一键是 (ts,symbol,side)，没有 run_id —— 换配置后新旧两本账会互相
+    撞键、也会被一起重放。这里直接重建这三张表：账本本来就是"能从 K 线重算出来"的
+    东西，重建的代价是一轮重算，留着坏账的代价是永久亮红。
+    """
+    def cols(t):
+        return {r[1] for r in conn.execute("PRAGMA table_info(%s)" % t)}
+
+    for t, need in (("fills", "run_id"), ("account_snap", "run_id"), ("signals", "run_id")):
+        have = cols(t)
+        if have and need not in have:
+            conn.execute("DROP TABLE %s" % t)
+    conn.executescript(SCHEMA)
 
 
 def upsert_klines(conn, symbol, bars):
@@ -153,7 +178,8 @@ def count_trades(conn, symbol=None):
 _REJECTED = ("already_in_position", "no_stop_distance", "unfilled")
 
 
-def append_ledger(conn, trades, snap, signals=None, blocks=None, strategy=None):
+def append_ledger(conn, trades, snap, signals=None, blocks=None, strategy=None,
+                  run_id="", open_positions=None):
     """把 Pipeline 算出的成交、信号、净值落库。重复调用不会重复记账。
 
     fills 是 append-only 的（一笔成交两行：买入、卖出），
@@ -161,21 +187,25 @@ def append_ledger(conn, trades, snap, signals=None, blocks=None, strategy=None):
     返回本次真正新写入的行数。
     """
     before = conn.total_changes
-    # 1) 账户快照：一次重算的末拍一行（主键是末拍 ts，所以数据没变时不会新增）
+    # 1) 账户快照：一次重算的末拍一行。同一个 (run_id, ts) 再算一遍要覆盖 ——
+    #    这只描述"账户此刻长什么样"，不是成交记录，覆盖不会让历史失真。
     if snap:
         conn.execute(
-            "INSERT OR IGNORE INTO account_snap(ts, cash, equity, in_pos, symbols, sizing)"
-            " VALUES (?,?,?,?,?,?)",
-            (snap["ts"], snap.get("cash") or 0.0, snap["equity"],
+            "INSERT INTO account_snap(run_id, ts, cash, equity, in_pos, symbols, sizing)"
+            " VALUES (?,?,?,?,?,?,?)"
+            " ON CONFLICT(run_id, ts) DO UPDATE SET cash=excluded.cash,"
+            " equity=excluded.equity, in_pos=excluded.in_pos,"
+            " symbols=excluded.symbols, sizing=excluded.sizing",
+            (run_id, snap["ts"], snap.get("cash") or 0.0, snap["equity"],
              1 if snap.get("in_pos") else 0, ",".join(snap.get("symbols") or []),
              snap.get("sizing")),
         )
     # 2) 信号先全部落成 new（有 id 才不会被覆盖）
     if signals:
         conn.executemany(
-            "INSERT OR IGNORE INTO signals(id, ts, symbol, strategy, action, reason, state)"
-            " VALUES (?,?,?,?,?,?,?)",
-            [(g["id"], g["ts"], g["symbol"], strategy or g.get("strategy"), "enter",
+            "INSERT OR IGNORE INTO signals(run_id, id, ts, symbol, strategy, action,"
+            " reason, state) VALUES (?,?,?,?,?,?,?,?)",
+            [(run_id, g["id"], g["ts"], g["symbol"], strategy or g.get("strategy"), "enter",
               g.get("reason"), "new") for g in signals],
         )
     # 3) 没成交的记结局
@@ -187,36 +217,53 @@ def append_ledger(conn, trades, snap, signals=None, blocks=None, strategy=None):
         state = "rejected" if b.get("code") in _REJECTED else "lost_slot"
         per_sig[sid] = (state, b.get("code"), b.get("text"))
     if per_sig:
-        conn.executemany("UPDATE signals SET state=?, code=?, text=? WHERE id=?",
-                         [(v[0], v[1], v[2], k) for k, v in per_sig.items()])
+        conn.executemany("UPDATE signals SET state=?, code=?, text=?"
+                         " WHERE run_id=? AND id=?",
+                         [(v[0], v[1], v[2], run_id, k) for k, v in per_sig.items()])
     # 4) 成交的记 filled
     done = sorted({t["signal_id"] for t in (trades or []) if t.get("signal_id") is not None})
     if done:
-        conn.executemany("UPDATE signals SET state='filled' WHERE id=? AND state='new'"
-                         " OR id=? AND state='new'", [(i, i) for i in done])
+        conn.executemany("UPDATE signals SET state='filled'"
+                         " WHERE run_id=? AND id=? AND state='new'",
+                         [(run_id, i) for i in done])
     # 5) 账本：一笔成交两行
+    # open_at_end 是"样本末尾还拿着，按收盘价估个值"，它**不是一笔卖出**。
+    # 写进账本就等于伪造成交：每跨一根新 K 线就多一条同仓位的卖单，旧的那条还留着，
+    # 重放出来的现金会一路虚高（实测第 2 根就差 10,171）。未平仓只由 holdings 快照表达。
     rows = []
     for t in (trades or []):
         qty = t.get("qty")
-        if qty is None:
+        if qty is None or t.get("reason") == "open_at_end":
             continue
-        rows.append((t["entry_ts"], t["symbol"], t.get("strategy"), t.get("signal_id"), "buy",
-                     t["entry_px"], qty, t["entry_fee"], "entry"))
-        rows.append((t["exit_ts"], t["symbol"], t.get("strategy"), t.get("signal_id"), "sell",
-                     t["exit_px"], qty, t["fees"] - t["entry_fee"], t.get("reason")))
+        rows.append((run_id, t["entry_ts"], t["symbol"], t.get("strategy"),
+                     t.get("signal_id"), "buy", t["entry_px"], qty, t["entry_fee"], "entry"))
+        rows.append((run_id, t["exit_ts"], t["symbol"], t.get("strategy"),
+                     t.get("signal_id"), "sell", t["exit_px"], qty,
+                     t["fees"] - t["entry_fee"], t.get("reason")))
+    # 末尾还拿着的仓位只记"买入"这条腿。少了它，重放出来的现金会比真实现金多出
+    # 一笔持仓成本；多记一条"卖出"，又会凭空造出一笔没发生的平仓。
+    for p in (open_positions or []):
+        if p.get("qty") is None:
+            continue
+        rows.append((run_id, p["entry_ts"], p["symbol"], p.get("strategy"),
+                     p.get("signal_id"), "buy", p["entry_px"], p["qty"],
+                     p.get("entry_fee") or 0.0, "entry"))
     if rows:
         conn.executemany(
-            "INSERT OR IGNORE INTO fills(ts, symbol, strategy, signal_id, side, px, qty, fee, reason)"
-            " VALUES (?,?,?,?,?,?,?,?,?)", rows)
+            "INSERT OR IGNORE INTO fills(run_id, ts, symbol, strategy, signal_id, side,"
+            " px, qty, fee, reason) VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
     conn.commit()
     return conn.total_changes - before
 
 
-def ledger_summary(conn):
+def ledger_summary(conn, run_id=""):
     """账本现状：多少行、最后一拍在哪、账户停在哪。启动时用它报"从哪接上"。"""
-    f = conn.execute("SELECT COUNT(*) AS n, MIN(ts) AS a, MAX(ts) AS b FROM fills").fetchone()
-    a = conn.execute("SELECT * FROM account_snap ORDER BY ts DESC LIMIT 1").fetchone()
-    s = conn.execute("SELECT state, COUNT(*) AS n FROM signals GROUP BY state").fetchall()
+    f = conn.execute("SELECT COUNT(*) AS n, MIN(ts) AS a, MAX(ts) AS b FROM fills"
+                     " WHERE run_id=?", (run_id,)).fetchone()
+    a = conn.execute("SELECT * FROM account_snap WHERE run_id=? ORDER BY ts DESC LIMIT 1",
+                     (run_id,)).fetchone()
+    s = conn.execute("SELECT state, COUNT(*) AS n FROM signals WHERE run_id=?"
+                     " GROUP BY state", (run_id,)).fetchall()
     return {
         "fills": f["n"], "first_fill_ts": f["a"], "last_fill_ts": f["b"],
         "last_snap_ts": a["ts"] if a else None,
@@ -226,14 +273,15 @@ def ledger_summary(conn):
     }
 
 
-def reconcile(conn, initial, final_cash, snap=None):
+def reconcile(conn, initial, final_cash, snap=None, run_id=""):
     """库里的账 vs 这一次重算出来的账，逐项对。
 
     这是第 4 步"观察者对账"的实现：不靠"我觉得一样"，靠把 fills 重放一遍
     再把现金加回去，跟 Pipeline 算出来的现金比到分。
     """
     out = {"ok": True, "items": [], "diff": []}
-    rows = conn.execute("SELECT side, px, qty, fee FROM fills").fetchall()
+    rows = conn.execute("SELECT side, px, qty, fee FROM fills WHERE run_id=? ORDER BY ts, id",
+                        (run_id,)).fetchall()
     cash = initial
     for r in rows:
         gross = r["px"] * r["qty"]
@@ -245,7 +293,8 @@ def reconcile(conn, initial, final_cash, snap=None):
         out["diff"].append("现金差 %.6f（fills 重放 vs Pipeline）" % (cash - final_cash))
 
     if snap:
-        last = conn.execute("SELECT ts, equity FROM account_snap ORDER BY ts DESC LIMIT 1").fetchone()
+        last = conn.execute("SELECT ts, equity FROM account_snap WHERE run_id=?"
+                            " ORDER BY ts DESC LIMIT 1", (run_id,)).fetchone()
         if last and last["ts"] == snap["ts"]:
             d = last["equity"] - snap["equity"]
             out["items"].append(("库里末拍净值", round(last["equity"], 6)))
@@ -299,17 +348,25 @@ class Store:
             return count_trades(self.conn, symbol)
 
     # 账本
-    def append_ledger(self, trades, snap, signals=None, blocks=None, strategy=None):
+    def append_ledger(self, trades, snap, signals=None, blocks=None, strategy=None,
+                      run_id="", open_positions=None):
         with self.lock:
-            return append_ledger(self.conn, trades, snap, signals, blocks, strategy)
+            return append_ledger(self.conn, trades, snap, signals, blocks, strategy,
+                                 run_id, open_positions)
 
-    def ledger_summary(self):
+    def ledger_summary(self, run_id=""):
         with self.lock:
-            return ledger_summary(self.conn)
+            return ledger_summary(self.conn, run_id)
 
-    def reconcile(self, initial, final_cash, snap=None):
+    def reconcile(self, initial, cash, snap=None, run_id=""):
         with self.lock:
-            return reconcile(self.conn, initial, final_cash, snap)
+            return reconcile(self.conn, initial, cash, snap, run_id)
+
+    def ledger_runs(self):
+        """库里有几本账（换过几次配置）。用来在页面上说清"这是哪一本"。"""
+        with self.lock:
+            return [r["run_id"] for r in self.conn.execute(
+                "SELECT DISTINCT run_id FROM fills ORDER BY run_id")]
 
     def get_meta(self, key, default=None):
         with self.lock:

@@ -35,6 +35,17 @@ def _bars(shift=0, n=150):
     return out
 
 
+def _bars_up(n=120):
+    """只涨不跌：donchian 突破后一路持有到样本末尾（用来测 open_at_end）。"""
+    out, px = [], 100.0
+    for i in range(n):
+        px *= 1.0 if i < 30 else 1.008
+        out.append({"ts": T0 + i * H4, "open": round(px, 6),
+                    "high": round(px * 1.004, 6), "low": round(px * 0.998, 6),
+                    "close": round(px, 6)})
+    return out
+
+
 def _data():
     return {"AAAUSDT": _bars(0), "BBBUSDT": _bars(9)}
 
@@ -59,8 +70,9 @@ class LedgerTest(unittest.TestCase):
         a = r["account"]
         self.assertGreater(len(a["trades"]), 0)
         st = store.Store(self.path)
-        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"])
-        n = st.ledger_summary()["fills"]
+        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                         run_id="r1")
+        n = st.ledger_summary("r1")["fills"]
         st.close()
         self.assertEqual(n, len(a["trades"]) * 2)
 
@@ -69,13 +81,19 @@ class LedgerTest(unittest.TestCase):
         r = _run()
         a = r["account"]
         st = store.Store(self.path)
-        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"])
-        first = st.ledger_summary()
-        again = st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"])
-        second = st.ledger_summary()
+        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                         run_id="r1")
+        first = st.ledger_summary("r1")
+        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                         run_id="r1", open_positions=a.get("open"))
+        second = st.ledger_summary("r1")
+        snaps = st.conn.execute("SELECT COUNT(*) AS c FROM account_snap"
+                                " WHERE run_id='r1'").fetchone()["c"]
         st.close()
-        self.assertEqual(again, 0)
+        # 成交行数不能涨 —— 这才是"重启重算不重复记账"。
+        # account_snap 是"账户此刻长什么样"，同一拍覆盖，行数只能是 1。
         self.assertEqual(first["fills"], second["fills"])
+        self.assertEqual(snaps, 1)
 
     def test_signal_conservation_in_db(self):
         """signals 表里每一条都有结局：filled / rejected / lost_slot，不留 new。"""
@@ -83,8 +101,9 @@ class LedgerTest(unittest.TestCase):
         a = r["account"]
         self.assertGreater(len(a["blocks"]), 0)
         st = store.Store(self.path)
-        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"])
-        by_state = st.ledger_summary()["signals"]
+        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                         run_id="r1")
+        by_state = st.ledger_summary("r1")["signals"]
         st.close()
         self.assertNotIn("new", by_state)
         self.assertEqual(by_state.get("filled", 0), len(a["trades"]))
@@ -96,8 +115,9 @@ class LedgerTest(unittest.TestCase):
         r = _run()
         a = r["account"]
         st = store.Store(self.path)
-        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"])
-        rep = st.reconcile(a["initial"], a["final"], a["equity"][-1])
+        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                         run_id="r1")
+        rep = st.reconcile(a["initial"], a["final"], a["equity"][-1], "r1")
         st.close()
         self.assertTrue(rep["ok"], rep["diff"])
         self.assertLess(abs(rep["items"][0][1] - rep["items"][1][1]), 0.01)
@@ -107,11 +127,12 @@ class LedgerTest(unittest.TestCase):
         r = _run()
         a = r["account"]
         st = store.Store(self.path)
-        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"])
+        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                         run_id="r1")
         st.conn.execute("DELETE FROM fills WHERE rowid IN"
-                        " (SELECT rowid FROM fills WHERE side='sell' LIMIT 1)")
+                        " (SELECT rowid FROM fills WHERE side='sell' AND run_id='r1' LIMIT 1)")
         st.conn.commit()
-        rep = st.reconcile(a["initial"], a["final"], a["equity"][-1])
+        rep = st.reconcile(a["initial"], a["final"], a["equity"][-1], "r1")
         st.close()
         self.assertFalse(rep["ok"])
 
@@ -120,22 +141,80 @@ class LedgerTest(unittest.TestCase):
         r = _run()
         a = r["account"]
         st = store.Store(self.path)
-        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"])
+        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                         run_id="r1")
         row = st.conn.execute("SELECT cash, equity, in_pos FROM account_snap"
-                              " ORDER BY ts DESC LIMIT 1").fetchone()
+                              " WHERE run_id='r1' ORDER BY ts DESC LIMIT 1").fetchone()
         st.close()
         self.assertAlmostEqual(row["equity"], a["final"], places=2)
         self.assertGreater(row["cash"], 0)
+
+    def test_open_at_end_is_not_a_fill(self):
+        """样本末尾的"按收盘价估个值"不是成交，绝不能写进账本。
+
+        写成成交的后果：持仓每跨一根新 K 线就多一条同仓位的卖单，旧那条还留着，
+        重放出来的现金一路虚高 —— 页面上的对账会永久亮红，而且越算越红。
+        """
+        bars = {"AAAUSDT": _bars_up(120)}
+        p = engine.PortfolioPipeline(bars, lambda: strategies.load("donchian_atr"),
+                                     sizing="full")
+        a = p.run()["account"]
+        self.assertTrue(a["open_at_end"], "这组数据要停在持仓上才测得到")
+        self.assertTrue(any(t["reason"] == "open_at_end" for t in a["trades"]))
+        st = store.Store(self.path)
+        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                         run_id="r1", open_positions=a.get("open"))
+        n = st.ledger_summary("r1")["fills"]
+        closed = [t for t in a["trades"] if t["reason"] != "open_at_end"]
+        st.close()
+        # 已平仓：一买一卖两行；只剩持仓：只记买入那一条腿（绝不伪造卖出）
+        self.assertEqual(n, len(closed) * 2 + len(a["open"]))
+
+    def test_open_at_end_does_not_break_reconcile(self):
+        """持仓跨 bar 重算多次，账本不涨、现金仍然对得上。"""
+        st = store.Store(self.path)
+        prev = 0
+        for n in (100, 110, 118):
+            bars = {"AAAUSDT": _bars_up(n)}
+            a = engine.PortfolioPipeline(bars, lambda: strategies.load("donchian_atr"),
+                                         sizing="full").run()["account"]
+            st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                             run_id="r1", open_positions=a.get("open"))
+            info = st.ledger_summary("r1")
+            rep = st.reconcile(a["initial"], a["equity"][-1]["cash"],
+                               a["equity"][-1], "r1")
+            self.assertTrue(rep["ok"], "n=%d: %s" % (n, rep["diff"]))
+            self.assertGreaterEqual(info["fills"], prev, "账本只能长不能短")
+            prev = info["fills"]
+        st.close()
+
+    def test_run_id_isolates_configs(self):
+        """换配置换一本账：旧 fills 不参与新账的重放，否则永久亮红且自愈不了。"""
+        st = store.Store(self.path)
+        a = _run()["account"]
+        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                         run_id="r1")
+        # 另一套配置（换标的）算出来的账，起点一样但成交不同
+        other = engine.PortfolioPipeline({"CCCUSDT": _bars(3)},
+                                         lambda: strategies.load("donchian_atr"),
+                                         sizing="full").run()["account"]
+        st.append_ledger(other["trades"], other["equity"][-1], other["signals"],
+                         other["blocks"], run_id="r2")
+        rep = st.reconcile(other["initial"], other["equity"][-1]["cash"],
+                           other["equity"][-1], "r2")
+        st.close()
+        self.assertTrue(rep["ok"], rep["diff"])
 
     def test_restart_reads_last_snap(self):
         """重启后能从库里读到"上一次停在哪"，不是从 10,000 重新开始。"""
         r = _run()
         a = r["account"]
         st = store.Store(self.path)
-        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"])
+        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                         run_id="r1")
         st.close()
         st2 = store.Store(self.path)          # 模拟重启：同一个库重新打开
-        s = st2.ledger_summary()
+        s = st2.ledger_summary("r1")
         st2.close()
         self.assertIsNotNone(s["last_snap_ts"])
         self.assertEqual(s["last_snap_ts"], a["equity"][-1]["ts"])

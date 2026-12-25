@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import json
 import os
 import signal
@@ -533,13 +534,15 @@ class Runner:
         两者都是"这一次进程能不能自证清白"的证据。
         """
         acc = (payload or {}).get("account") or {}
+        run_id = self._config_run_id()
         try:
-            info = self.store.ledger_summary()
+            info = self.store.ledger_summary(run_id)
             snap = None
             if acc.get("last_ts"):
                 snap = {"ts": acc["last_ts"], "equity": acc.get("final")}
             rep = self.store.reconcile(acc.get("initial", 10_000.0),
-                                       acc.get("final", 0.0), snap)
+                                       acc.get("cash") or acc.get("final", 0.0),
+                                       snap, run_id)
         except Exception as e:
             with self._lock:
                 self._ledger = {"ok": False, "error": str(e), "rows_added": 0}
@@ -547,13 +550,23 @@ class Runner:
         with self._lock:
             self._ledger = {
                 "ok": rep["ok"], "diff": rep["diff"], "rows_added": 0,
-                "source": "db",
+                "source": "db", "run_id": run_id,
                 "fills": info["fills"], "signals": info["signals"],
                 "last_snap_ts": info["last_snap_ts"],
                 "last_equity": info["last_equity"],
                 "replay_cash": (rep["items"][0][1] if rep["items"] else None),
                 "pipeline_cash": (rep["items"][1][1] if len(rep["items"]) > 1 else None),
             }
+
+    def _config_run_id(self):
+        """这一本账属于哪套配置。换策略/换仓位/换标的清单就是另一本账。
+
+        不换就会出这个事：用户点了加一个标的，新账户的 initial 拿去重放旧配置的
+        fills，现金永远对不上 —— 而且越算越红，自愈不了。
+        """
+        syms = ",".join(sorted(self.watchlist))
+        raw = "%s|%s|%s" % (self.strategy, "equal", syms)
+        return "r" + hashlib.sha1(raw.encode()).hexdigest()[:10]
 
     def _write_ledger(self, led):
         """把这一次算出的账落到库里，再把库里的账重放一遍跟它对照。
@@ -563,11 +576,17 @@ class Runner:
         """
         if not led or not led.get("snap"):
             return
+        run_id = self._config_run_id()
+        snap = led["snap"]
+        # 对账要比的是**现金**，不是净值：末拍还拿着仓时，净值里有持仓市值，
+        # 而账本里只有已落袋的成交 —— 拿净值比账本，等于要求"账本里有笔没发生的卖出"。
+        cash = snap.get("cash")
         try:
-            n = self.store.append_ledger(led["trades"], led["snap"],
-                                         led["signals"], led["blocks"], self.strategy)
-            rep = self.store.reconcile(led["initial"], led["final"], led["snap"])
-            info = self.store.ledger_summary()
+            n = self.store.append_ledger(led["trades"], snap,
+                                         led["signals"], led["blocks"], self.strategy,
+                                         run_id, led.get("open"))
+            rep = self.store.reconcile(led["initial"], cash, snap, run_id)
+            info = self.store.ledger_summary(run_id)
         except Exception as e:                       # 账本坏了不能连累页面
             with self._lock:
                 self._ledger = {"ok": False, "error": str(e), "rows_added": 0}
@@ -575,6 +594,7 @@ class Runner:
         with self._lock:
             self._ledger = {
                 "ok": rep["ok"], "diff": rep["diff"], "rows_added": n,
+                "run_id": run_id,
                 "fills": info["fills"], "signals": info["signals"],
                 "last_snap_ts": info["last_snap_ts"],
                 "last_equity": info["last_equity"],

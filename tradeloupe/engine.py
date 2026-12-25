@@ -455,6 +455,12 @@ class PortfolioPipeline:
         return ev
 
     def finish(self):
+        # 末尾还拿着的仓位：账本里必须有它们的"买入"，否则重放现金会凭空多出持仓成本。
+        # 但它们没有卖出 —— open_at_end 那笔"按收盘价估值"不是成交，不写进账本。
+        open_positions = [{k: p.get(k) for k in
+                           ("symbol", "strategy", "qty", "entry_px", "entry_raw",
+                            "entry_ts", "entry_fee", "stop", "signal_id")}
+                          for p in self.pos.values()]
         open_at_end = False
         if self.pos:
             last_ts = max(self.bars[s][-1]["ts"] for s in self.pos)
@@ -467,8 +473,10 @@ class PortfolioPipeline:
             open_at_end = True
             for p in reversed(self.equity):
                 if p["ts"] == last_ts:
+                    # 只改净值（把持仓按收盘价算进去变成最终净值），
+                    # **不改 cash** —— cash 是"已落袋的现金"，账本重放要比的正是它。
+                    # 把 cash 改成"假设卖掉之后"的钱，等于要求账本里有一笔没发生的卖出。
                     p["equity"] = self.cash
-                    p["cash"] = self.cash
                     p["in_pos"] = False
                     p["symbols"] = []
                     break
@@ -492,7 +500,8 @@ class PortfolioPipeline:
                             "signals": self.signals, "blocks": self.blocks,
                             "scanned": self.scanned, "scanned_ready": self.scanned_ready,
                             "symbols": self.syms, "sizing": self.sizing,
-                            "budget": self.budget, "max_positions": self.max_positions},
+                            "budget": self.budget, "max_positions": self.max_positions,
+                            "open": open_positions},
                 "by_symbol": by_symbol}
 
     def run(self):
