@@ -234,7 +234,7 @@ def build_books(bars_by_symbol, names, initial=10_000.0, regime_by_symbol=None,
 
 
 def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_000.0,
-                  sizing="equal", order=None):
+                  sizing="equal", order=None, ledger=None):
     """账户级：一个账户、一笔现金、多标的共享。这是页面默认要展示的那本账。
 
     与 build_symbol 的关系：账户是"我到底赚了多少"，标的是"钱是从哪来的"。
@@ -258,6 +258,17 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
             "net": r["net"], "contribution": r.get("contribution", 0.0),
             "fees": r["fees"],
         }
+    # 落库要的东西：成交明细、信号、拦截、末拍快照。
+    # 塞进调用方给的 dict 而不是放进返回值 —— 页面不需要 211 条信号的明细，
+    # 但库需要，而它们必须是同一次计算出来的那一份。
+    if ledger is not None:
+        ledger["trades"] = acc["trades"]
+        ledger["signals"] = acc["signals"]
+        ledger["blocks"] = acc["blocks"]
+        ledger["snap"] = last
+        ledger["initial"] = acc["initial"]
+        ledger["final"] = acc["final"]
+
     return {
         "initial": m["initial"], "final": m["final"],
         "total_return": m["total_return"], "max_dd": m["max_dd"],
@@ -270,6 +281,8 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
         "open_at_end": m["open_at_end"],
         "equity": eq,
         "holding": last.get("symbols") or [],
+        "cash": round(last.get("cash") or 0.0, 2),
+        "last_ts": last.get("ts"),
         "by_symbol": by_symbol,
         "blocks": len(acc["blocks"]), "signals": len(acc["signals"]),
         "scanned": acc["scanned"],
@@ -279,7 +292,7 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
 def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
                   window=None, generated_at=None, initial=10_000.0, live=None,
                   books=None, regime_symbol="BTCUSDT", sizing="equal",
-                  with_account=True):
+                  with_account=True, ledger=None):
     strat = strategies.load(strategy_name)
     generated_at = generated_at or int(datetime.now(timezone.utc).timestamp() * 1000)
     needed = [strategy_name] + [n for n in (books or []) if n != strategy_name]
@@ -328,7 +341,8 @@ def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
         accounts = {}
         for name in needed:
             one = build_account(bars_by_symbol, name, initial, sizing=sizing,
-                                order=list(bars_by_symbol))
+                                order=list(bars_by_symbol),
+                                ledger=ledger if name == strategy_name else None)
             if one:
                 accounts[name] = one
         if accounts.get(strategy_name):

@@ -224,6 +224,13 @@ def yearly(res, bars):
 
 SLOT_BLOCK_TEXT = ("账户这一刻只能持一个仓位，同一时间有 {n} 个标的出信号，"
                    "先给了排在前面、且有现金的那个")
+# 这两个不是 screen() 的规则，是排单层的结局：BLOCK_TEXT 是"规则允许不允许"，
+# 这里是"排上了但没走到成交"。分开存，页面的规则表才不会凭空多出两条。
+PIPELINE_BLOCK_TEXT = {
+    "slot_taken": SLOT_BLOCK_TEXT,
+    "duplicate": "这个标的已经有一张待成交的单，这一拍的同向信号不再重复下单",
+    "no_bar": "排了单，但下一拍这个标的没有 K 线，单子作废",
+}
 
 
 def _trade_row(pos, exit_ts, exit_px, bars_held, net, reason, reason_text, sell_px_raw):
@@ -231,8 +238,11 @@ def _trade_row(pos, exit_ts, exit_px, bars_held, net, reason, reason_text, sell_
     fees = pos["entry_fee"] + costs.fee(proceeds)
     return {
         "symbol": pos["symbol"], "strategy": pos.get("strategy"),
+        "signal_id": pos.get("signal_id"),
         "entry_ts": pos["entry_ts"], "entry_px": pos["entry_px"],
         "exit_ts": exit_ts, "exit_px": exit_px, "bars": bars_held,
+        "qty": pos["qty"], "entry_fee": pos["entry_fee"],
+        "notional": pos["qty"] * pos["entry_px"],
         "gross": pos["qty"] * (sell_px_raw - pos["entry_raw"]),
         "fees": fees,
         "net": net, "reason": reason,
@@ -243,190 +253,263 @@ def _trade_row(pos, exit_ts, exit_px, bars_held, net, reason, reason_text, sell_
     }
 
 
-def run_portfolio(bars_by_symbol, make_strategy, initial=10_000.0, order=None,
-                  sizing="equal"):
-    """一个账户、一笔现金、多个标的共享 —— 这才是"所有交易在一个账户"。
+class PortfolioPipeline:
+    """一条链：喂"一拍"进去，吐事件出来。回测和运行共用这一份状态机。
 
-    sizing="equal"：每个仓位固定 initial/标的数（默认）。一个账户同时持有几个币，
-                    各占一份钱，互不挤占。这是"账户里买了 8 个币"的样子。
-    sizing="full" ：每次把现金全押一个标的，最多一个仓位。这是"账户里永远只拿一个币"，
-                    8 个标的抢一个仓位额度 —— 真实但风险极高，保留作对照。
+    回测 = 按时间顺序把历史每一拍喂完；运行 = 每 4 小时喂一拍。
+    两者**只有喂的速度不同**，状态转移和记账是同一段代码 ——
+    这是"回测说的和实盘做的是同一件事"的唯一保证。
+    以前 run() 和 build_payload() 是两套代码，于是出现过"页面说 BTC、账本按各标的"。
 
-    make_strategy: 无参可调用，返回一个**新**策略实例。必须每标的给独立实例 ——
-                   策略的 prepare() 把"这根属于哪个制度/哪个人的仓"存在自己身上，
-                   共用一个实例会互相覆盖（每标的独立跑时暴露不出来）。
-
-    返回 account（账户级）+ by_symbol（归因）+ 过程记录。
+    每一拍做四件事（顺序不能换）：
+      1. 执行上一拍收盘定下的动作（本拍开盘成交）
+      2. 查盘中持仓的止损
+      3. 收盘后问策略（每个标的一次）
+      4. 排下一拍的订单 + 记一条账户净值
     """
-    syms = [s for s in (order or list(bars_by_symbol)) if bars_by_symbol.get(s)]
-    if not syms:
-        raise ValueError("没有可跑的标的")
-    full = (sizing == "full")
-    budget = initial if full else initial / len(syms)
-    max_pos = 1 if full else len(syms)
 
-    strats, caches = {}, {}
-    for s in syms:
-        strats[s] = make_strategy()
-        caches[s] = strats[s].prepare(bars_by_symbol[s])
+    def __init__(self, bars_by_symbol, make_strategy, initial=10_000.0,
+                 order=None, sizing="equal"):
+        syms = [s for s in (order or list(bars_by_symbol)) if bars_by_symbol.get(s)]
+        if not syms:
+            raise ValueError("没有可跑的标的")
+        self.bars = bars_by_symbol
+        self.syms = syms
+        self.sizing = sizing
+        self.initial = initial
+        self.budget = initial if sizing == "full" else initial / len(syms)
+        self.max_positions = 1 if sizing == "full" else len(syms)
 
-    index = {s: {b["ts"]: i for i, b in enumerate(bars_by_symbol[s])} for s in syms}
-    ts_all = sorted({b["ts"] for s in syms for b in bars_by_symbol[s]})
+        # 每标的必须是独立策略实例：策略把状态（这根属于哪个制度/谁的仓）存在自己身上
+        self.strats, self.caches = {}, {}
+        for s in syms:
+            self.strats[s] = make_strategy()
+            self.caches[s] = self.strats[s].prepare(bars_by_symbol[s])
+        self.index = {s: {b["ts"]: i for i, b in enumerate(bars_by_symbol[s])} for s in syms}
 
-    cash = initial
-    pos = {}                      # sym -> 仓位
-    pending_buy, pending_sell = {}, {}   # sym -> 待执行（本拍收盘定、下拍开盘做）
-    trades, eq_curve, entries, signals, blocks = [], [], [], [], []
-    scanned = scanned_ready = 0
+        self.cash = initial
+        self.pos = {}                       # sym -> 仓位
+        self.pending_buy, self.pending_sell = {}, {}
+        self.trades, self.equity, self.entries = [], [], []
+        self.signals, self.blocks = [], []
+        self.scanned = self.scanned_ready = 0
+        self.seq = 0                        # 事件序号（给信号发身份证用）
 
-    def close_pos(sym, ts, px, i, reason, reason_text, px_raw):
-        nonlocal cash
-        p = pos.pop(sym)
+    # ---- 内部 ----
+    def _close(self, sym, ts, px, i, reason, reason_text, px_raw):
+        p = self.pos.pop(sym)
         proceeds = p["qty"] * px
         after_fee = proceeds - costs.fee(proceeds)
-        cash += after_fee
-        # 这笔交易的净盈亏 = 到手现金 - 当初投进去的钱。与其他持仓无关。
-        trades.append(_trade_row(p, ts, px, i - p["entry_i"], after_fee - p["cash_before"],
-                                 reason, reason_text, px_raw))
+        self.cash += after_fee
+        # 这笔的净盈亏 = 到手现金 - 当初投进去的钱，与其他持仓无关
+        t = _trade_row(p, ts, px, i - p["entry_i"], after_fee - p["cash_before"],
+                       reason, reason_text, px_raw)
+        self.trades.append(t)
+        return t
 
-    for ts in ts_all:
-        here = {s: index[s].get(ts) for s in syms}
+    def _signal(self, **kw):
+        self.seq += 1
+        kw["id"] = self.seq
+        self.signals.append(kw)
+        return kw
 
-        # 1) 先执行上一拍收盘定下的动作（本拍开盘成交）
-        for sym in list(pending_sell):
+    # ---- 一拍 ----
+    def step(self, ts):
+        """推进一拍。返回这一拍产生的事件（成交/信号/拦截），供观察者消费。"""
+        here = {s: self.index[s].get(ts) for s in self.syms}
+        ev = {"ts": ts, "fills": [], "signals": [], "blocks": []}
+
+        # 1) 执行上一拍收盘定下的动作（本拍开盘成交）
+        for sym in list(self.pending_sell):
             i = here[sym]
-            if i is None or sym not in pos:
-                pending_sell.pop(sym, None)
+            if i is None or sym not in self.pos:
+                self.pending_sell.pop(sym, None)
                 continue
-            b = bars_by_symbol[sym][i]
-            ps = pending_sell.pop(sym)
-            close_pos(sym, b["ts"], costs.sell_fill(b["open"]), i,
-                      ps["code"], ps["text"], b["open"])
-        for sym in list(pending_buy):
+            b = self.bars[sym][i]
+            ps = self.pending_sell.pop(sym)
+            ev["fills"].append(self._close(sym, b["ts"], costs.sell_fill(b["open"]), i,
+                                           ps["code"], ps["text"], b["open"]))
+        for sym in list(self.pending_buy):
             i = here[sym]
             if i is None:
-                pending_buy.pop(sym, None)
+                pb0 = self.pending_buy.pop(sym)
+                blk = {"signal_id": pb0.get("signal_id"), "signal_ts": pb0["signal_ts"],
+                       "symbol": sym, "code": "no_bar",
+                       "text": PIPELINE_BLOCK_TEXT["no_bar"]}
+                self.blocks.append(blk)
+                ev["blocks"].append(blk)
                 continue
             # 现金不够半个仓位就不开：硬买只会变成零碎仓，手续费占比失控
-            if sym in pos or len(pos) >= max_pos or cash < budget * 0.5:
-                blocks.append({"signal_ts": pending_buy[sym]["signal_ts"], "symbol": sym,
-                               "code": "slot_taken",
-                               "text": SLOT_BLOCK_TEXT.format(n=1)})
-                pending_buy.pop(sym, None)
+            if sym in self.pos or len(self.pos) >= self.max_positions or \
+                    self.cash < self.budget * 0.5:
+                blk = {"signal_ts": self.pending_buy[sym]["signal_ts"], "symbol": sym,
+                       "code": "slot_taken", "text": SLOT_BLOCK_TEXT.format(n=1)}
+                self.blocks.append(blk)
+                ev["blocks"].append(blk)
+                self.pending_buy.pop(sym, None)
                 continue
-            pb = pending_buy.pop(sym)
-            b = bars_by_symbol[sym][i]
+            pb = self.pending_buy.pop(sym)
+            b = self.bars[sym][i]
             px = costs.buy_fill(b["open"])
-            spend = min(budget, cash)
+            spend = min(self.budget, self.cash)
             qty = spend / (px * (1 + costs.FEE_RATE))
-            cash -= spend
-            pos[sym] = {"symbol": sym, "strategy": pb["strategy"], "qty": qty,
-                        "entry_px": px, "entry_raw": b["open"], "entry_ts": b["ts"],
-                        "entry_i": i, "stop": px - pb["stop_distance"],
-                        "entry_fee": costs.fee(qty * px), "cash_before": spend,
-                        "upper": pb["diag"].get("upper"), "atr": pb["diag"].get("atr")}
-            entries.append({"ts": b["ts"], "symbol": sym, "px": px, "qty": qty,
-                            "notional": qty * px, "fee": pos[sym]["entry_fee"],
-                            "stop": pos[sym]["stop"], "signal_ts": pb.get("signal_ts"),
-                            "signal_close": pb.get("signal_close"),
-                            "signal_upper": pb.get("signal_upper")})
+            self.cash -= spend
+            self.pos[sym] = {"symbol": sym, "strategy": pb["strategy"], "qty": qty,
+                             "entry_px": px, "entry_raw": b["open"], "entry_ts": b["ts"],
+                             "entry_i": i, "stop": px - pb["stop_distance"],
+                             "entry_fee": costs.fee(qty * px), "cash_before": spend,
+                             "upper": pb["diag"].get("upper"), "atr": pb["diag"].get("atr"),
+                             "signal_id": pb.get("signal_id")}
+            self.entries.append({"ts": b["ts"], "symbol": sym, "px": px, "qty": qty,
+                                 "notional": qty * px, "fee": self.pos[sym]["entry_fee"],
+                                 "stop": self.pos[sym]["stop"],
+                                 "signal_id": pb.get("signal_id"),
+                                 "signal_ts": pb.get("signal_ts"),
+                                 "signal_close": pb.get("signal_close"),
+                                 "signal_upper": pb.get("signal_upper")})
 
         # 2) 盘中止损：每个持仓各自查
-        for sym in list(pos):
+        for sym in list(self.pos):
             i = here[sym]
             if i is None:
                 continue
-            b = bars_by_symbol[sym][i]
-            if b["low"] <= pos[sym]["stop"]:
-                close_pos(sym, b["ts"], costs.sell_fill(pos[sym]["stop"]), i,
-                          "atr_stop", "触发止损", pos[sym]["stop"])
+            b = self.bars[sym][i]
+            if b["low"] <= self.pos[sym]["stop"]:
+                ev["fills"].append(self._close(sym, b["ts"], costs.sell_fill(self.pos[sym]["stop"]),
+                                               i, "atr_stop", "触发止损",
+                                               self.pos[sym]["stop"]))
 
         # 3) 收盘后问策略：每个标的一次，持仓与否各问各的
         wanted = []
-        for s in syms:
+        for s in self.syms:
             i = here[s]
             if i is None:
                 continue
-            bars = bars_by_symbol[s]
+            bars = self.bars[s]
             b = bars[i]
-            held = s in pos
-            d = strats[s].on_bar(bars, i, held, caches[s])
-            scanned += 1
+            held = s in self.pos
+            d = self.strats[s].on_bar(bars, i, held, self.caches[s])
+            self.scanned += 1
             if d.diag:
-                scanned_ready += 1
+                self.scanned_ready += 1
             ok, block_code, block_text = screen(d, held)
             if d.enter:
-                signals.append({"ts": b["ts"], "symbol": s, "close": b["close"],
-                                "upper": d.diag.get("upper"), "atr": d.diag.get("atr"),
-                                "gap_pct": d.diag.get("gap_pct"), "reason": d.reason})
+                sig = self._signal(ts=b["ts"], symbol=s, close=b["close"],
+                                   upper=d.diag.get("upper"), atr=d.diag.get("atr"),
+                                   gap_pct=d.diag.get("gap_pct"), reason=d.reason,
+                                   state="new")
+                ev["signals"].append(sig)
                 if not ok:
-                    blocks.append({"signal_ts": b["ts"], "symbol": s,
-                                   "code": block_code, "text": block_text})
+                    blk = {"signal_id": sig["id"], "signal_ts": b["ts"], "symbol": s,
+                           "code": block_code, "text": block_text}
+                    self.blocks.append(blk)
+                    ev["blocks"].append(blk)
             if held and d.trailing_stop is not None:
-                pos[s]["stop"] = max(pos[s]["stop"], d.trailing_stop)
+                self.pos[s]["stop"] = max(self.pos[s]["stop"], d.trailing_stop)
             if held and d.exit:
-                pending_sell[s] = {"code": "strategy_exit", "text": d.reason}
+                self.pending_sell[s] = {"code": "strategy_exit", "text": d.reason}
             if ok:
                 wanted.append({"symbol": s, "stop_distance": d.stop_distance,
-                               "diag": d.diag, "strategy": getattr(strats[s], "name", None),
-                               "signal_ts": b["ts"], "signal_close": b["close"],
+                               "diag": d.diag,
+                               "strategy": getattr(self.strats[s], "name", None),
+                               "signal_id": sig["id"], "signal_ts": b["ts"],
+                               "signal_close": b["close"],
                                "signal_upper": d.diag.get("upper")})
 
-        # 4) 排单：同一拍多个信号，按 order 顺序拿钱，拿不到的记一笔"仓位满了"
+        # 4) 排单：同一拍多个信号，按 order 顺序拿钱，拿不到的记一笔"抢输了"
         for w in wanted:
-            if w["symbol"] in pos or w["symbol"] in pending_buy:
+            if w["symbol"] in self.pos:
+                continue           # screen() 已经记过 already_in_position，不重复记
+            if w["symbol"] in self.pending_buy:
+                # 上一拍已经给这个标的排了单，这一拍又出同向信号 —— 不重复下单，
+                # 但必须留一条结局，否则"信号数 == 成交数 + 没成交数"就对不上
+                blk = {"signal_id": w["signal_id"], "signal_ts": w["signal_ts"],
+                       "symbol": w["symbol"], "code": "duplicate",
+                       "text": PIPELINE_BLOCK_TEXT["duplicate"]}
+                self.blocks.append(blk)
+                ev["blocks"].append(blk)
                 continue
-            room = (len(pos) + len(pending_buy)) < max_pos and cash >= budget * 0.5
+            room = ((len(self.pos) + len(self.pending_buy)) < self.max_positions
+                    and self.cash >= self.budget * 0.5)
             if not room:
-                blocks.append({"signal_ts": w["signal_ts"], "symbol": w["symbol"],
-                               "code": "slot_taken",
-                               "text": SLOT_BLOCK_TEXT.format(n=len(wanted))})
+                blk = {"signal_id": w["signal_id"], "signal_ts": w["signal_ts"],
+                       "symbol": w["symbol"], "code": "slot_taken",
+                       "text": SLOT_BLOCK_TEXT.format(n=len(wanted))}
+                self.blocks.append(blk)
+                ev["blocks"].append(blk)
                 continue
-            pending_buy[w["symbol"]] = w
-            cash -= 0.0            # 钱在下拍开盘才真正扣
+            self.pending_buy[w["symbol"]] = w
 
         # 5) 记一条账户净值（现金 + 全部持仓按本拍收盘估值）
-        eq = cash
-        for sym, p in pos.items():
+        eq = self.cash
+        for sym, p in self.pos.items():
             i = here[sym]
             if i is not None:
-                eq += p["qty"] * bars_by_symbol[sym][i]["close"]
-        eq_curve.append({"ts": ts, "equity": eq, "in_pos": bool(pos),
-                         "symbols": sorted(pos)})
+                eq += p["qty"] * self.bars[sym][i]["close"]
+        self.equity.append({"ts": ts, "cash": self.cash, "equity": eq,
+                            "in_pos": bool(self.pos), "symbols": sorted(self.pos),
+                            "sizing": self.sizing})
+        return ev
 
-    open_at_end = False
-    if pos:
-        last_ts = max(bars_by_symbol[s][-1]["ts"] for s in pos)
-        for sym in list(pos):
-            bars = bars_by_symbol[sym]
-            k = len(bars) - 1
-            close_pos(sym, bars[k]["ts"], costs.sell_fill(bars[k]["close"]), k,
-                      "open_at_end", "样本结束时仍持仓，按收盘价估值", bars[k]["close"])
-        open_at_end = True
-        for p in reversed(eq_curve):
-            if p["ts"] == last_ts:
-                p["equity"] = cash
-                break
+    def finish(self):
+        open_at_end = False
+        if self.pos:
+            last_ts = max(self.bars[s][-1]["ts"] for s in self.pos)
+            for sym in list(self.pos):
+                bars = self.bars[sym]
+                k = len(bars) - 1
+                self._close(sym, bars[k]["ts"], costs.sell_fill(bars[k]["close"]), k,
+                            "open_at_end", "样本结束时仍持仓，按收盘价估值",
+                            bars[k]["close"])
+            open_at_end = True
+            for p in reversed(self.equity):
+                if p["ts"] == last_ts:
+                    p["equity"] = self.cash
+                    p["cash"] = self.cash
+                    p["in_pos"] = False
+                    p["symbols"] = []
+                    break
 
-    by_symbol = {}
-    for t in trades:
-        r = by_symbol.setdefault(t["symbol"], {"trades": 0, "wins": 0, "net": 0.0, "fees": 0.0})
-        r["trades"] += 1
-        r["wins"] += 1 if t["net"] > 0 else 0
-        r["net"] += t["net"]
-        r["fees"] += t["fees"]
-    for s in syms:
-        r = by_symbol.setdefault(s, {"trades": 0, "wins": 0, "net": 0.0, "fees": 0.0})
-        r["win_rate"] = (r["wins"] / r["trades"]) if r["trades"] else 0.0
-        r["contribution"] = r["net"] / initial
+        by_symbol = {}
+        for t in self.trades:
+            r = by_symbol.setdefault(t["symbol"], {"trades": 0, "wins": 0,
+                                                   "net": 0.0, "fees": 0.0})
+            r["trades"] += 1
+            r["wins"] += 1 if t["net"] > 0 else 0
+            r["net"] += t["net"]
+            r["fees"] += t["fees"]
+        for s in self.syms:
+            r = by_symbol.setdefault(s, {"trades": 0, "wins": 0, "net": 0.0, "fees": 0.0})
+            r["win_rate"] = (r["wins"] / r["trades"]) if r["trades"] else 0.0
+            r["contribution"] = r["net"] / self.initial
 
-    return {"account": {"initial": initial, "final": cash, "equity": eq_curve,
-                        "trades": trades, "open_at_end": open_at_end,
-                        "entries": entries, "signals": signals, "blocks": blocks,
-                        "scanned": scanned, "scanned_ready": scanned_ready,
-                        "symbols": syms, "sizing": sizing, "budget": budget,
-                        "max_positions": max_pos},
-            "by_symbol": by_symbol}
+        return {"account": {"initial": self.initial, "final": self.cash,
+                            "equity": self.equity, "trades": self.trades,
+                            "open_at_end": open_at_end, "entries": self.entries,
+                            "signals": self.signals, "blocks": self.blocks,
+                            "scanned": self.scanned, "scanned_ready": self.scanned_ready,
+                            "symbols": self.syms, "sizing": self.sizing,
+                            "budget": self.budget, "max_positions": self.max_positions},
+                "by_symbol": by_symbol}
+
+    def run(self):
+        for ts in sorted({b["ts"] for s in self.syms for b in self.bars[s]}):
+            self.step(ts)
+        return self.finish()
+
+
+def run_portfolio(bars_by_symbol, make_strategy, initial=10_000.0, order=None,
+                  sizing="equal"):
+    """把历史全部拍喂进 Pipeline —— 回测就是"喂得快一点"，没有第二套撮合。
+
+    sizing="equal"：每个仓位固定 initial/标的数（默认）。一个账户同时持有几个币，
+                    各占一份钱，互不挤占。这是"账户里买了 8 个币"的样子。
+    sizing="full" ：每次把现金全押一个标的，最多一个仓位（真实但风险极高，留作对照）。
+
+    make_strategy: 无参可调用，返回一个**新**策略实例（每标的一个，不能共用）。
+    """
+    return PortfolioPipeline(bars_by_symbol, make_strategy, initial=initial,
+                             order=order, sizing=sizing).run()
 
 
 def portfolio_metrics(res, bars_by_symbol=None):

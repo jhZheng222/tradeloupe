@@ -383,7 +383,7 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
     </div>
     <div class="bannerline">
       <span id="banner">模拟盘 · 加载中…</span>
-      <span class="pill" id="vertag">v1.2 · 账户级</span>
+      <span class="pill" id="vertag">v1.3 · 账户落库</span>
       <span id="gen"></span>
     </div>
     <div class="pickrow">
@@ -411,6 +411,7 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
     <div class="acctgrid" id="acctgrid"></div>
     <div class="acctchart" id="acctchart"></div>
     <div class="acctnote" id="acctnote"></div>
+    <div class="acctnote" id="ledgernote"></div>
   </section>
   <section class="bookrow" id="bookrow" hidden></section>
   <section class="pipewrap">
@@ -1674,6 +1675,34 @@ function renderAccount(){
     '真实账户只有一个钱包，亏掉的仓位会把后面能用的钱变少 —— 所以账户这本账才是真的。';
 }
 
+/* 账本那一行单独渲染：它来自 /api/status（每 5 秒都有），不跟 /api/state 的账户卡绑死 ——
+   数据没变时 /api/state 不重建，但"库里的账对不对得上"每一拍都该是新鲜的。 */
+function paintLedger(L){
+  var el = document.getElementById('ledgernote');
+  if(!el) return;
+  el.innerHTML = L ? ledgerLine(L) : '';
+}
+
+// 账本那一行：账户不只在内存里，还在库里有账。对不上就说对不上。
+function ledgerLine(L) {
+  if (!L) return '';
+  var s = '<br>账本：库里记着 <b>' + (L.fills || 0) + ' 行成交</b>（一笔进出算两行）';
+  var LBL = {filled: '成交', rejected: '被规则拦', lost_slot: '没抢到仓位', new: '还没结局'};
+  if (L.signals) {
+    var parts = [];
+    Object.keys(LBL).forEach(function (k) {
+      if (L.signals[k]) parts.push(LBL[k] + ' ' + L.signals[k]);
+    });
+    if (parts.length) s += '；信号结局：' + parts.join('、');
+  }
+  if (L.ok) {
+    s += '。重放账本现金 <b>' + Number(L.replay_cash).toFixed(2) + '</b>，与管道算出的现金一致 ✓';
+  } else {
+    s += '｜<b style="color:var(--down)">对不上：' + (L.diff || []).join('；') + '</b>';
+  }
+  return s;
+}
+
 /* ================= 策略矩阵 ================= */
 function renderBooks(){
   const box = document.getElementById('bookrow');
@@ -1811,6 +1840,7 @@ async function pollStatus(){
     if(DATA){ LIVE_STATUS = st; paintStatus(); }
     else if(st.last_bar_ts){ LIVE_STATUS = st; await loadState(); }
     else { LIVE_STATUS = st; paintStatus(); }
+    paintLedger(st.ledger);
     if(DATA) await applyStatus(st);
   }catch(e){
     missCount++;

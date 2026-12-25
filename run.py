@@ -93,6 +93,7 @@ class Runner:
         self._payload_cache = None      # (signature, payload)：数据没变时复用，不重算
         self._quotes = {}               # 24h ticker：此刻多少钱，与 K 线状态机无关
         self._quotes_at = None
+        self._ledger = None             # 账本落库与对账的结果（/api/status 里给人看）
         self._status = self._empty_status()
         self.cycles = 0
 
@@ -314,6 +315,7 @@ class Runner:
             # 24h ticker：此刻多少钱。为空就说明这一拍没拿到，页面不显示这行
             "quotes": dict(self._quotes),
             "quotes_at": self._quotes_at,
+            "ledger": self._ledger,
             "pending": loading,
             "symbol_errors": errors,
             "strategy": self.strategy,
@@ -499,6 +501,8 @@ class Runner:
             cache = self._payload_cache
         if cache is not None and cache[0] == sig:
             payload = cache[1]
+            if self._ledger is None:        # 重启后第一拍走的是复用分支，账本从库里捡回来
+                self._read_ledger_from_db(payload)
             payload["live"] = self.live_block()
             payload["meta"]["generated_at"] = now_ms()
             blob = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -507,16 +511,76 @@ class Runner:
             return True
 
         # 快照里带一份轻量 live（心跳/灯/最后一根），契约与离线页只差这一个顶层字段
+        # 顺手把"落库要的那一份"接出来。必须是同一次计算 —— 页面看到的和库里记的
+        # 如果来自两次计算，就又是"两套代码各算一遍"的老问题。
+        led = {}
         payload = snapshot.build_payload(bars_by_symbol, self.strategy,
                                          generated_at=now_ms(), live=self.live_block(),
-                                         books=BOOKS)
+                                         books=BOOKS, ledger=led)
         blob = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         with self._lock:
             self._state_json = blob
             self._payload_cache = (sig, payload)
         for sym, block in payload["symbols"].items():
             self.store.record_trades(sym, block["trades"])
+        self._write_ledger(led)
         return True
+
+    def _read_ledger_from_db(self, payload):
+        """数据没变、不重算时，账本从库里读 —— 重启不等于账本归零。
+
+        对账用页面正在显示的那本账（payload.account）跟库里的 fills 重放结果比，
+        两者都是"这一次进程能不能自证清白"的证据。
+        """
+        acc = (payload or {}).get("account") or {}
+        try:
+            info = self.store.ledger_summary()
+            snap = None
+            if acc.get("last_ts"):
+                snap = {"ts": acc["last_ts"], "equity": acc.get("final")}
+            rep = self.store.reconcile(acc.get("initial", 10_000.0),
+                                       acc.get("final", 0.0), snap)
+        except Exception as e:
+            with self._lock:
+                self._ledger = {"ok": False, "error": str(e), "rows_added": 0}
+            return
+        with self._lock:
+            self._ledger = {
+                "ok": rep["ok"], "diff": rep["diff"], "rows_added": 0,
+                "source": "db",
+                "fills": info["fills"], "signals": info["signals"],
+                "last_snap_ts": info["last_snap_ts"],
+                "last_equity": info["last_equity"],
+                "replay_cash": (rep["items"][0][1] if rep["items"] else None),
+                "pipeline_cash": (rep["items"][1][1] if len(rep["items"]) > 1 else None),
+            }
+
+    def _write_ledger(self, led):
+        """把这一次算出的账落到库里，再把库里的账重放一遍跟它对照。
+
+        落库是幂等的（同一份结果写两次不涨行），所以重启重算不会重复记账；
+        对账是对"账本本身没坏"的证明 —— 对不上就报出来，而不是让页面接着显示。
+        """
+        if not led or not led.get("snap"):
+            return
+        try:
+            n = self.store.append_ledger(led["trades"], led["snap"],
+                                         led["signals"], led["blocks"], self.strategy)
+            rep = self.store.reconcile(led["initial"], led["final"], led["snap"])
+            info = self.store.ledger_summary()
+        except Exception as e:                       # 账本坏了不能连累页面
+            with self._lock:
+                self._ledger = {"ok": False, "error": str(e), "rows_added": 0}
+            return
+        with self._lock:
+            self._ledger = {
+                "ok": rep["ok"], "diff": rep["diff"], "rows_added": n,
+                "fills": info["fills"], "signals": info["signals"],
+                "last_snap_ts": info["last_snap_ts"],
+                "last_equity": info["last_equity"],
+                "replay_cash": (rep["items"][0][1] if rep["items"] else None),
+                "pipeline_cash": (rep["items"][1][1] if len(rep["items"]) > 1 else None),
+            }
 
     def _refresh_quotes(self):
         """一次请求拿全部标的的 24h 快照。失败就保留上一次的（并留时间戳让人看得出旧）。"""
@@ -547,6 +611,8 @@ class Runner:
         block = {k: base[k] for k in keep if k in base}
         block["heartbeat_at"] = now_ms()
         block["poll_seconds"] = self.poll_seconds
+        with self._lock:
+            block["ledger"] = self._ledger      # 库里的账 + 对账结果，页面要显示
         return block
 
     def state_json(self):
