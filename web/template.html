@@ -671,6 +671,17 @@ body.can-cfg #brainCfg{display:inline-flex}
 #rulesBody code{word-break:break-all;font-size:11.5px}
 /* 设置表单（v1.19 D）：一行一个参数，左边名字、中间填、右边范围与账本标记 */
 #policyBody code{word-break:break-all;font-size:11.5px}
+#cfgDryPanel{margin-top:8px;border-top:1px solid #23272f;padding-top:8px}
+#cfgDryPanel .drystat{font-size:12px;margin-bottom:6px}
+#cfgDryPanel .drystat b{font-variant-numeric:tabular-nums}
+#cfgDryPanel .drystat.bad{color:#e08a7a}
+#cfgDryPanel .dryrow{display:flex;gap:8px;font-size:12px;padding:2px 0;
+  border-bottom:1px dashed #1e2229;align-items:baseline}
+#cfgDryPanel .dryrow .sym{font-family:ui-monospace,Menlo,monospace;min-width:96px}
+#cfgDryPanel .dryact{min-width:44px;color:#9aa4b2}
+#cfgDryPanel pre.ans{margin:6px 0 0;padding:8px 10px;background:#0f1216;border:1px solid #23272f;
+  border-radius:6px;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;line-height:1.5;
+  max-height:240px;overflow:auto;white-space:pre-wrap;word-break:break-all}
 #policyBody .polrow{display:grid;grid-template-columns:minmax(150px,1.1fr) 120px minmax(0,1.6fr);
   gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.06)}
 #policyBody .polrow .pl{font-size:12.5px}
@@ -993,6 +1004,17 @@ body.can-cfg #brainCfg{display:inline-flex}
         <div class="note" style="margin:4px 0 0">提示词只存在本机 data/brain_settings.json（权限 0600），
           不进仓库、不进日志。改它等于换判断口径：成交会不一样，但<b>不重新起算账户</b>
           （账本指纹记的是"哪个大脑"，不是"它说了什么"）。保存后重启生效。</div>
+      </div>
+
+      <div class="cfgbox" id="cfgDryBox" hidden>
+        <div class="cfginline">
+          <button class="btn" id="cfgDryRun">试问这一拍</button>
+          <span class="note" style="margin:0">只问一次：不下单、不写账本、不占 run_id</span>
+        </div>
+        <div class="note" style="margin:6px 0 0">拿刚才那一拍的<b>同一份行情</b>再问一次，看它现在怎么答。
+          提示词按文件现读（改完保存就能立刻试，不用等重启）；接口地址 / 模型 / key 仍是这台实例启动时那份。
+          结果只写 <code>data/brain_dryrun.jsonl</code>，不碰账本。</div>
+        <div id="cfgDryPanel" hidden></div>
       </div>
 
       <div class="cfgbox" id="cfgCmdBox" hidden>
@@ -3288,11 +3310,14 @@ function cfgShowBoxes(kind){
   const cmd = document.getElementById('cfgCmdBox');
   const push = document.getElementById('cfgPushBox');
   const pr = document.getElementById('cfgPromptBox');
+  const dry = document.getElementById('cfgDryBox');
   if(llm) llm.hidden = (kind !== 'llm');
   if(cmd) cmd.hidden = (kind !== 'cmd');
   if(push) push.hidden = (kind !== 'push');
   // 提示词只有 LLM 大脑会读：其它类型显示出来只是让人误以为它有用
   if(pr) pr.hidden = (kind !== 'llm');
+  // 试问对 LLM 与外部命令都有意义（都要现起一次）；内置/推送式没有可问的东西
+  if(dry) dry.hidden = (kind !== 'llm' && kind !== 'cmd');
 }
 
 function cfgCurrentKind(){
@@ -3333,6 +3358,71 @@ function fillCfg(obj){
   if(q('cfgCmd')) q('cfgCmd').value = b.cmd || '';
   if(q('cfgTimeout')) q('cfgTimeout').value = Math.round((b.timeout_ms || 60000) / 1000);
   cfgShowBoxes(kind);
+}
+
+function cfgDryStatusText(st){
+  const map = {ok: '答上话了', partial: '部分能用', invalid: '回答不能用',
+               timeout: '超时没回话', stopped: '被叫停了'};
+  return map[st] || ('状态：' + (st || '未知'));
+}
+
+function cfgDryHtml(o){
+  if(!o.ok){
+    return '<div class="drystat bad">试问没成：' + esc(o.error || '原因不明') +
+      (o.hint ? '　· ' + esc(o.hint) : '') + '</div>';
+  }
+  const ms = (o.latency_ms == null) ? '—' : (o.latency_ms >= 1000
+    ? (o.latency_ms / 1000).toFixed(1) + ' 秒' : o.latency_ms + ' 毫秒');
+  const usable = o.usable || [];
+  const rejects = o.rejects || [];
+  let html = '<div class="drystat">' +
+    '<b>' + esc(cfgDryStatusText(o.status)) + '</b>　·　耗时 ' + esc(ms) +
+    '　·　能用 <b>' + usable.length + '</b> 条　·　被拒 <b>' + rejects.length + '</b> 条' +
+    '　·　问的是 ' + (o.req_symbols || 0) + ' 个标的、' +
+    Math.round((o.req_chars || 0) / 1024) + ' KB' +
+    (o.prompt_source === 'default' ? '　·　提示词：内置默认' : '　·　提示词：自定义') +
+    '<span class="note" style="margin:0">这只是一次试问，账户和成交都没动</span></div>';
+  if(o.error) html += '<div class="drystat bad">它说：' + esc(o.error) + '</div>';
+  if(usable.length){
+    html += usable.map(u => '<div class="dryrow"><span class="sym">' + esc(u.symbol) +
+      '</span><span class="dryact">' + esc(u.action) + '</span><span>' +
+      esc(u.reason || '（它没写理由）') + '</span></div>').join('');
+  }
+  if(rejects.length){
+    html += '<div class="drystat" style="margin-top:6px">被拒的判断：</div>' +
+      rejects.map(r => '<div class="dryrow"><span class="sym">' +
+        esc(r.symbol || '—') + '</span><span class="dryact">—</span><span>' +
+        esc(r.text || r.reason || '说不清') + '</span></div>').join('');
+  }
+  if(o.answer_raw){
+    html += '<div class="drystat" style="margin-top:8px">它回的原话' +
+      (o.answer_truncated ? '（只显示前 2000 字）' : '') + '：</div>' +
+      '<pre class="ans">' + esc(o.answer_raw) + '</pre>';
+  } else if(o.ok){
+    html += '<div class="drystat">它没回任何字。</div>';
+  }
+  return html;
+}
+
+async function cfgDryRun(){
+  const btn = document.getElementById('cfgDryRun');
+  const panel = document.getElementById('cfgDryPanel');
+  if(!panel) return;
+  if(btn && btn.disabled) return;
+  if(btn){ btn.disabled = true; btn.textContent = '正在问…'; }
+  panel.hidden = false;
+  panel.innerHTML = '<div class="drystat">正在把刚才那一拍再问一次…（最多等 60 秒）</div>';
+  try{
+    const r = await fetch('/api/brain/dryrun', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
+    });
+    const obj = await r.json().catch(() => null);
+    panel.innerHTML = cfgDryHtml(obj || {ok: false, error: '后台回的内容看不懂'});
+  }catch(e){
+    panel.innerHTML = '<div class="drystat bad">连不上本地后台，这次没问成（账户没动）</div>';
+  }finally{
+    if(btn){ btn.disabled = false; btn.textContent = '试问这一拍'; }
+  }
 }
 
 async function openBrainCfg(){
@@ -3441,6 +3531,7 @@ function bindBrainCfg(){
   if(q('cfgClose')) q('cfgClose').onclick = close;
   if(q('cfgCancel')) q('cfgCancel').onclick = close;
   if(q('cfgSave')) q('cfgSave').onclick = saveBrainCfg;
+  if(q('cfgDryRun')) q('cfgDryRun').onclick = cfgDryRun;
   if(q('cfgModal')) q('cfgModal').onclick = e => { if(e.target && e.target.id === 'cfgModal') close(); };
   document.querySelectorAll('input[name=cfgkind]').forEach(el => {
     el.onchange = () => cfgShowBoxes(cfgCurrentKind());

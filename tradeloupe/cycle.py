@@ -22,6 +22,7 @@ import os
 
 CYCLE_KEEP = 12                # 内存里留几拍
 RAW_KEEP_LINES = 200           # brain_raw.jsonl 留多少行
+DRYRUN_KEEP_LINES = 200        # brain_dryrun.jsonl 留多少行
 ANSWER_MAX = 2000              # 页面能看到的回答原文上限（字符）
 SYMBOLS_MAX = 24               # 一拍最多回多少个标的（观察池上限就是 24）
 LIGHT_MAX_BYTES = 200 * 1024   # /api/light 的体积红线（24 标的也要远低于它）
@@ -89,6 +90,16 @@ class CycleBook:
 
 def raw_path_for(data_dir):
     return os.path.join(data_dir, "brain_raw.jsonl")
+
+
+def dryrun_path_for(data_dir):
+    """试问一拍的流水（`data/brain_dryrun.jsonl`）。
+
+    单独一个文件、不写库、不占 run_id：它记的是"我想看看它会怎么答"，
+    和"这一拍真的问了、真的下了单"是两件事，混在 brain_raw.jsonl 里会让
+    「这一拍」把一次试问当成真实往返念出来。
+    """
+    return os.path.join(data_dir, "brain_dryrun.jsonl")
 
 
 def append_raw(path, rec, keep=RAW_KEEP_LINES):

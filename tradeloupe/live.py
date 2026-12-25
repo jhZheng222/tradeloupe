@@ -124,7 +124,7 @@ class LiveServer:
                  page_fn=None, symbols_fn=None, set_symbols_fn=None,
                  activity_fn=None, brain_context_fn=None, brain_decision_fn=None,
                  settings_fn=None, set_settings_fn=None, cycle_fn=None,
-                 policy_fn=None, set_policy_fn=None,
+                 policy_fn=None, set_policy_fn=None, dryrun_fn=None,
                  light_fn=None, rules_fn=None, log=print):
         self.host = host
         self.port = port
@@ -158,6 +158,9 @@ class LiveServer:
             200, {"ok": False, "error": "这个实例没接参数读写", "hint": "重启 run.py 再试"}))
         self.set_policy_fn = set_policy_fn or (lambda body: (
             501, {"ok": False, "error": "这个实例还不能改参数", "hint": "重启 run.py 再试"}))
+        # 试问一拍（v1.19 F）：只问一次，不下单、不动账、不占 run_id
+        self.dryrun_fn = dryrun_fn or (lambda: (
+            501, {"ok": False, "error": "这个实例不能试问一拍", "hint": "重启 run.py 再试"}))
         self.settings_fn = settings_fn or (lambda: (
             200, {"brain": {"kind": "builtin"}, "effective": None,
                   "restart_required": False,
@@ -266,11 +269,12 @@ class LiveServer:
                 path = self.path.split("?")[0].rstrip("/") or "/"
                 try:
                     if path not in ("/api/symbols", "/api/brain/decision",
-                                    "/api/settings", "/api/policy"):
+                                    "/api/settings", "/api/policy",
+                                    "/api/brain/dryrun"):
                         self._json(404, {"error": "没有这个地址",
                                          "hint": ("只有 POST /api/symbols、"
-                                                  "POST /api/brain/decision、POST /api/settings "
-                                                  "和 POST /api/policy")})
+                                                  "POST /api/brain/decision、POST /api/settings、"
+                                                  "POST /api/policy 和 POST /api/brain/dryrun")})
                         return
                     # 只收 JSON：text/plain 这类"简单请求"不触发预检，任何网页都能跨站
                     # 打到 127.0.0.1 改本机列表；要求 application/json 会先发预检，挡在外面。
@@ -300,6 +304,11 @@ class LiveServer:
                     except (UnicodeDecodeError, ValueError):
                         self._json(400, {"error": "发上来的内容看不懂",
                                          "hint": "刷新页面再试一次；如果一直这样，重启 python3 run.py"})
+                        return
+                    if path == "/api/brain/dryrun":
+                        # 试问不带参数：它问的就是"刚才那一拍"，body 只用来占位
+                        code, obj = server.dryrun_fn()
+                        self._json(code, obj)
                         return
                     if path == "/api/brain/decision":
                         fn = server.brain_decision_fn

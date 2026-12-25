@@ -454,7 +454,7 @@ class Brain:
     def __init__(self, mode="cmd", cmd=None, timeout_ms=DEFAULT_TIMEOUT_MS,
                  name=None, log_path=None, store=None, run_id_fn=None,
                  watchlist_fn=None, stop_event=None, extra_env=None, fp_suffix=None,
-                 raw_path=None, prompt_source=None):
+                 raw_path=None, prompt_source=None, dryrun_path=None):
         self.mode = mode
         self.cmd = cmd
         # 只给这个子进程的环境变量（LLM 的 key / base_url / model 从这里进去）。
@@ -481,6 +481,12 @@ class Brain:
         self._pending = None               # push：当前这一拍
         self._known = {}                   # request_id -> 结局（给 404/410 用）
         self._last = None
+        # 上一拍真正发出去的上下文 + 当时的持仓：试问一拍要复用**同一份问题**，
+        # 否则"改完提示词再问"跟原来那一拍比的不是同一个东西，等于白问。
+        self._last_context = None
+        self._last_positions = None
+        # 试问流水（data/brain_dryrun.jsonl，0600、200 行轮转）；不进库、不占 run_id
+        self.dryrun_path = dryrun_path
         self._source_hint = "live"   # live / replay：只决定原始往返日志怎么标来源
         self._procs = set()
         self.calls = 0
@@ -852,6 +858,8 @@ class Brain:
         冒充"今晚那一拍真问过"。签名不改，第三方实现的 Brain 形状不用跟着动。
         """
         self.calls += 1
+        self._last_context = context
+        self._last_positions = positions or {}
         if self.mode == "push":
             res = self._ask_push(context, positions)   # 校验/落库在 submit 里做完了
             res.setdefault("request_id", context["request_id"])
@@ -899,6 +907,107 @@ class Brain:
         self._last = res
         self._append_raw(res, context, source=getattr(self, "_source_hint", "live"))
         return res
+
+    # ---------- 试问一拍（dry-run） ----------
+
+    @staticmethod
+    def _act_of(d, held=False):
+        """一句人话：这条判断是买、加、卖，还是"看过了不动手"。"""
+        if getattr(d, "exit", False):
+            return "卖出"
+        if getattr(d, "add", False):
+            return "加仓"
+        if getattr(d, "enter", False):
+            return "加仓" if held else "买入"
+        return "不动手"
+
+    def dryrun(self):
+        """拿刚才那一拍的**同一份问题**再问一次，只看它怎么答。返回 (code, body)。
+
+        边界（v1.19 §5.4）：只发一次请求；不下单、不写账本、不占 `run_id`、
+        不写 `brain_decisions`；只写 `data/brain_dryrun.jsonl`。
+        这样"我改了提示词，它会怎么答"可以在不动账的前提下问清楚。
+        """
+        if self.mode == "push":
+            return 409, {"ok": False,
+                         "error": "推送式大脑没法在这里试问",
+                         "hint": "推送式的判断由你自己交回来；要试问就先用命令式或 LLM 大脑"}
+        ctx = self._last_context
+        if not isinstance(ctx, dict):
+            return 409, {"ok": False,
+                         "error": "这一拍还没问过大脑，没有可以复用的问题",
+                         "hint": "等这一根 K 线跑完一拍（收盘后会自己问一次）再点"}
+        from . import cycle as cycle_mod          # 局部导入：cycle 也会 import 本模块的常量
+        try:
+            asked = json.loads(json.dumps(ctx, ensure_ascii=False))
+        except (TypeError, ValueError):
+            return 500, {"ok": False, "error": "这一拍的上下文读不出来",
+                         "hint": "重启后再试；账本没动"}
+        base = asked.get("request_id") or request_id_for(asked.get("as_of"))
+        # 换一个 request_id：试问绝不能冒充真实那一拍，否则日志里两个"同一拍"分不开
+        asked["request_id"] = "%s-dry" % base
+        positions = self._last_positions or {}
+        res = self._ask_cmd(asked)
+        status = res.get("status")
+        decisions, rejects = {}, []
+        if status == "ok":
+            decisions, rejects, status = parse_answer(
+                res.get("payload"), asked["request_id"],
+                set(asked.get("symbols") or []), positions,
+                watchlist=self._watchlist())
+        answer = str(res.get("raw") or "")
+        # 状态之外还得给一句人话：用户看到的不能是"没用，原因自己猜"。
+        err = res.get("error")
+        if status in ("ok", "partial"):
+            err = None
+        elif err is None:
+            err = (rejects[0]["text"] if rejects
+                   else "这一拍它没给出能用的判断（原因没写）")
+        body = {"ok": True, "dry": True,
+                "as_of": asked.get("as_of"),
+                "request_id": asked["request_id"],
+                "status": status,
+                "latency_ms": res.get("latency_ms"),
+                "error": err,
+                "answer_raw": answer[:cycle_mod.ANSWER_MAX],
+                "answer_truncated": len(answer) > cycle_mod.ANSWER_MAX,
+                "usable": [{"symbol": sym, "action": self._act_of(d, sym in positions),
+                            "reason": (getattr(d, "reason", "") or "")[:200]}
+                           for sym, d in sorted(decisions.items())],
+                "rejects": rejects,
+                "prompt_source": self.prompt_source or "default",
+                "req_symbols": len(asked.get("symbols") or []),
+                "req_bytes": asked.get("ctx_bytes"),
+                "req_chars": len(json.dumps(asked, ensure_ascii=False))}
+        self._append_dryrun(body)
+        return 200, body
+
+    def _append_dryrun(self, body):
+        """试问的留痕。写失败只吞掉自己 —— 试问失败也不该影响交易。"""
+        from . import cycle as cycle_mod
+        path = self.dryrun_path
+        if not path and self.raw_path:
+            path = os.path.join(os.path.dirname(self.raw_path) or ".", "brain_dryrun.jsonl")
+        if not path:
+            return
+        try:
+            cycle_mod.append_raw(path, {
+                "bar_ts": body.get("as_of"),
+                "request_id": body.get("request_id"),
+                "ts": int(time.time() * 1000),
+                "status": body.get("status"),
+                "latency_ms": body.get("latency_ms"),
+                "source": "dryrun",
+                "request": {"symbols": body.get("req_symbols"),
+                            "chars": body.get("req_chars"),
+                            "prompt_source": body.get("prompt_source")},
+                "answer_raw": body.get("answer_raw"),
+                "answer_truncated": body.get("answer_truncated"),
+                "rejects": body.get("rejects") or [],
+                "error": body.get("error"),
+            }, keep=cycle_mod.DRYRUN_KEEP_LINES)
+        except Exception:
+            pass
 
     def _append_raw(self, res, context, source="live"):
         """每次真问一次，落一行原始往返（`data/brain_raw.jsonl`）。

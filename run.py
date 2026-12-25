@@ -145,6 +145,10 @@ class Runner:
                 log_path=os.path.join(data_dir, "brain_decisions.jsonl"),
                 # 每次真问一次的原始往返：页面「这一拍」的回答原文从这里取
                 raw_path=raw_path or cycle_mod.raw_path_for(data_dir),
+                # 试问一拍单独一条流水：不能和真实往返混在一起
+                dryrun_path=os.path.join(os.path.dirname(
+                    raw_path or cycle_mod.raw_path_for(data_dir)) or ".",
+                    "brain_dryrun.jsonl"),
                 store=self.store, run_id_fn=self._config_run_id,
                 # POST 到达时按**此刻**的 watchlist 重校验：建请求时那份可能已经变了
                 watchlist_fn=lambda: list(self.watchlist),
@@ -1292,6 +1296,20 @@ class Runner:
         return {"request_id": ctx["request_id"], "status": "pending",
                 "pending": True, "context": ctx}
 
+    def brain_dryrun(self):
+        """POST /api/brain/dryrun：用当前提示词把刚才那一拍再问一次（不下单、不动账）。"""
+        if self.brain is None:
+            return 409, {"ok": False,
+                         "error": "这台实例用的是内置策略，没有可以试问的大脑",
+                         "hint": "先把大脑设成 LLM 或外部命令，重启后再试"}
+        code, body = self.brain.dryrun()
+        if code == 200:
+            self._push_event("brain", None,
+                             "试问一拍：%s · %d 条能用（没下单、没动账）"
+                             % (body.get("status"), len(body.get("usable") or [])),
+                             {"as_of": body.get("as_of"), "dry": True})
+        return code, body
+
     def brain_decision(self, body):
         """POST /api/brain/decision：长驻 agent 把判断交回来。"""
         if self.brain is None:
@@ -1742,6 +1760,7 @@ def main(argv=None):
                              brain_decision_fn=runner.brain_decision,
                              policy_fn=runner.policy_view,
                              set_policy_fn=runner.policy_save,
+                             dryrun_fn=runner.brain_dryrun,
                              settings_fn=lambda: settings.api_get(
                                  effective=effective_desc, effective_fp=effective_fp),
                              set_settings_fn=settings.api_post,
