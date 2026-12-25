@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from . import costs, engine, regime, strategies, tape
+from . import costs, engine, policy as policy_mod, regime, strategies, tape
 
 
 def _fmt_day(ts):
@@ -299,7 +299,7 @@ def _pnl_closed(t):
 
 
 def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_000.0,
-                  sizing="equal", order=None, ledger=None):
+                  sizing=None, order=None, ledger=None, policy=None):
     """账户级：一个账户、一笔现金、多标的共享。这是页面默认要展示的那本账。
 
     与 build_symbol 的关系：账户是"我到底赚了多少"，标的是"钱是从哪来的"。
@@ -310,7 +310,8 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
     if not bars:
         return None
     res = engine.run_portfolio(bars, lambda: strategies.load(strategy_name),
-                               initial=initial, order=order, sizing=sizing)
+                               initial=initial, order=order, sizing=sizing,
+                               policy=policy)
     m = engine.portfolio_metrics(res, bars)
     acc = res["account"]
     eq = _downsample([[p["ts"], p["equity"]] for p in acc["equity"]])
@@ -358,13 +359,22 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
         open_rows.append({k: (round(v, 2) if k in ("market_value", "cost",
                                                    "unrealized_amount") else v)
                           for k, v in row.items()})
+    for row, p_ in zip(open_rows, (acc.get("open") or [])):
+        row["adds"] = int(p_.get("adds") or 0)
     for row in open_rows:                      # 权重得等总市值算完才知道
         row["weight_pct"] = (row["market_value"] / positions_value) if positions_value else 0.0
+        # "这笔最多还亏多少"：止损打到时的亏损（止损在成本之上就是负数=已经锁定利润）
+        row["risk_amount"] = round(row.get("qty") * (row.get("cost") / row.get("qty")
+                                                     - row.get("stop"))
+                                   if row.get("qty") else 0.0, 2)
     unreal_pct = (unrealized_pnl / positions_cost) if positions_cost else 0.0
     cash_now = last.get("cash") or 0.0
     # 净值（此刻）= 现金 + 持仓按最新收盘估值。和 final 差的就是"真卖掉才付"的
     # 卖出费+滑点，这个差必须在页面上说清楚（否则用户会以为账做错了）。
     equity = cash_now + positions_value
+    for row in open_rows:                      # 占净值多少，要等净值算完
+        row["risk_pct_equity"] = (round(row["risk_amount"] / equity * 100, 2)
+                                  if equity else None)
 
     # 已落袋：只算真的卖出过的，排除 open_at_end 那种"期末按收盘估值"的伪成交
     closed = [t for t in acc["trades"] if t.get("reason") != "open_at_end"]
@@ -405,6 +415,12 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
         "buy_hold": m["buy_hold"], "alpha": m["alpha"],
         "sizing": acc["sizing"], "budget": acc["budget"],
         "max_positions": acc["max_positions"],
+        # 风控参数原样给页面（百分数），页面直接显示，不自己算
+        "policy": policy_mod.summary(policy) if policy is not None else None,
+        "policy_raw": dict(policy) if policy is not None else None,
+        # 现金缓冲：净值的百分之几还是现金。risk 模式下这就是"永远有钱"那条线
+        "cash_buffer_pct": round((cash_now / equity * 100), 2) if equity else None,
+        "adds": len(acc.get("adds") or []),
         "open_at_end": m["open_at_end"],
         "equity": eq,
         "holding": last.get("symbols") or [],
@@ -454,8 +470,8 @@ def jsonable(obj):
 
 def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
                   window=None, generated_at=None, initial=10_000.0, live=None,
-                  books=None, regime_symbol="BTCUSDT", sizing="equal",
-                  with_account=True, ledger=None):
+                  books=None, regime_symbol="BTCUSDT", sizing=None,
+                  with_account=True, ledger=None, policy=None):
     strat = strategies.load(strategy_name)
     generated_at = generated_at or int(datetime.now(timezone.utc).timestamp() * 1000)
     needed = [strategy_name] + [n for n in (books or []) if n != strategy_name]
@@ -469,7 +485,8 @@ def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
         for name in needed:
             one = build_account(bars_by_symbol, name, initial, sizing=sizing,
                                 order=list(bars_by_symbol),
-                                ledger=ledger if name == strategy_name else None)
+                                ledger=ledger if name == strategy_name else None,
+                                policy=policy)
             if one:
                 accounts[name] = one
     runs = {}

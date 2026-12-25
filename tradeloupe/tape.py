@@ -163,6 +163,7 @@ def build_tape(res, bars, rule="", initial=None):
         r["entry"] = {
             "ts": e["ts"], "px": e["px"], "qty": e["qty"],
             "notional": e["notional"], "fee": e["fee"], "stop": e.get("stop"),
+            "risk_amount": e.get("risk_amount"), "add": bool(e.get("add")),
         }
 
         t = trade_by_entry.get(e["ts"])

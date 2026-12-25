@@ -196,7 +196,7 @@ def count_trades(conn, symbol=None):
 
 
 _REJECTED = ("already_in_position", "no_stop_distance")   # 规则不允许
-_LOST = ("slot_taken",)                                    # 允许，但仓位/现金没抢到
+_LOST = ("slot_taken", "too_small")                        # 允许，但仓位/现金没抢到
 _CANCELLED = ("unfilled", "no_bar", "duplicate", "pending_at_end")   # 订单没成立
 
 # 拦截码 → 信号终态。写死成一张表，未知码直接 ValueError：

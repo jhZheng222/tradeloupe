@@ -18,6 +18,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 import backtest as bt  # noqa: E402
+from tradeloupe import policy as policy_mod  # noqa: E402
 from tradeloupe import snapshot  # noqa: E402
 
 SYMBOLS = ["BTCUSDT", "ETHUSDT"]
@@ -42,7 +43,10 @@ def main():
 
     payload = snapshot.build_payload(bars_by_symbol, args.strategy,
                                      generated_at=int(datetime.now(timezone.utc).timestamp() * 1000),
-                                     books=["regime_portfolio", "donchian_atr"])
+                                     books=["regime_portfolio", "donchian_atr"],
+                                     # 离线页和实时页同一个口径：买多少也按风险表算
+                                     policy=policy_mod.load(
+                                         os.path.join(ROOT, policy_mod.CONFIG_PATH)))
 
     os.makedirs(os.path.dirname(OUT_JSON), exist_ok=True)
     with open(OUT_JSON, "w", encoding="utf-8") as fh:

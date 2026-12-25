@@ -700,7 +700,7 @@ body.can-cfg #brainCfg{display:inline-flex}
       <span class="runtime"><span class="run-dot"></span><span id="runtimeLabel">已连接</span> <b id="runtime">—</b></span>
       <span class="capsule" id="capsule">等待第一拍…</span>
       <span class="pill" id="livechip" hidden>实时</span>
-      <span class="pill" id="vertag">v1.16 · 代理 + 吸顶</span>
+      <span class="pill" id="vertag">v1.17 · 风险定仓</span>
       <button class="btn" id="brainCfg" title="配判断从哪来：内置 / 外部命令 / 推送式 / LLM">⚙ 大脑设置</button>
       <span id="gen" class="note" style="margin:0"></span>
       <span class="clocks">
@@ -1295,8 +1295,11 @@ function renderTop(){
   const hasUnreal = held.length > 0 && unreal != null;
 
   setText('topCash', cash==null ? "—" : px2(cash));
+  const bufMin = (a && a.policy_raw && a.policy_raw.max_total_exposure_pct != null)
+    ? Math.round(100 - a.policy_raw.max_total_exposure_pct) : null;
   setText('topCashNote', cash==null ? "—"
-    : "占净值 " + ((net ? (cash/net*100) : 0).toFixed(0)) + "% · 还没买成仓位的钱");
+    : "占净值 " + ((net ? (cash/net*100) : 0).toFixed(0)) + "%" +
+      (bufMin==null ? " · 还没买成仓位的钱" : " · 现金缓冲（底线 " + bufMin + "%）"));
   setText('topPos', posv==null ? "—" : px2(posv));
   setText('topPosNote', posv==null ? "—"
     : (held.length ? held.length + " 个标的按最新收盘估" : "此刻空仓，钱全在现金里"));
@@ -2283,7 +2286,13 @@ function renderTape(){
     if(r.entry){
       html += `<div class="ln"><div class="lb">已买入</div><div>
         ${dt(r.entry.ts)} 开盘 @ <b>${px2(r.entry.px)}</b> × ${r.entry.qty.toFixed(4)} = ${px2(r.entry.notional)}，
-        手续费 <span class="down">-${r.entry.fee.toFixed(2)}</span>
+        手续费 <span class="down">-${r.entry.fee.toFixed(2)}</span>` +
+        (r.entry.risk_amount!=null
+          ? `，<b>这笔最多亏 ${px2(r.entry.risk_amount)}</b>` +
+            (r.entry.stop!=null && r.entry.px ? `（止损 −${((1-r.entry.stop/r.entry.px)*100).toFixed(1)}%）` : '')
+          : '') +
+        (r.entry.add ? '（加仓）' : '') +
+        `
         <span class="tiny">信号在 ${dt(sig.ts)} 收盘确认，成交在下一根 ${dt(r.entry.ts)} 开盘 —— 差一根 K 线，这是规则，不是延迟。</span></div></div>`;
     }else{
       html += `<div class="ln dim"><div class="lb">已买入</div><div>没有买入（见上面那条原因）</div></div>`;
@@ -2587,7 +2596,11 @@ function renderPnl(){
             ((Number(p.weight_pct)||0)*100).toFixed(0) + '%</span></td>' +
           '<td class="' + (amt>=0?'up':'down') + '">' + signedMoney(amt) + ' <span class="note" style="margin:0">' +
             fmtSigned(p.unrealized_pct||0) + '</span></td>' +
-          '<td>' + (p.stop!=null ? px2(p.stop) : '—') + '</td>' +
+          '<td>' + (p.stop!=null ? px2(p.stop) : '—') +
+            (p.risk_amount!=null ? '<br><span class="note" style="margin:0">最多亏 ' +
+              px2(p.risk_amount) + (p.risk_pct_equity!=null ? '（' + p.risk_pct_equity + '% 净值）' : '') +
+              '</span>' : '') +
+            (p.adds ? ' <span class="note" style="margin:0">· 加过 ' + p.adds + ' 次</span>' : '') + '</td>' +
           '<td>' + (p.bars_held==null ? '—' : (p.bars_held + ' 根')) + '</td></tr>';
       }).join('') + '</tbody></table></div>';
   }
@@ -2623,7 +2636,10 @@ function renderPnl(){
     '已落袋合计 ' + signedMoney(real) + ' 里已经扣掉买卖两边的手续费（累计 ' +
     px2((a.realized_fees||0)) + '）；成交 ' + (a.trades||0) + ' 笔是回测口径，其中 ' +
     (a.open_at_end ? '1 笔是期末仍持仓按收盘估值的' : '不含期末估值') + '，所以"已平"只有 ' +
-    (a.realized_count||0) + ' 笔。';
+    (a.realized_count||0) + ' 笔。' +
+    (a.policy ? '<br>买多少由这张表算：<b>' + esc(a.policy) + '</b>' +
+      (a.cash_buffer_pct!=null ? '；此刻现金占净值 <b>' + a.cash_buffer_pct + '%</b>。' : '。') +
+      '每一笔都写着"最多亏多少"——它是止损打到时的亏损，不是预测。' : '');
 }
 
 /* ================= 账户 ================= */

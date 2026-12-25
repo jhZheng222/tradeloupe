@@ -36,7 +36,9 @@ if sys.version_info < MIN_PY:
 
 BOOKS = ["regime_portfolio", "donchian_atr"]   # 页面策略矩阵要看的几本账：主策略 + 对照组
 
-from tradeloupe import brain, costs, datafeed, live, livefeed, proxy, settings, snapshot, store, watchlist  # noqa: E402
+from tradeloupe import (brain, costs, datafeed, live, livefeed, proxy, settings,  # noqa: E402
+                        snapshot, store, watchlist)
+from tradeloupe import policy as policy_mod  # noqa: E402
 from tradeloupe import strategies  # noqa: E402
 
 def _code_fingerprint():
@@ -79,7 +81,7 @@ class Runner:
                  offline=False, log=print, get_json=None,
                  brain_cmd=None, brain_timeout=60_000, brain_name=None, brain_warmup=0,
                  brain_push=False, brain_env=None, brain_fp=None,
-                 quote_stream=False, quotes=None):
+                 quote_stream=False, quotes=None, policy=None):
         self.log = log
         self.strategy = strategy
         if brain_cmd and brain_push:
@@ -87,6 +89,8 @@ class Runner:
                              "一个是系统去问它，一个是它来问系统，不能同时接")
         self.poll_seconds = poll_seconds
         self.offline = offline
+        # 风控参数：买多少由它决定；它也进 run_id —— 参数一变就是另一本账
+        self.policy = policy if policy is not None else policy_mod.defaults()
         self.store = store.Store(db_path)
         self.conn = self.store.conn
         # 大脑：判断交给外部（AI / agent / 脚本），系统只负责数据和钱。
@@ -117,8 +121,10 @@ class Runner:
 
         # 显式给了 --symbols 就用它（并写进库），否则接着上次的选择；都没有就用默认两个。
         try:
-            self.watchlist = (watchlist.normalize(symbols) if symbols
-                              else watchlist.loads(self.store.get_meta(watchlist.META_KEY)))
+            limit = int((self.policy or {}).get("max_symbols") or watchlist.MAX_SYMBOLS)
+            self.watchlist = (watchlist.normalize(symbols, limit=limit) if symbols
+                              else watchlist.loads(self.store.get_meta(watchlist.META_KEY),
+                                                   limit=limit))
         except watchlist.WatchlistError:
             self.store.close()
             raise
@@ -571,6 +577,13 @@ class Runner:
             "live_now": self.live_valuation(),
             # 只说 host:port：用户要知道"走没走代理"，但代理 URL 里可能有账号密码
             "proxy": proxy.describe(proxy.current()),
+            # 风控参数（页面直接显示，不自己算）
+            "policy": {"raw": dict(self.policy), "text": policy_mod.summary(self.policy),
+                       "ranges": {k: [v[0], v[1], v[2]]
+                                  for k, v in policy_mod.RANGES.items()},
+                       "sizing_text": policy_mod.SIZING_TEXT,
+                       "max_symbols": int(self.policy.get("max_symbols") or
+                                          watchlist.MAX_SYMBOLS)},
             "ledger": self._ledger,
             "pending": loading,
             # 还缺行情、这一拍故意不重算的标的：页面横幅要说"在等它到位再算"
@@ -596,7 +609,7 @@ class Runner:
             "ready": self._scan_symbols(),
             "pending": loading,
             "errors": errors,
-            "max": watchlist.MAX_SYMBOLS,
+            "max": int((self.policy or {}).get("max_symbols") or watchlist.MAX_SYMBOLS),
             "live": not self.offline,
         }
 
@@ -822,7 +835,7 @@ class Runner:
         led = {}
         payload = snapshot.build_payload(bars_by_symbol, self.strategy,
                                          generated_at=now_ms(), live=self.live_block(),
-                                         books=BOOKS, ledger=led)
+                                         books=BOOKS, ledger=led, policy=self.policy)
         payload["brain"] = self.brain_block()
         blob = _dump(payload)
         with self._lock:
@@ -921,8 +934,9 @@ class Runner:
         ident = "-"
         if self.brain is not None:
             ident = hashlib.sha1(self.brain.fingerprint().encode()).hexdigest()[:8]
-        raw = "%s|%s|equal|%.2f|%s|%s|%s" % (
-            self.strategy, pj, 10_000.0, syms, _code_fingerprint(), ident)
+        raw = "%s|%s|%s|%.2f|%s|%s|%s" % (
+            self.strategy, pj, policy_mod.fingerprint(self.policy), 10_000.0, syms,
+            _code_fingerprint(), ident)
         return "r" + hashlib.sha1(raw.encode()).hexdigest()[:10]
 
     def _write_ledger(self, led):
@@ -1207,6 +1221,14 @@ def main(argv=None):
     ap.add_argument("--base-url", default=datafeed.BASE_URL, help="行情地址（测试时可换成假服务）")
     ap.add_argument("--poll", type=int, default=60, help="多少秒问一次行情")
     ap.add_argument("--offline", action="store_true", help="不联网，只看已缓存的数据")
+    ap.add_argument("--sizing", default=None, choices=("risk", "equal", "full"),
+                    help="买多少怎么算：risk = 按止损距离定仓（默认）；"
+                         "equal = 本金平均分；full = 单标的全押（只做对照）。"
+                         "其余风控参数看 data/system_settings.json")
+    ap.add_argument("--risk-pct", type=float, default=None,
+                    help="每笔最多亏净值的百分之几（默认 1.0，写 1 = 1%%）")
+    ap.add_argument("--max-symbols", type=int, default=None,
+                    help="观察池上限（默认 24，硬顶 50）")
     ap.add_argument("--proxy", default=None,
                     help="本机代理，例如 http://127.0.0.1:7897（也可以写 127.0.0.1:7897）。"
                          "不填就看环境变量 TL_PROXY，再没有就看 data/proxy.json；"
@@ -1268,6 +1290,20 @@ def main(argv=None):
     print(f"  {BANNER}")
     print("=" * 62)
 
+    # 风控参数：文件里的优先，命令行只覆盖明确给的那几项
+    pol = policy_mod.load(os.path.join(ROOT, policy_mod.CONFIG_PATH))
+    overrides = {}
+    if args.sizing:
+        overrides["sizing"] = args.sizing
+    if args.risk_pct is not None:
+        overrides["risk_pct"] = args.risk_pct
+    if args.max_symbols is not None:
+        overrides["max_symbols"] = args.max_symbols
+    if overrides:
+        pol, pol_problems = policy_mod.normalize({**pol, **overrides})
+        for one in pol_problems:
+            print("  参数  ：" + one)
+
     try:
         runner = Runner(args.db, args.symbols, args.strategy, args.base_url,
                         poll_seconds=args.poll, offline=args.offline,
@@ -1276,7 +1312,7 @@ def main(argv=None):
                         brain_name=resolved["name"], brain_warmup=args.brain_warmup,
                         brain_env=resolved["env"], brain_fp=resolved["fp"],
                         # 实时报价只在真跑时开：离线 / 测试不连网，也不起后台线程
-                        quote_stream=not args.offline)
+                        quote_stream=not args.offline, policy=pol)
     except watchlist.WatchlistError as exc:
         print(f"  标的列表有问题：{exc}")
         return 2
@@ -1309,7 +1345,10 @@ def main(argv=None):
     else:
         print(f"  策略  ：{args.strategy}（纸面，1x 现货只做多）")
     print(f"  标的  ：{', '.join(runner.watchlist)} · 4h")
-    print(f"          页面里可以自己加减（最多 {watchlist.MAX_SYMBOLS} 个），选过会自动记住。")
+    print(f"          页面里可以自己加减（最多 {pol['max_symbols']} 个），选过会自动记住。")
+    print(f"  仓位  ：{policy_mod.summary(pol)}")
+    print("          参数在 data/system_settings.json（没有就用默认），改了重启生效；"
+          "买不买由策略/大脑决定，买多少只由这里算。")
     if args.offline:
         print("  模式  ：离线（不联网）")
     print("  正在取第一根数据……（首次启动需要几秒到一分钟，请稍等）")

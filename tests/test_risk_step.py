@@ -130,8 +130,10 @@ class LastDecisionRiskTest(unittest.TestCase):
         d = self._snapshot_with(_NeverEnter())["last_decision"]
         self.assertEqual([r["code"] for r in d["risk_rules"]],
                          [r["code"] for r in engine.SCREEN_RULES])
-        self.assertIn("全仓", d["risk_limits"])
+        # v1.17：定仓不再是"固定全仓"，这句话必须跟着改，否则页面在撒谎
+        self.assertIn("1x", d["risk_limits"])
         self.assertIn("日亏", d["risk_limits"])
+        self.assertIn("每笔最多亏多少", d["risk_limits"])
 
     def test_blocked_action_does_not_say_buy(self):
         """第 3 步说"拦截"、第 4 步就不能说"下一根开盘买入"，否则自相矛盾。"""
@@ -175,7 +177,7 @@ class TemplateHonestyTest(unittest.TestCase):
         self.assertIn("无事可做", self.step, "没信号时要说清'风控无事可做'，不许说通过")
 
     def test_version_tag(self):
-        self.assertIn("v1.16", self.html)
+        self.assertIn("v1.17", self.html)
         self.assertIn("cancelled: '订单没成立'", self.html, "页面账本行不能漏显示 cancelled 状态")
         self.assertNotIn("v0.10 · 会自己动的运行台", self.html)
         self.assertNotIn("v0.7 · 风控检查说真话", self.html)

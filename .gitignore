@@ -32,3 +32,6 @@ data/brain_settings.json
 .brain_settings.*
 # 可能带代理账号密码，绝不进 git
 data/proxy.json
+
+# 账户级风控参数（改了就换一本账，旧账保留）
+data/system_settings.json
