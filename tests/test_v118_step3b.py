@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -317,6 +318,35 @@ class VolumeStorageTest(unittest.TestCase):
             self.assertEqual(got[0]["volume"], 5.0, "老 v2 表要先 ALTER 出 volume 列再写")
         finally:
             st.close()
+
+    def test_read_only_bars_does_not_try_to_alter(self):
+        """读路径不许写库：只读连接上读没有量列的老 v2 表，必须能读回 NULL 而不是炸。
+
+        老实现里 bars() 会先 ensure_v2_volume_columns()（ALTER + commit），
+        在 mode=ro（看副本、页面重建）上直接报 attempt to write a readonly database。
+        """
+        path = os.path.join(self.tmp, "d.db")
+        conn = sqlite3.connect(path)                    # 故意不用 store.connect（它会把库切 WAL）
+        conn.execute("CREATE TABLE klines_v2 (symbol TEXT NOT NULL, interval TEXT NOT NULL,"
+                     " open_time INTEGER NOT NULL, open REAL NOT NULL, high REAL NOT NULL,"
+                     " low REAL NOT NULL, close REAL NOT NULL, close_time INTEGER NOT NULL,"
+                     " PRIMARY KEY (symbol, interval, open_time))")
+        conn.execute("INSERT INTO klines_v2(symbol, interval, open_time, open, high, low,"
+                     " close, close_time) VALUES ('BTCUSDT','4h',?,1,2,0.5,1.5,?)",
+                     (TS0 - FOUR_H, TS0))
+        conn.commit()
+        conn.close()
+        ro = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+        ro.row_factory = sqlite3.Row
+        try:
+            got = store.bars(ro, "BTCUSDT", "4h")
+            self.assertEqual(len(got), 1)
+            self.assertIsNone(got[0]["volume"], "没有量列就按 NULL 读回")
+            self.assertIsNone(got[0]["quote_volume"])
+            cols = [r[1] for r in ro.execute("PRAGMA table_info(klines_v2)").fetchall()]
+            self.assertNotIn("volume", cols, "读一遍不许给表加列")
+        finally:
+            ro.close()
 
     def test_parse_rows_picks_volume_columns(self):
         rows = [[TS0, "1", "2", "0.5", "1.5", "123.5", TS0 + FOUR_H - 1, "456.7", 9]]

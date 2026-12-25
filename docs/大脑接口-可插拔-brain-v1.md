@@ -259,6 +259,10 @@ ZCode 复核指出 7 处漏掉的契约，**全部采纳**。本节优先级高�
   max_positions, max_adds, min_order_pct, open_risk, open_risk_held, open_risk_pending, open_risk_cap`
   —— 数字全部来自 `policy`，**不是让大脑算钱**，是让它知道"系统最多给这笔多少空间"。
 - `recent_trades`：最近 ≤5 笔已平仓（`symbol/entry_ts/entry_px/exit_ts/exit_px/net/reason/reason_text`）。
+  按 `exit_ts` 倒序，最多 5 笔。`net` 是**含费净额**（美元）：已扣两边手续费
+  （`costs.FEE_RATE` 0.1%/边）与两边滑点（`costs.SLIPPAGE_RATE` 2bp/边），
+  **等于页面上"已平仓"那一行的盈亏数字**；正数赚、负数亏，不是毛价差、不是收益率。
+  字段名是 `net` 不是 `pnl`（老版文档写过 `pnl`，以此处为准）。
 
 ### 9.3 体积与截断
 

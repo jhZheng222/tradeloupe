@@ -5,12 +5,14 @@
 成交量（第 5 列）和成交额（第 7 列）从来没落过库。3b 之后新写入的 K 线自带量，
 但历史那些行是 NULL —— 大脑算不出"量比"，只能说"没有量"。
 
-三条纪律（和迁移脚本同一套）：
+两条纪律：
 
-1. `--src` 只读打开，脚本不对它写一个字节；
-2. `--dst` 必须是另一份文件；`--dst` 指到生产库直接拒绝；
-3. 2026-12-31 20:53 之前，`--src` 指生产库也拒绝 —— 第二轮 7 天无人值守记录
-   期间连"读一遍生产库"都不做，免得任何一次误写在记录上留污点。
+1. 只有一个库参数 `--dst`，而且它必须是**副本**：`--dst` 指到生产库
+   `data/tradeloupe.db` 直接拒绝 —— 回填永远只写副本，12-31 之后也一样；
+2. 脚本不替你建库：先 `cp` 一份再跑。
+
+历史量不是从生产库读出来的，而是按 `open_time` 重新向 Binance 抓同一根 K 线
+（`data-api.binance.vision` 的 4h 接口），所以没有 `--src` 这种参数。
 
 用法（先演练，再看结果）：
 
@@ -24,7 +26,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import os
 import sqlite3
 import sys
@@ -37,15 +38,6 @@ from tradeloupe import datafeed                     # noqa: E402
 
 PROD_DB = os.path.join(ROOT, "data", "tradeloupe.db")
 PROD_SWITCH_OK_AT = datetime(2026, 12, 31, 20, 53)
-
-
-def _load_migrate():
-    """复用迁移脚本的只读打开与守卫，避免"两套纪律各写一遍"。"""
-    path = os.path.join(ROOT, "scripts", "migrate_klines_v2.py")
-    spec = importlib.util.spec_from_file_location("tl_migrate", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 class GuardError(Exception):
@@ -63,12 +55,6 @@ def check(dst, now=None):
     if _real(dst) == _real(PROD_DB):
         raise GuardError("--dst 是生产库：回填只在副本上做（12-31 %s 之后也一样，"
                          "回填永远只写副本）" % PROD_SWITCH_OK_AT.strftime("%H:%M"))
-
-
-def open_ro(path):
-    """只读打开（和迁移脚本同一套 WAL 处理）。"""
-    mig = _load_migrate()
-    return mig.open_readonly(path)
 
 
 def missing_symbols(conn, interval="4h"):

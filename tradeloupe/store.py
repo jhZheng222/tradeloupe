@@ -245,9 +245,14 @@ def upsert_klines(conn, symbol, bars, interval=DEFAULT_INTERVAL):
 def bars(conn, symbol, interval=DEFAULT_INTERVAL):
     """按时间正序取回，结构直接喂给撮合引擎。"""
     if kline_table(conn) == "klines_v2":
-        ensure_v2_volume_columns(conn)
+        # 读路径**绝不写库**：这里曾经调 ensure_v2_volume_columns（会 ALTER+commit），
+        # 在只读连接（mode=ro 看副本、页面重建）上会直接报错，热路径上也没必要。
+        # 没量列就按 NULL 读回来 —— 和"老表没有量"同一个口径，读的人不用分支。
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(klines_v2)").fetchall()}
+        has_vol = "volume" in cols and "quote_volume" in cols
+        vol_sel = "volume, quote_volume" if has_vol else "NULL AS volume, NULL AS quote_volume"
         rows = conn.execute(
-            "SELECT open_time, open, high, low, close, close_time, volume, quote_volume"
+            "SELECT open_time, open, high, low, close, close_time, " + vol_sel +
             " FROM klines_v2 WHERE symbol=? AND interval=? ORDER BY open_time",
             (symbol, interval)
         ).fetchall()
