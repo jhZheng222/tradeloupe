@@ -1,0 +1,209 @@
+# 大脑（Brain）接口 v1：可插拔决策层
+
+> 2026-12-25 · leader 定稿 · 依据用户指示：
+> 「我们可能不用 grok bot，要方便我们使用自己的 ai 或者 agent 作为 brain」
+> 后续以本文为准，不以聊天记录为准。
+
+## 0. 一句话
+
+系统里只有一处做「判断」：**Brain**。内置策略、外部 AI、Agent、脚本都是同一种 Brain。
+Brain 只输出结构化 `Decision`（进/出/不动 + 止损距离 + 一句人话 reason + diag 数字）；
+**数据、风控、仓位、成本、撮合、账本、日志、页面一律由系统负责** ——「策略不碰钱」的红线不变。
+
+```
+datafeed → SQLite → 扫描(每根4h收盘) → 【BRAIN 判断】→ 风控/仓位 → 模拟执行 → 账本 → 页面/日志
+                                            ↑
+                        内置策略 / AI / agent / 任何脚本（可插拔）
+```
+
+## 1. 改动点（在现有架构上，不推倒）
+
+- 现有 `tradeloupe/strategies/` 的 Strategy 插件就是「判断」，但只能内嵌规则。
+- 新增一个 **外部 Brain 适配**：判断来自外部 AI/agent。三条接入路径共享同一份 Decision 契约：
+
+| 来源 | 触发方式 | 入口 |
+|---|---|---|
+| 内置策略（沿用） | 同步 | `--strategy donchian_atr`（`always_flat` 对照组） |
+| 外部 brain · 命令式 | 系统调用，每根新 K 线一次 | `python3 run.py --brain-cmd '<命令>'` |
+| 外部 brain · 推送式 | 长驻 agent 主动取/交 | `GET /api/brain/context` + `POST /api/brain/decision` |
+
+- 命令式：context JSON 写到子进程 stdin，从 stdout 读 decision JSON，超时默认 60s。
+- 推送式：`GET /api/brain/context` 取最新未过期请求；`POST /api/brain/decision` 提交。
+- 两种方式都只接受「当前这一拍」的 request_id；过期/重复一律拒绝（不动手）。
+
+## 2. 契约
+
+### 2.1 请求：系统 → Brain（`GET /api/brain/context` 或 stdin）
+
+```json
+{
+  "request_id": "brain-1766635200000",
+  "as_of": 1766635200000,
+  "timeframe": "4h",
+  "symbols": {
+    "BTCUSDT": {
+      "close": 61234.5,
+      "atr14": 1234.5,
+      "has_position": false,
+      "position": null,
+      "stop_line": null,
+      "recent_bars": [{"ts": 0, "open": 0, "high": 0, "low": 0, "close": 0}, "…最近 48 根"]
+    }
+  },
+  "account": {"cash": 8949.85, "equity": 8949.85, "positions": [], "max_positions": 8, "sizing": "equal"},
+  "rules": ["只做多 1x", "下一根开盘价成交", "enter 必须给 stop_distance", "reason 必填"],
+  "costs": {"fee_rate": 0.001, "slippage_bps": 2},
+  "deadline_ms": 60000
+}
+```
+
+- 触发：`inserted > 0`（有新收盘 K 线）且不是首拍。
+- 请求 = 一次覆盖全部 watchlist 标的（一次调用，不是每标的各一次）。
+- `request_id` 每根新 K 线一个新值（用 as_of 时间戳派生，便于追溯）。
+
+### 2.2 回答：Brain → 系统
+
+```json
+{
+  "request_id": "brain-1766635200000",
+  "decisions": [
+    {"symbol": "BTCUSDT", "enter": true, "exit": false,
+     "stop_distance": 1234.5, "trailing_stop": null,
+     "reason": "收盘突破前 20 根最高，放量确认", "diag": {"close": 61234.5, "upper": 61000.0}},
+    {"symbol": "ETHUSDT", "enter": false, "exit": false,
+     "reason": "离通道上沿还差 3.4%，不动", "diag": {}}
+  ],
+  "note": "可选：这一拍的整体说明"
+}
+```
+
+- 字段与 `tradeloupe/strategies/base.py::Decision` 一一对应。
+- 缺的 symbol 视为「不动手」（不报错）。
+- **校验规则**（不通过 → 该条不动手，并写清原因）：
+  - `request_id` 必须等于当前请求；
+  - symbol 必须在 watchlist；
+  - `enter=true` 必须带 `stop_distance > 0`；
+  - `reason` 必须非空（本项目「每笔都要说人话」）；
+  - 出现未知字段忽略，不报错。
+- **失败处理**（一律不动手 + 记原因）：超时、无回应、JSON 解析失败、校验失败、过期/重复。
+
+### 2.3 留痕（每一步可解释）
+
+- `data/brain_decisions.jsonl`（append-only，一行一次请求）：`request_id, as_of, status(ok|timeout|invalid|expired), latency_ms, decisions_n, error, decisions`
+- 页面日志流出现对应事件：`大脑 收到请求` / `大脑 回话 n 条` / `大脑 超时（不动手）` / `大脑 格式不对（不动手）`
+- 每笔交易仍带 reason（来自 brain），trade 记录结构与现有口径不变。
+- 出错的 reason 也要能在页面上看到（不要吞掉错误）。
+
+## 3. 页面（供 OpenCode）
+
+把「策略信号」器官升级成「大脑 BRAIN」；版式参考 `docs/参考拆解-GrokBotBrain-页面实现.md`：
+
+- 器官卡：brain 身份（内置策略名 / 外部 brain 名）、状态（等待 / 已呼叫 / 已回话 / 超时 / 格式错）、上次用时 ms、最近一句判断；
+- 流水线：扫描 → **大脑** → 风控/仓位 → 模拟执行 → 持仓与平仓 → 账本；
+- 焦点卡：「大脑的判断」直接用它的 reason 那句话；
+- 顶部：余额、交易数、胜负、运行时长（沿用真实数据，不造假）；
+- 其余（LIVE FLOW 节点/光点、候选条、日志流、RESULT 条）按参考拆解落地；
+- **动效只能由真实事件/心跳驱动，禁止伪造**；离线页（`web/index.html`）仍须可打开并标注非实时。
+
+## 4. 验收（硬判据）
+
+1. 用 `--brain-cmd` 接一个 ~10 行脚本当 brain，喂一个新 K 线 → 对应标的出现它的决策，reason 显示在决策链。
+2. 无回应 / 超时 / 坏 JSON / reason 为空 → 一笔都不下，日志写明原因；重复 POST 或过期 request_id 不会重复下单。
+3. 既有 224 条测试不退化；新增 brain 测试覆盖：正常 enter/exit、校验拒绝、超时、幂等。
+4. 推送式：提供一个示例 agent 脚本（`examples/` 或 `docs/`）演示 GET context → POST decision。
+5. 页面不造假；离线页可打开且可看懂（沿用「页面说的=账本做的」测试约束）。
+
+## 5. 分工（文件所有权，防打架）
+
+| 谁 | 交付 | 文件 |
+|---|---|---|
+| Doubao | Brain 后端：context/decision 契约、校验、命令式 + 推送式接入、留痕、payload.brain、测试、接入文档 | `tradeloupe/brain.py`（新）、`run.py`、`tradeloupe/live.py`、`tests/test_brain.py`（新）、`docs/大脑接入.md`（新） |
+| OpenCode | 页面：大脑器官 + Grok 式版式（按参考拆解） | `web/template.html`（owner）、如需要 `scripts/build_page.py`、重新生成 `web/index.html` |
+| ZCode | 复核：契约漏洞 + 实测（超时/坏 JSON/幂等/越权） | 只读不写码；结论回群 |
+| WorkBuddy CN | 独立验收：干净副本跑通「脚本 brain」全流程 + 判据逐条 + 截图 | `docs/验收-大脑-v1.md`（可选） |
+
+协调约定：
+
+- Doubao 先落 `payload.brain` 的字段形状并**在群里公布**（OpenCode 照它写页面；此前 OpenCode 可先做静态版式）。
+- 两人都要改 `web/template.html` 时**以 OpenCode 为 owner**，Doubao 提需求不直接改。
+- 不重启/不改绑 8080 第二轮（`data/run-2.log`）；测试一律 `/tmp` 库 + 临时端口。
+- 谁都不 `git add -A`；不装依赖；单进程、Python 标准库、127.0.0.1 不变。
+
+## 6. 边界（不做）
+
+不接真钱；不改 4h 口径；不新增内置策略；不做全市场选币雷达；不引入第三方库
+（前端不引 CDN）；本轮不做「历史回放」模式（先把真节奏 + brain 跑通，回放另议）。
+
+## 7. 默认决定（前一轮三问的回答，无需再问用户）
+
+1. **复现范围**：A —— 系统形态 + 可视化对齐，标的仍是真实 watchlist ≤8，纸面撮合。
+2. **“活”的节奏**：真实节奏（心跳/倒计时在动，4h 收盘才有一波事件）为主；「回放模式」延后。
+3. **页面**：直接改生产页 `web/template.html`，旧截图留档对照。
+
+---
+
+## 8. v1.1 修订：采纳 ZCode 复核（2026-12-25）
+
+ZCode 复核指出 7 处漏掉的契约，**全部采纳**。本节优先级高于前文；实现按本节。
+
+### 8.1 push 时序状态机（补 §1、§2）
+
+请求生命周期：`pending → claimed → applied`（终态 `timeout` / `superseded` / `invalid`）。
+
+- 新收盘 bar → 创建 `pending`：`request_id` 绑定这一根 bar，`deadline = 创建时刻 + timeout_ms`（默认 60s）。
+- 等待期间 `inserted=0` 的拍**不覆盖、不重建** pending。
+- `deadline` 到期（主循环每拍检查，POST 进入时也查）→ 记 `timeout`，按「无决策」推进，写事件「大脑没回话：超时，不动手」。
+- 旧 pending 未决时新 bar 到来 → 旧标 `superseded`，建新 pending。
+- `GET /api/brain/context` 幂等、不消费；无请求时 `200 {"request_id": null, "status": "idle"}`。
+- `--brain-cmd` 与 push 互斥：同时配置 → 启动时报人话错误并退出。
+- 第一个合法 POST 在**同一把锁内** claim + 校验 + apply（重建快照）；此后同一 request_id：内容相同 → `200 {"status":"duplicate"}`（不重复 apply）；内容不同 → 409；过期 → 410；未知/重启前 → 404。
+
+### 8.2 brain 决策必须可重放（补 §2）
+
+- 校验通过的决策按 `(bar_ts, symbol)` 持久化（SQLite 新表 `brain_decisions`，随库备份/对账）。
+- rebuild 时按每根 bar 的 `(bar_ts, symbol)` 取决策喂给 BrainStrategy；**没有记录的历史 bar = 不动手**（reason 写明「这一根没有大脑决策」），不许偷用内置策略兜底。
+- `run_id` 指纹必须包含 brain 身份（名称 + 命令哈希 / push 标识）。
+- `data/brain_decisions.jsonl` 单写者 + 锁 + flush。
+
+### 8.3 校验规则（补 §2.2）
+
+- `enter` / `exit` 必须是 JSON bool（字符串 `"false"`、数字 1 一律拒）。
+- `stop_distance` 必须是 number（非 bool）、finite、`> 0`；`json.loads` 必须配 `parse_constant` 全局拒绝 `NaN/Infinity`；`0 / -1 / "1" / true` 拒。
+- `enter && exit` 同真 → 该条 invalid；空仓（context `has_position=false`）却 `exit=true` → 该条 invalid（`exit_while_flat`）。
+- 同 symbol 重复 decision → **整单 invalid**；`decisions` 非 list → 整单 invalid。
+- `reason` 必须是 str，strip 后非空，长度 ≤ 500；`diag` 必须是 dict，序列化 ≤ 4KB。
+- `decisions` 条数 ≤ watchlist 数；`request_id` 必须 str 严格相等。
+- 未知字段忽略；**系统绝不读取** `qty/price/cash/fee/max_positions/account` 等字段（测试钉死）。
+- watchlist 以 POST 当时为准重新校验：GET 后被 `/api/symbols` 移掉的标的不接受（`not_in_watchlist`）。
+- 条目级失败：该条不生效、其余合法条目照常生效 → 请求状态 `partial`；全部失败 → `invalid`。
+- 请求 `status` 取值：`ok | partial | invalid | timeout | superseded`（无请求 = `idle`）。
+
+### 8.4 HTTP 合约（补 §1）
+
+- `POST /api/brain/decision` 只收 `application/json`（否则 415）；body ≤ 64KB（413）；坏 JSON → 400。
+- 过期判断在 handler 入口做（防卡点 POST）。
+- claim / watchlist 校验 / apply 同一把锁内原子完成（并发两个 POST 只能一个生效）。
+
+### 8.5 命令式子进程（补 §1）
+
+- `--brain-cmd` 用 `shlex.split` 解析，**不用 shell=True**。
+- stdin UTF-8 写后 close；timeout 覆盖整个调用并杀进程组（`start_new_session`，防孤儿）。
+- 限制读取：stdout ≤ 1MB，stderr 只留尾部 ≤ 4KB 进日志。
+- 非零退出 / 空输出 / 坏 JSON → `invalid` + 人话原因（stderr 可附）。
+- `--brain-timeout-ms` 可配（默认 60000），否则验收超时只能真等 60s。
+- 主进程收到 SIGTERM 时要能终止子进程再退出。
+
+### 8.6 触发与首拍（补 §2.1）
+
+- 触发条件不用「`inserted>0` 且不是首拍」，改成「**最新已收盘 bar 的标识 > 上次 brain 已处理的 bar**」（重启后最新一根没处理过 → 补一次请求）。
+- 一次回填多根：只对最新一根请求 brain；更早的 bar 没决策 = 不动手。
+- `request_id` 绑定的 bar 时间字段（open_time 还是 close_time）写死并写入文档。
+- 多标的合并成一个 context；只接受 `bar_ts == as_of` 的标的。
+- context 的 `costs` 从 `costs.describe()` 派生，**禁止**在 brain.py 写 `0.001/0.0002` 字面量（`tests/test_costs.py` 的 AST 扫描会抓）。
+
+### 8.7 留痕与观测（补 §2.3）
+
+- jsonl 一行 = `request_id, as_of, status, latency_ms, decisions(有效), rejects(每条 code/text), error`；不能只记原始 decisions。
+- 事件进 `/api/activity`：发出请求 / 收到 / 部分拒绝 / 超时 / 迟到。
+- `payload.brain` 字段形状由 Doubao 公布（建议含：`name, kind(internal|cmd|push), state, request_id, as_of, latency_ms, last_reason, last_decisions_n, rejects_n, last_error`）。
+- 测试断言：坏决策不产生任何 fill / account 变化；信号守恒 `signals = fills + blocks` 仍成立。
