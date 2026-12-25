@@ -780,6 +780,13 @@ class Brain:
                 if res["status"] != "stopped":
                     self._persist(context["as_of"], {}, [], res["status"],
                                   res.get("latency_ms") or 0, res.get("error"))
+        # 页面"这一拍大脑往返"要能说清"发出去多少东西"：只给条数不够，
+        # 用户看不出"是不是把整份行情都塞过去了"。字数在这里量，不额外算。
+        try:
+            res["req_chars"] = len(json.dumps(context, ensure_ascii=False))
+        except (TypeError, ValueError):
+            res["req_chars"] = None
+        res["req_symbols"] = len(context.get("symbols") or [])
         self._last = res
         return res
 
@@ -880,6 +887,14 @@ class Brain:
                             "离场" if (one and one.exit) else
                             "不动" if one else None),
             "last_error": last.get("error"),
+            # 这一拍"往返"的两个只读事实（v1.18 第 4 步）：
+            # 请求：问了几句标的、发了多少字符；回答：模型/命令的原文（截断）。
+            # 原文只给页面看，不参与决策、不回写账本。
+            "request": {"symbols": last.get("req_symbols"),
+                        "chars": last.get("req_chars"),
+                        "request_id": last.get("request_id"),
+                        "as_of": last.get("as_of")},
+            "answer": (last.get("raw") or "")[:2000],
             "error": last.get("error") or (
                 "进程要退，这一拍不等了" if last.get("status") == "stopped" else None),
             "calls": self.calls,

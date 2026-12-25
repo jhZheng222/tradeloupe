@@ -534,6 +534,13 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
         # 页面资金条那一格直接读这两个数，不自己把 risk_amount 加一遍 —— 页面不算账。
         "open_risk": round(acc.get("open_risk") or 0.0, 2),
         "open_risk_cap": round(acc.get("open_risk_cap") or 0.0, 2),
+        # 含预占：持仓已用 + 排队中预占（下一根开盘才成交的单）。页面照着这三个数说。
+        "open_risk_held": round(acc.get("open_risk_held") or 0.0, 2),
+        "open_risk_pending": round(acc.get("open_risk_pending") or 0.0, 2),
+        "open_risk_parts": {
+            "held": round(acc.get("open_risk_held") or 0.0, 2),
+            "pending": round(acc.get("open_risk_pending") or 0.0, 2),
+            "total": round(acc.get("open_risk") or 0.0, 2)},
         # 上限是"最近一拍净值 × 比例"，净值涨跌会让上限跟着动。
         # 所以页面上出现 open_risk > open_risk_cap 时，是估值变了，不是下单超限；
         # 页面文案照这句说，别自己编。

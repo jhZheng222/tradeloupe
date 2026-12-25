@@ -104,9 +104,12 @@ class OpenRiskTest(unittest.TestCase):
         # 账上带出的组合风险要 ≤ 上限（这里 5% × 1 万 = 500）
         self.assertLessEqual(acc["open_risk"], acc["open_risk_cap"] + 1e-6)
         self.assertAlmostEqual(acc["open_risk_cap"], 500.0, delta=1.0)
-        # 每个仓位自己的风险额加总 = 账户的 open_risk（页面不用自己加）
+        # 每个仓位自己的风险额加总 = 账户的"持仓已用"那一格（页面不用自己加）
         self.assertAlmostEqual(
-            acc["open_risk"], sum(p["risk_amount"] for p in acc["open"]), delta=1e-6)
+            acc["open_risk_held"], sum(p["risk_amount"] for p in acc["open"]), delta=1e-6)
+        # open_risk 是"含预占"的合计：持仓 + 排队
+        self.assertAlmostEqual(acc["open_risk"],
+                               acc["open_risk_held"] + acc["open_risk_pending"], delta=1e-6)
 
     def test_same_beat_orders_are_deducted_one_after_another(self):
         """同一拍 6 个信号：额度必须按顺序一个个扣，不能每个都拿"下单前的空额度"判。"""

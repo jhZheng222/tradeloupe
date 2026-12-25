@@ -417,7 +417,7 @@ header.top{backdrop-filter:blur(12px);background:linear-gradient(180deg,rgba(6,9
 .topstats .ts.wl b{font-size:17px}
 /* 首屏资金条：钱是主角，一进页面就看到 5 个数字，不用往下滚。
    窄屏自动折成两列，净值单独占一行 —— 手机宽度也在第一屏。 */
-.money{grid-column:1/-1;display:grid;grid-template-columns:minmax(160px,1.3fr) repeat(4,minmax(0,1fr)) minmax(96px,.75fr);
+.money{grid-column:1/-1;display:grid;grid-template-columns:minmax(150px,1.25fr) repeat(5,minmax(0,1fr)) minmax(92px,.7fr);
   gap:0 16px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);padding:6px 0 7px}
 .money .mx{display:flex;flex-direction:column;gap:0;min-width:0}
 .money .mx .k{font-size:10px;letter-spacing:.03em;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -658,6 +658,19 @@ body.can-cfg #brainCfg{display:inline-flex}
 .cfgfield input[type=checkbox]{width:auto}
 .cfginline{display:flex;gap:10px;align-items:center}
 .modalfoot{display:flex;gap:10px;align-items:center;padding:12px 18px;border-top:1px solid var(--line)}
+/* 「这一拍」里每个标的占一行：宽屏并排，窄屏让"策略说"整行折下去自己占满，
+   否则 390 宽会被挤成一列字（一次一个汉字，读不了）。 */
+.beatrow{display:flex;gap:8px;align-items:baseline;padding:4px 0;border-top:1px solid var(--line2);flex-wrap:wrap}
+.beatrow .s{font-family:var(--mono);min-width:96px}
+.beatrow .a{min-width:112px}
+.beatrow .w{flex:1;min-width:200px;margin:0}
+.beatrow .st{min-width:56px;text-align:right}
+@media (max-width:560px){
+  .beatrow .s{min-width:0}
+  .beatrow .a{min-width:0;flex:1 1 auto}
+  .beatrow .st{min-width:0}
+  .beatrow .w{flex:1 1 100%;min-width:0;order:3}
+}
 .cfgmsg{margin-left:auto;font-size:12.5px;color:var(--muted);text-align:right;line-height:1.5}
 .cfgmsg.ok{color:var(--good)}
 .cfgmsg.bad{color:var(--bad)}
@@ -692,6 +705,8 @@ body.can-cfg #brainCfg{display:inline-flex}
       <div class="mx"><span class="k">持仓市值</span><b id="topPos">—</b><span class="n" id="topPosNote">按最新收盘估</span></div>
       <div class="mx"><span class="k">浮动盈亏 <i>（没卖）</i></span><b id="topFloat">—</b><span class="n" id="topFloatNote">空仓时不计</span></div>
       <div class="mx"><span class="k">已落袋 <i>（真卖了）</i></span><b id="topReal">—</b><span class="n" id="topRealNote">只算平掉的</span></div>
+      <div class="mx"><span class="k">未平仓风险 <i>（含排队）</i></span>
+        <b id="topRisk">—</b><span class="n" id="topRiskNote">打到止损最多亏多少</span></div>
       <div class="mx"><span class="k">已平仓 · 胜 / 负</span>
         <b><span id="topTrades">—</span> <span class="up" id="topWins">—</span>/<span class="down" id="topLosses">—</span></b>
         <span class="n">期末估值那笔不算</span></div>
@@ -701,6 +716,7 @@ body.can-cfg #brainCfg{display:inline-flex}
       <span class="capsule" id="capsule">等待第一拍…</span>
       <span class="pill" id="livechip" hidden>实时</span>
       <span class="pill" id="vertag">v1.17 · 风险定仓</span>
+      <button class="btn" id="beatBtn" title="看这一拍：问了什么、回了什么、被什么拦下">🔍 这一拍</button>
       <button class="btn" id="brainCfg" title="配判断从哪来：内置 / 外部命令 / 推送式 / LLM">⚙ 大脑设置</button>
       <span id="gen" class="note" style="margin:0"></span>
       <span class="clocks">
@@ -951,6 +967,20 @@ body.can-cfg #brainCfg{display:inline-flex}
     </div>
   </div>
 </div>
+<div class="modal" id="beatModal" hidden>
+  <div class="modalbox" role="dialog" aria-modal="true" aria-labelledby="beatTitle"
+       style="width:min(780px,100%)">
+    <div class="modalhead">
+      <b id="beatTitle">这一拍 · 大脑往返</b>
+      <span class="note" style="margin:0" id="beatSub">只读 · 不改账户、不下单</span>
+      <button class="x" id="beatClose" title="关闭">×</button>
+    </div>
+    <div class="modalbody" id="beatBody"></div>
+    <div class="modalfoot">
+      <span class="note" style="margin:0" id="beatFoot">这里只把这一拍已经发生的事念一遍，不替你判断对错。</span>
+    </div>
+  </div>
+</div>
 <script id="payload" type="application/json">__DATA_JSON__</script>
 <script>
 let DATA = JSON.parse(document.getElementById("payload").textContent || "null");
@@ -1176,6 +1206,7 @@ async function applyStatus(st){
   LIVE_STATUS = st; LIVE = true;
   if(!DATA) return;
   updateOrgans(); renderFlowStats(); renderCapsule(); renderTop();
+  if(q('beatModal') && !q('beatModal').hidden) renderBeat();
   // 必须排在 renderTop 之后：renderTop 写的是快照口径（上一根收盘），
   // 实时块要盖在它上面，顺序反了就会"实时价拿了、屏幕上还是收盘价"。
   applyLive(st);
@@ -1311,6 +1342,22 @@ function renderTop(){
     : "已平 " + (a.realized_count||0) + " 笔 · " + (a.realized_wins||0) + " 胜 / " + (a.realized_losses||0) + " 负");
   setText('topNetNote', net==null || cash==null ? "现金 + 持仓，不全是现金"
     : (posv ? "现金 " + px2(cash) + " + 持仓 " + px2(posv) : "全在现金里"));
+
+  // 未平仓风险：持仓真打到止损要亏的钱 + 排队中（下一根开盘才成交）的单子成交后要亏的钱。
+  // 三个数都由服务端给，页面不自己加 —— 页面不算账。
+  const parts = (a && a.open_risk_parts) || null;
+  const capR = (a && a.open_risk_cap != null) ? Number(a.open_risk_cap) : null;
+  const totalR = parts ? Number(parts.total || 0)
+                       : ((a && a.open_risk != null) ? Number(a.open_risk) : null);
+  setText('topRisk', totalR == null ? "—"
+    : px2(totalR) + (capR == null ? "" : " / " + px2(capR)));
+  setText('topRiskNote', totalR == null ? "打到止损最多亏多少"
+    : "持仓 " + px2(parts ? parts.held : totalR) +
+      " + 排队 " + px2(parts ? parts.pending : 0) +
+      (capR == null ? "" : " · 上限按最近净值算"));
+  // 只有"超上限"才标红：额度还剩多少不是"赚了"，不该变绿。
+  moneyTone(document.getElementById('topRisk'),
+            (totalR != null && capR != null && totalR > capR) ? 1 : null);
 
   moneyTone(document.getElementById('topFloat'), hasUnreal ? unreal : null);
   moneyTone(document.getElementById('topReal'), real);
@@ -3222,6 +3269,139 @@ function bindBrainCfg(){
   });
 }
 bindBrainCfg();
+
+/* ================= 这一拍 · 只读查看器（v1.18 第 4 步） ================= */
+const q = id => document.getElementById(id);
+/* 纪律：这里只把已经发生的事念一遍。不重算、不补算、不预测。
+   四段：行情 → 问大脑什么 → 大脑回什么 → 每标的被判成什么 + 组合风险算式。
+   数据全部来自 payload：account.last_eval / brain / open_risk_parts。
+   注意 last_eval 是"账户视角的最后一拍"，空仓标的也在里面（它是被扫过的）。 */
+function beatRows(){
+  const a = (DATA && DATA.account) || {};
+  const ev = a.last_eval || {};
+  return Object.keys(ev).sort().map(sym => Object.assign({symbol: sym}, ev[sym] || {}));
+}
+function beatStateText(st){
+  return ({pass:"通过", blocked:"被拦下", idle:"没想动手"})[st] || "—";
+}
+function renderBeat(){
+  const body = q('beatBody');
+  if(!body) return;
+  const a = (DATA && DATA.account) || {};
+  const rows = beatRows();
+  const ts = rows.length ? Math.max.apply(null, rows.map(r => Number(r.bar_ts) || 0)) : null;
+  const out = [];
+
+  // 1. 行情：这一拍是什么时候、按哪个价看的
+  out.push('<div><div class="k">1 · 这一拍看的是什么</div>' +
+    '<div class="note" style="margin:4px 0 0">' +
+    (ts ? dt(ts) + ' 收盘那根 · 账户里留下判断的 ' + rows.length + ' 个标的'
+        : '还没有跑过一拍（等第一次心跳）') +
+    '</div></div>');
+
+  // 2. 问大脑什么 / 3. 大脑回什么
+  const b0 = (DATA && DATA.brain) || null;
+  // enabled=False 是"没接大脑，用内置策略"的占位块（run.py 保证不返回 null）。
+  // 把它当成"问过大脑但没答"会写出"标的 — 个 · 请求号 —"，比不说更糟。
+  const b = (b0 && b0.enabled !== false) ? b0 : null;
+  if(!b){
+    out.push('<div><div class="k">2 · 判断从哪来</div>' +
+      '<div class="note" style="margin:4px 0 0">这一拍由<b>内置策略</b>判断（本地规则），' +
+      '没有问外部大脑。要看规则本身，见下方每个标的的"策略说"。</div></div>');
+  }else{
+    const rq = b.request || {};
+    out.push('<div><div class="k">2 · 问了大脑什么</div>' +
+      '<div class="note" style="margin:4px 0 0">' +
+      '标的 ' + (rq.symbols == null ? '—' : rq.symbols) + ' 个 · 发出去 ' +
+      (rq.chars == null ? '—' : rq.chars.toLocaleString()) + ' 个字符 · ' +
+      '请求号 ' + esc(rq.request_id || '—') + '</div></div>');
+    const st = b.state || b.status || '—';
+    const stTxt = ({ok:'答上了', partial:'部分答上', invalid:'回答格式不认',
+                    timeout:'超时没答', refused:'拒绝回答', error:'出错',
+                    idle:'还没问'})[st] || st;
+    const rej = (b.rejects || []);
+    out.push('<div><div class="k">3 · 大脑回了什么</div>' +
+      '<div class="note" style="margin:4px 0 0">' + esc(stTxt) +
+      ' · 耗时 ' + (b.latency_ms == null ? '—' : (b.latency_ms/1000).toFixed(1) + ' 秒') +
+      ' · 给出 ' + (b.decisions_n == null ? 0 : b.decisions_n) + ' 条判断' +
+      (rej.length ? ' · 被拒 ' + rej.length + ' 条' : '') +
+      (b.error ? ' · <span class="down">' + esc(b.error) + '</span>' : '') + '</div>' +
+      (b.answer ? '<pre style="white-space:pre-wrap;word-break:break-word;margin:6px 0 0;' +
+        'max-height:170px;overflow:auto;font-size:11.5px;line-height:1.5;' +
+        'background:rgba(255,255,255,.03);border:1px solid var(--line2);border-radius:6px;' +
+        'padding:8px 10px">' + esc(b.answer) + '</pre>'
+        : '<div class="note" style="margin:6px 0 0">（这一拍没有留下回答原文）</div>') +
+      (rej.length ? '<div class="note" style="margin:6px 0 0">被拒：' +
+        rej.map(r => esc((r.symbol || '?') + ' · ' + (r.text || r.code || '—'))).join('<br>') +
+        '</div>' : '') +
+      '</div>');
+  }
+
+  // 4. 每标的被判成什么
+  const lines = rows.map(r => {
+    const act = r.action || '—';
+    const why = [r.reason ? '策略说：' + r.reason : '', 
+                 (r.risk_state === 'blocked' && r.risk_note) ? '拦下原因：' + r.risk_note : '']
+                .filter(Boolean).join(' · ');
+    const tone = r.risk_state === 'blocked' ? 'down'
+               : (r.outcome === 'pending_buy' || r.outcome === 'pending_add'
+                  || r.outcome === 'pending_sell') ? 'up' : '';
+    return '<div class="beatrow">' +
+      '<b class="s">' + esc(r.symbol) + '</b>' +
+      '<span class="a ' + tone + '">' + esc(act) + '</span>' +
+      '<span class="note w">' + esc(why || '—') + '</span>' +
+      '<span class="note st">' + esc(beatStateText(r.risk_state)) + '</span>' +
+      '</div>';
+  }).join('');
+  out.push('<div><div class="k">4 · 每个标的被判成什么</div>' +
+    (lines || '<div class="note" style="margin:4px 0 0">还没有判断。</div>') + '</div>');
+
+  // 5. 组合风险算式（页面只念，不算）
+  const p = a.open_risk_parts || null;
+  const cap = (a.open_risk_cap == null) ? null : Number(a.open_risk_cap);
+  if(p && cap != null){
+    const total = Number(p.total || 0);
+    const room = cap - total;
+    out.push('<div><div class="k">5 · 组合风险算式</div>' +
+      '<div class="note" style="margin:4px 0 0">持仓 ' + px2(p.held || 0) +
+      ' + 排队预占 ' + px2(p.pending || 0) + ' = <b>' + px2(total) + '</b>' +
+      '，上限 ' + px2(cap) + ' → 还剩 ' + px2(Math.max(0, room)) +
+      (room < -0.005 ? '（<span class="down">已超上限 ' + px2(-room) +
+        '，净值跌了上限会跟着跌</span>）' : '') + '</div>' +
+      (a.open_risk_cap_note ? '<div class="note" style="margin:4px 0 0">' +
+        esc(a.open_risk_cap_note) + '</div>' : '') + '</div>');
+  }
+
+  body.innerHTML = out.join('');
+  setText('beatSub', LIVE ? '只读 · 实时这一拍' : '只读 · 离线快照里的最后一拍');
+}
+function beatOpen(){
+  const m = q('beatModal');
+  if(!m) return;
+  renderBeat();
+  m.hidden = false;
+  document.body.classList.add('modal-open');
+  const btn = q('beatClose'); if(btn) btn.focus();
+}
+function beatClose(){
+  const m = q('beatModal');
+  if(!m || m.hidden) return;
+  m.hidden = true;
+  document.body.classList.remove('modal-open');
+  const btn = q('beatBtn'); if(btn) btn.focus();
+}
+(function bindBeat(){
+  if(q('beatBtn')) q('beatBtn').onclick = beatOpen;
+  if(q('beatClose')) q('beatClose').onclick = beatClose;
+  if(q('beatModal')) q('beatModal').onclick = e => {
+    if(e.target && e.target.id === 'beatModal') beatClose();
+  };
+  document.addEventListener('keydown', e => {
+    const m = q('beatModal');
+    if(!m || m.hidden) return;
+    if(e.key === 'Escape') beatClose();
+  });
+})();
 
 /* 粘顶瘦身：滚过首屏就把"只有资金条"的形态打开（宽屏才生效，窄屏 CSS 里是 static）。
    阈值放在标题+系统行大致高度处，避免顶部轻微回弹时来回闪。 */

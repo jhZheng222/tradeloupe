@@ -970,6 +970,12 @@ class PortfolioPipeline:
         # 末尾还挂着的买单：这份数据到这儿就完了，它等不到下一根开盘。
         # 不补这条，signals 里会留一条 state='new'，
         # "filled + rejected + lost_slot + cancelled" 就比信号数少 1。
+        # 清之前先记下"排队中预占了多少风险"：页面资金条要写
+        # 「未平仓风险 X（持仓 A + 排队 B）/ 上限 Y」，这一拍的 B 清完就没了。
+        pending_risk = (sum((pb.get("risk_reserve") or 0.0)
+                            for pb in self.pending_buy.values())
+                        + sum((pa.get("risk_reserve") or 0.0)
+                              for pa in self.pending_add.values()))
         for sym, pb in list(self.pending_buy.items()):
             self.blocks.append({"signal_id": pb.get("signal_id"),
                                 "signal_ts": pb.get("signal_ts"), "symbol": sym,
@@ -1041,11 +1047,23 @@ class PortfolioPipeline:
                             "last_eval": last_eval,
                             # 组合级未平仓风险（v1.18）：页面资金条那一格直接读它，
                             # 不让页面自己把 risk_amount 加一遍 —— 页面不算账。
-                            "open_risk": sum(r["risk_amount"] for r in open_positions),
+                            # 含预占：持仓真打到止损要亏的钱 + 排队中单子成交后要亏的钱。
+                            # 只报持仓会让用户以为"还有额度"，下一根开盘一成交就超了。
+                            "open_risk": (sum(r["risk_amount"] for r in open_positions)
+                                          + pending_risk),
                             # 上限按**最近一拍净值** × 比例算：净值涨了上限跟着涨、
                             # 跌了跟着跌，所以页面可能出现 open_risk > cap（估值变动，
                             # 不是下单超限）。页面文案要写「上限按最近净值算」。
                             "open_risk_cap": self._last_eq * self.pol.get("max_open_risk", 0.05),
+                            # 拆开给：持仓已用 / 排队预占 / 合计。页面要说清"含预占"，
+                            # 不然用户看到 8.71 会以为只有持仓在占额度。
+                            "open_risk_held": sum(r["risk_amount"] for r in open_positions),
+                            "open_risk_pending": pending_risk,
+                            "open_risk_parts": {
+                                "held": sum(r["risk_amount"] for r in open_positions),
+                                "pending": pending_risk,
+                                "total": (sum(r["risk_amount"] for r in open_positions)
+                                          + pending_risk)},
                             "open": open_positions},
                 "by_symbol": by_symbol}
 
