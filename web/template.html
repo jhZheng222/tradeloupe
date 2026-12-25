@@ -557,6 +557,31 @@ body.can-cfg #brainCfg{display:inline-flex}
   cursor:pointer;line-height:1.5}
 .cfgkind input[type=radio]{margin-top:3px;accent-color:var(--c-brain)}
 .cfgkind em{font-style:normal;color:var(--muted);font-size:12px}
+/* 账户与持仓 · 交易损益：一张卡里把"钱在哪"说清 —— 现金、持仓、浮动、落袋 */
+.pnlhead{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.pnlhead .k{margin:0}
+.pnlgrid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.pnlgrid .cell{padding:10px 12px;border:1px solid var(--line);border-radius:10px;
+  background:rgba(255,255,255,.015);display:flex;flex-direction:column;gap:3px;min-width:0}
+.pnlgrid .cell .v{font-size:19px;font-family:var(--mono,ui-monospace,monospace);font-weight:600;letter-spacing:-.02em}
+.pnlgrid .cell .v.sm{font-size:16px}
+.pnlgrid .cell .s{font-size:11.5px;color:var(--muted);line-height:1.4}
+.pnlsec{margin-top:12px}
+.pnlsecT{display:flex;align-items:baseline;gap:8px;font-size:12.5px;color:var(--muted);margin-bottom:6px}
+.pnlsecT b{color:var(--text);font-size:12.5px}
+.pnltable{width:100%;border-collapse:collapse;font-size:12.5px}
+.pnltable th{text-align:right;font-weight:400;color:var(--muted);font-size:11.5px;
+  padding:4px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+.pnltable th:first-child,.pnltable td:first-child{text-align:left}
+.pnltable td{text-align:right;padding:5px 8px;border-bottom:1px solid rgba(255,255,255,.04);
+  font-variant-numeric:tabular-nums;white-space:nowrap}
+.pnltable tr:last-child td{border-bottom:0}
+.pnltable .sym{color:var(--text);font-weight:600}
+.pnltable .qty{font-family:var(--mono,ui-monospace,monospace);color:var(--muted)}
+.pnlempty{font-size:12.5px;color:var(--muted);padding:6px 2px}
+.pnlfoot{margin-top:10px;font-size:11.5px;color:var(--muted);line-height:1.6}
+.pnlfoot b{color:var(--text)}
+@media (max-width:1180px){.pnlgrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .cfgbox{display:flex;flex-direction:column;gap:9px;padding:11px 13px;border:1px solid var(--line);
   border-radius:10px;background:rgba(255,255,255,.015)}
 .cfgbox[hidden]{display:none}
@@ -589,7 +614,7 @@ body.can-cfg #brainCfg{display:inline-flex}
     <div class="topbar2">
       <span class="runtime"><span class="run-dot"></span><span id="runtimeLabel">已连接</span> <b id="runtime">—</b></span>
       <span class="capsule" id="capsule">等待第一拍…</span>
-      <span class="pill" id="vertag">v1.9.1 · 可配置大脑</span>
+      <span class="pill" id="vertag">v1.10 · 交易损益</span>
       <button class="btn" id="brainCfg" title="配判断从哪来：内置 / 外部命令 / 推送式 / LLM">⚙ 大脑设置</button>
       <span id="gen" class="note" style="margin:0"></span>
       <span class="clocks">
@@ -644,6 +669,23 @@ body.can-cfg #brainCfg{display:inline-flex}
       </div>
 
       <div class="flowstats" id="flowStats"></div>
+
+      <div class="card pnlcard" id="pnlCard" hidden>
+        <div class="pnlhead">
+          <span class="k">账户与持仓 · 交易损益</span>
+          <span class="note" style="margin:0">一个钱包：可用现金 + 持仓市值 = 净值；红绿只表示赚亏，不是预测</span>
+        </div>
+        <div class="pnlgrid" id="pnlGrid"></div>
+        <div class="pnlsec">
+          <div class="pnlsecT"><b>持仓明细</b><span id="pnlPosNote"></span></div>
+          <div id="pnlPos"></div>
+        </div>
+        <div class="pnlsec">
+          <div class="pnlsecT"><b>最近平仓</b><span>只认真的卖出过；期末"还拿着"按收盘估值的不算落袋</span></div>
+          <div id="pnlRecent"></div>
+        </div>
+        <div class="pnlfoot" id="pnlFoot"></div>
+      </div>
 
       <div class="focus">
         <div class="tabs" id="tabs"></div>
@@ -1115,16 +1157,23 @@ function brainIdentity(){
 function renderTop(){
   const a = DATA && DATA.account;
   const s = DATA ? (DATA.symbols[current] || DATA.symbols[Object.keys(DATA.symbols)[0]]) : null;
-  let final = null, trades = null, wr = null;
-  if(a){ final = a.final; trades = a.trades; wr = a.win_rate; }
-  else if(s && s.metrics){ final = s.metrics.final; trades = s.metrics.trades; wr = s.metrics.win_rate; }
+  let final = null, trades = null, wr = null, wins = null, losses = null;
+  if(a){
+    // 顶栏只显示"你能拿得出的钱"和"真的结账过的交易"：
+    // 净值 = 现金 + 持仓市值；期末按收盘估值的那笔不算成交，也不进胜负。
+    final = (a.equity_now != null ? a.equity_now : a.final);
+    trades = (a.realized_count != null ? a.realized_count : a.trades);
+    if(a.realized_count != null){ wins = a.realized_wins; losses = a.realized_losses; }
+    else { wr = a.win_rate; }
+  } else if(s && s.metrics){ final = s.metrics.final; trades = s.metrics.trades; wr = s.metrics.win_rate; }
   setText('topBalance', final==null ? "—" : "$" + Number(final).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}));
   setText('topTrades', trades==null ? "—" : String(trades));
-  if(trades!=null && wr!=null){
-    const wins = Math.round(trades * wr);
-    setText('topWins', String(wins));
-    setText('topLosses', String(Math.max(0, trades - wins)));
-  } else { setText('topWins', "—"); setText('topLosses', "—"); }
+  if(wins==null && trades!=null && wr!=null){
+    wins = Math.round(trades * wr);
+    losses = Math.max(0, trades - wins);
+  }
+  if(wins!=null){ setText('topWins', String(wins)); setText('topLosses', String(losses==null?0:losses)); }
+  else { setText('topWins', "—"); setText('topLosses', "—"); }
 }
 
 function renderResult(){
@@ -1169,7 +1218,8 @@ function renderFlowStats(){
           : ("当前 " + (current ? current.replace("USDT","/USDT") : "—"))},
     {k:"RISK · 风控/仓位", b: AC ? ("通过 " + (AC.signals - AC.blocks) + " · 拦下 " + AC.blocks) : "—",
      s: d.risk_state==="blocked" ? "最近：拦下" : d.risk_state==="pass" ? "最近：通过" : "最近：无事可做"},
-    {k:"EXEC · 执行", b: AC ? ("成交 " + AC.trades + " 笔 · 持仓 " + holding.length + "/" + AC.max_positions) : "—",
+    {k:"EXEC · 执行", b: AC ? ("已平 " + (AC.realized_count != null ? AC.realized_count : AC.trades) +
+        " 笔 · 持仓 " + holding.length + "/" + AC.max_positions) : "—",
      s: d.action || "—"}
   ];
   box.innerHTML = cells.map(c=>`<div class="fstat"><div class="k">${esc(c.k)}</div><b>${esc(c.b)}</b>` +
@@ -2174,6 +2224,111 @@ function renderRegime(){
     '<div class="rnote">' + esc(r.note || '') + '</div>';
 }
 
+/* ================= 账户与持仓 · 交易损益 =================
+   一张卡回答四件事：手里有多少现金、买了什么、浮着多少盈亏、已经落袋多少。
+   数字全部来自 payload.account（后端同一份账本），页面不算账、不加总。 */
+function pnlSym(sym){ return String(sym==null?"":sym).replace("USDT","/USDT"); }
+function qtyText(v){
+  return v==null ? "—" : Number(v).toLocaleString(undefined,{maximumFractionDigits:6});
+}
+function signedMoney(v){
+  if(v==null) return "—";
+  return (v>=0?"+":"-") + px2(Math.abs(v));
+}
+const PNL_WHY = {atr_stop:"触发止损", strategy_exit:"策略离场", open_at_end:"期末仍持仓"};
+function pnlWhy(t){ return PNL_WHY[t.reason] || t.reason_text || t.reason || "—"; }
+
+function renderPnl(){
+  const box = document.getElementById('pnlCard');
+  if(!box) return;
+  const a = DATA && DATA.account;
+  if(!a || a.equity_now==null){ box.hidden = true; return; }
+  box.hidden = false;
+
+  const held = a.open_positions || [];
+  const unreal = Number(a.unrealized_pnl)||0;
+  const real = Number(a.realized_pnl)||0;
+  const eqNow = Number(a.equity_now)||0;
+  const share = (x,t) => (!t ? "—" : (x/t*100).toFixed(1)+"%");
+  const cell = (k,v,s2,klass,sm) =>
+    '<div class="cell"><div class="k">'+k+'</div><div class="v '+(sm?'sm ':'')+(klass||'')+'">'+v+'</div>'+
+    (s2?'<div class="s">'+s2+'</div>':'')+'</div>';
+  document.getElementById('pnlGrid').innerHTML = [
+    cell('可用现金', px2(a.cash), '没买成仓位的钱 · 占净值 ' + share(a.cash, eqNow)),
+    cell('持仓市值', px2(a.positions_value),
+         held.length ? (held.length + ' 个标的按最新收盘估') : '此刻空仓，钱全在现金里'),
+    held.length
+      ? cell('浮动盈亏（还没卖）', signedMoney(unreal),
+             '按最新收盘估 ' + fmtSigned(a.unrealized_pct||0) + ' · 未扣将来卖出的手续费',
+             unreal>=0?'up':'down')
+      : cell('浮动盈亏（还没卖）', '—', '空仓，没有浮动盈亏', ''),
+    cell('已落袋（真卖掉了）', signedMoney(real),
+         '已平 ' + (a.realized_count||0) + ' 笔 · ' + (a.realized_wins||0) + ' 胜 / ' + (a.realized_losses||0) + ' 负',
+         real>=0?'up':'down'),
+    cell('账户净值', px2(eqNow),
+         '起点 ' + px2(a.initial) + ' · ' + fmtSigned(eqNow/(a.initial||1)-1) + ' · 现金 + 持仓',
+         eqNow>=(a.initial||0)?'up':'down')
+  ].join('');
+
+  const posBox = document.getElementById('pnlPos');
+  document.getElementById('pnlPosNote').textContent = held.length
+    ? '成本 = 买入名义额 + 买入手续费（实际花掉的钱）；权重 = 占持仓市值' : '';
+  if(!held.length){
+    posBox.innerHTML = '<div class="pnlempty">此刻没有持仓 —— ' + px2(a.cash) +
+      ' 全在账上等着。不开仓也是一种决定，日志里会写为什么。</div>';
+  } else {
+    posBox.innerHTML = '<table class="pnltable"><thead><tr>' +
+      '<th>币对</th><th>数量</th><th>成本价</th><th>现价</th><th>市值</th>' +
+      '<th>浮动盈亏</th><th>止损 / 离场线</th><th>持有</th></tr></thead><tbody>' +
+      held.map(function(p){
+        const amt = Number(p.unrealized_amount)||0;
+        return '<tr><td class="sym">' + esc(pnlSym(p.symbol)) + '</td>' +
+          '<td class="qty">' + qtyText(p.qty) + '</td>' +
+          '<td>' + px2(p.entry_px) + '</td>' +
+          '<td>' + px2(p.close) + '</td>' +
+          '<td>' + px2(p.market_value) + ' <span class="note" style="margin:0">' +
+            ((Number(p.weight_pct)||0)*100).toFixed(0) + '%</span></td>' +
+          '<td class="' + (amt>=0?'up':'down') + '">' + signedMoney(amt) + ' <span class="note" style="margin:0">' +
+            fmtSigned(p.unrealized_pct||0) + '</span></td>' +
+          '<td>' + (p.stop!=null ? px2(p.stop) : '—') + '</td>' +
+          '<td>' + (p.bars_held==null ? '—' : (p.bars_held + ' 根')) + '</td></tr>';
+      }).join('') + '</tbody></table>';
+  }
+
+  const rt = a.recent_trades || [];
+  const recBox = document.getElementById('pnlRecent');
+  if(!rt.length){
+    recBox.innerHTML = '<div class="pnlempty">还没有真正平掉的交易 —— 第一笔卖出后，这里会给出到账、扣费、净赚/净亏和原因。</div>';
+  } else {
+    recBox.innerHTML = '<table class="pnltable"><thead><tr>' +
+      '<th>币对</th><th>开 → 平</th><th>数量</th><th>净盈亏</th><th>原因</th><th>平仓时间</th></tr></thead><tbody>' +
+      rt.map(function(t){
+        const net = Number(t.net)||0;
+        return '<tr><td class="sym">' + esc(pnlSym(t.symbol)) + '</td>' +
+          '<td>' + px2(t.entry_px) + ' → ' + px2(t.exit_px) + '</td>' +
+          '<td class="qty">' + qtyText(t.qty) + '</td>' +
+          '<td class="' + (net>=0?'up':'down') + '">' + signedMoney(net) +
+            ' <span class="note" style="margin:0">' + fmtSigned(t.net_pct||0) + '</span></td>' +
+          '<td>' + esc(pnlWhy(t)) + '</td>' +
+          '<td>' + (t.exit_ts ? dt(t.exit_ts) : '—') + '</td></tr>';
+      }).join('') + '</tbody></table>';
+  }
+
+  // 差额必须自己交代：净值是"按收盘估"，final 是"假设真卖掉" —— 少的正是卖出的费与滑点。
+  const gaps = Number(a.final) - eqNow;
+  const gapTxt = Math.abs(gaps) < 0.005
+    ? '此刻空仓，<b>净值就等于"假设全卖掉"的钱</b>（账已经结清，没有待付的卖出费）。'
+    : '差 <b>' + px2(Math.abs(gaps)) + '</b> 就是真要卖掉才付的手续费与滑点（没卖就不用付）——' +
+      '浮动盈亏同样没扣这笔费，真卖掉时会少一点。';
+  document.getElementById('pnlFoot').innerHTML =
+    '现金 + 持仓市值 = 净值 <b>' + px2(eqNow) + '</b>；回测末尾的 <b>' + px2(a.final) +
+    '</b> 是"假设此刻按收盘价全卖掉"的钱，' + gapTxt + '<br>' +
+    '已落袋合计 ' + signedMoney(real) + ' 里已经扣掉买卖两边的手续费（累计 ' +
+    px2((a.realized_fees||0)) + '）；成交 ' + (a.trades||0) + ' 笔是回测口径，其中 ' +
+    (a.open_at_end ? '1 笔是期末仍持仓按收盘估值的' : '不含期末估值') + '，所以"已平"只有 ' +
+    (a.realized_count||0) + ' 笔。';
+}
+
 /* ================= 账户 ================= */
 function renderAccount(){
   const box = document.getElementById('acct');
@@ -2183,9 +2338,10 @@ function renderAccount(){
   box.hidden = false;
 
   const held = (a.holding || []);
-  document.getElementById('acctnow').innerHTML = held.length
+  document.getElementById('acctnow').innerHTML = (held.length
     ? '回测末尾持有：<b>' + held.map(x=>esc(x.replace("USDT","/USDT"))).join("、") + '</b>'
-    : '回测末尾：<b>空仓</b>';
+    : '回测末尾：<b>空仓</b>') +
+    (a.cash!=null ? ' · 可用现金 <b>' + px2(a.cash) + '</b> · 持仓市值 <b>' + px2(a.positions_value||0) + '</b>' : '');
 
   const cell = (k, v, s2, klass) =>
     '<div class="cell"><div class="k">' + k + '</div><div class="v ' + (klass||'') + '">' + v + '</div>' +
@@ -2197,7 +2353,11 @@ function renderAccount(){
     cell('账户净值', px2(a.final), '起点 ' + px2(a.initial), cls(a.total_return)),
     cell('总收益', fmtSigned(a.total_return), '同期等权买入持有 ' + fmtSigned(a.buy_hold), cls(a.total_return)),
     cell('最深回撤', fmtPct(a.max_dd), '从最高点掉下来多少', a.max_dd < -0.2 ? 'down' : ''),
-    cell('成交笔数', a.trades, '胜率 ' + ((Number(a.win_rate)||0)*100).toFixed(1) + '% · 盈亏比 ' + ((a.profit_factor!=null && isFinite(a.profit_factor))? Number(a.profit_factor).toFixed(2) : '—')),
+    // 回测区保留"含期末估值"的老口径，但把话说清：那笔不是成交，也没有落袋。
+    cell('成交笔数', a.trades,
+         '已平 ' + (a.realized_count!=null?a.realized_count:a.trades) + ' 笔 · 胜率 ' +
+         (((a.realized_win_rate!=null?a.realized_win_rate:a.win_rate)||0)*100).toFixed(1) + '%' +
+         (a.open_at_end ? '（另有 1 笔期末按收盘估值）' : '')),
     cell('持仓时间', (a.exposure*100).toFixed(1) + '%', '其余时间在空仓等着'),
     cell('费用合计', px2(a.fees_total), '手续费+滑点，已从净值扣掉')
   ].join('');
@@ -2316,7 +2476,7 @@ function renderBooks(){
 function render(){
   if(!current || !DATA.symbols[current]) current = Object.keys(DATA.symbols)[0];
   renderRegime(); renderAccount(); renderBooks();
-  renderTabs(); renderPick(); renderTop(); renderResult();
+  renderTabs(); renderPick(); renderTop(); renderPnl(); renderResult();
   renderOrgans(); renderFocus(); renderSteps();
   renderTape(); renderByExit(); renderChart(); renderTrades();
   renderScanLine(); renderLogEmpty(); renderInstr();

@@ -233,6 +233,62 @@ def build_books(bars_by_symbol, names, initial=10_000.0, regime_by_symbol=None,
     return books
 
 
+def _pnl_position(p, bars, close, last_i, ts_index):
+    """一笔还拿着的仓位，按"最新一根收盘"估成页面上能读的一行。
+
+    口径与账本一致：cost = 买入名义额 + 买入手续费（**实际花掉的钱**），
+    浮动盈亏按 close − entry_px（entry_px 已含买入滑点），不预扣将来卖出的费用 ——
+    页面必须写明这一点，否则"浮动盈亏"会比真卖掉时多出一点。
+    """
+    qty = p.get("qty") or 0.0
+    entry_px = p.get("entry_px") or 0.0
+    notional = qty * entry_px
+    entry_fee = p.get("entry_fee")
+    if entry_fee is None:
+        entry_fee = costs.fee(notional)
+    cost = notional + entry_fee
+    market_value = qty * close
+    amount = (close - entry_px) * qty
+    entry_i = ts_index.get(p.get("entry_ts"))
+    bars_held = (last_i - entry_i) if (entry_i is not None and last_i is not None) else None
+    return {
+        "symbol": p.get("symbol"), "qty": qty, "entry_px": entry_px,
+        "entry_ts": p.get("entry_ts"), "stop": p.get("stop"), "close": close,
+        "market_value": market_value, "cost": cost,
+        "unrealized_amount": amount,
+        "unrealized_pct": (amount / cost) if cost else 0.0,
+        "bars_held": bars_held,
+        "signal_id": p.get("signal_id"),
+    }
+
+
+def _pnl_closed(t):
+    """一笔真正平掉的交易：给"最近平仓"表和活动日志用。
+
+    只认"真的卖出过"的成交 —— open_at_end 是"期末仍持仓，按收盘价估值"，
+    它没有卖单、没有到账，把它算进"已落袋"会让刚开 7 仓的账户显示"胜率 100%"。
+    """
+    qty = t.get("qty") or 0.0
+    exit_px = t.get("exit_px") or 0.0
+    notional = qty * (t.get("entry_px") or 0.0)
+    entry_fee = t.get("entry_fee")
+    if entry_fee is None:
+        entry_fee = costs.fee(notional)
+    proceeds = qty * exit_px
+    exit_fee = t.get("fees", 0.0) - entry_fee
+    basis = notional + entry_fee
+    return {
+        "symbol": t.get("symbol"),
+        "entry_ts": t.get("entry_ts"), "exit_ts": t.get("exit_ts"),
+        "entry_px": t.get("entry_px"), "exit_px": exit_px,
+        "qty": qty, "net": t.get("net", 0.0),
+        "net_pct": (t.get("net", 0.0) / basis) if basis else 0.0,
+        "fees": t.get("fees", 0.0), "entry_fee": entry_fee, "exit_fee": exit_fee,
+        "proceeds": proceeds, "bars": t.get("bars"),
+        "reason": t.get("reason"), "reason_text": t.get("reason_text", ""),
+    }
+
+
 def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_000.0,
                   sizing="equal", order=None, ledger=None):
     """账户级：一个账户、一笔现金、多标的共享。这是页面默认要展示的那本账。
@@ -270,6 +326,63 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
         ledger["initial"] = acc["initial"]
         ledger["final"] = acc["final"]
 
+    # 账户这本账的三块钱：可用现金、持仓市值、已落袋盈亏。
+    # 全部从 acc 这一份算出来 —— 页面不许自己再算一遍，否则两处数字迟早打架。
+    last_close, last_idx, ts_idx = {}, {}, {}
+    for s_, b_ in bars.items():
+        last_close[s_] = b_[-1]["close"]
+        last_idx[s_] = len(b_) - 1
+        ts_idx[s_] = {x["ts"]: k for k, x in enumerate(b_)}
+    open_rows = []
+    positions_value = 0.0
+    positions_cost = 0.0
+    unrealized_pnl = 0.0
+    for p in (acc.get("open") or []):
+        sym = p.get("symbol")
+        close = last_close.get(sym)
+        if close is None:                      # 这个标的没有 K 线了（被移出清单）
+            close = p.get("entry_px") or 0.0
+        row = _pnl_position(p, bars, close, last_idx.get(sym), ts_idx.get(sym) or {})
+        positions_value += row["market_value"]
+        positions_cost += row["cost"]
+        unrealized_pnl += row["unrealized_amount"]
+        open_rows.append({k: (round(v, 2) if k in ("market_value", "cost",
+                                                   "unrealized_amount") else v)
+                          for k, v in row.items()})
+    for row in open_rows:                      # 权重得等总市值算完才知道
+        row["weight_pct"] = (row["market_value"] / positions_value) if positions_value else 0.0
+    unreal_pct = (unrealized_pnl / positions_cost) if positions_cost else 0.0
+    cash_now = last.get("cash") or 0.0
+    # 净值（此刻）= 现金 + 持仓按最新收盘估值。和 final 差的就是"真卖掉才付"的
+    # 卖出费+滑点，这个差必须在页面上说清楚（否则用户会以为账做错了）。
+    equity = cash_now + positions_value
+
+    # 已落袋：只算真的卖出过的，排除 open_at_end 那种"期末按收盘估值"的伪成交
+    closed = [t for t in acc["trades"] if t.get("reason") != "open_at_end"]
+    realized_pnl = sum(t["net"] for t in closed)
+    realized_wins = sum(1 for t in closed if t["net"] > 0)
+    realized_losses = len(closed) - realized_wins
+    realized_fees = sum(t.get("fees", 0.0) for t in closed)
+    recent_trades = [_pnl_closed(t) for t in
+                     sorted(closed, key=lambda t: t.get("exit_ts") or 0, reverse=True)[:20]]
+    # 最近一笔买入：日志要写"花掉多少钱、止损在哪"，成交可能在同一拍就被止损掉，
+    # 所以不能从"当前持仓"里找，得从成交记录里取。
+    def _entry_row(e):
+        notional = e.get("notional") or (e.get("qty", 0.0) * e.get("px", 0.0))
+        fee = e.get("fee")
+        if fee is None:
+            fee = costs.fee(notional)
+        return {"symbol": e.get("symbol"), "ts": e.get("ts"),
+                "entry_px": e.get("px"), "qty": e.get("qty"),
+                "notional": notional, "fee": fee,
+                "spend": notional + fee, "stop": e.get("stop")}
+    # 最近 20 笔买入（新→旧）。日志要写"这一笔花了多少"，一拍里可能有两个标的
+    # 同时成交，只留"最后一笔"会让另一条日志退化成没有数字的占位话。
+    recent_entries = [_entry_row(e) for e in
+                      sorted(acc.get("entries") or [],
+                             key=lambda x: x.get("ts") or 0, reverse=True)[:20]]
+    last_entry = recent_entries[0] if recent_entries else None
+
     return {
         "initial": m["initial"], "final": m["final"],
         "total_return": m["total_return"], "max_dd": m["max_dd"],
@@ -291,6 +404,24 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
         "by_symbol": by_symbol,
         "blocks": len(acc["blocks"]), "signals": len(acc["signals"]),
         "scanned": acc["scanned"],
+        # ---- 交易损益：把"钱去哪了"拆成五块，页面照这五块显示 ----
+        # cash（可用）+ positions_value（持仓市值） = equity_now（此刻净值）。
+        # 注意：`equity` 这个键早就被"净值曲线"占着（[[ts, 值], ...]），
+        # 同一份 JSON 里不能再叫一次，否则曲线变成一个小数、整页画不出来。
+        "equity_now": round(equity, 2),
+        "positions_value": round(positions_value, 2),
+        "unrealized_pnl": round(unrealized_pnl, 2),
+        "unrealized_pct": unreal_pct,
+        "open_positions": open_rows,
+        "realized_pnl": round(realized_pnl, 2),
+        "realized_count": len(closed),
+        "realized_wins": realized_wins,
+        "realized_losses": realized_losses,
+        "realized_win_rate": (realized_wins / len(closed)) if closed else 0.0,
+        "realized_fees": round(realized_fees, 2),
+        "recent_trades": recent_trades,
+        "recent_entries": recent_entries,
+        "last_entry": last_entry,
     }
 
 

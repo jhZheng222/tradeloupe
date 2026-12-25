@@ -204,6 +204,17 @@ class Runner:
                 out[sym] = d
         return out
 
+    def _account(self):
+        """从已算好的快照里取账户那本账（现金、持仓、已落袋）。"""
+        with self._lock:
+            blob = self._state_json
+        if not blob:
+            return None
+        try:
+            return (json.loads(blob) or {}).get("account")
+        except ValueError:
+            return None
+
     def _push_event(self, kind, symbol, text, data=None):
         """记一条真实发生的事。kind：bar / signal / pass / block / fill / exit / position / error / brain。"""
         self._event_seq += 1
@@ -216,6 +227,69 @@ class Runner:
     @staticmethod
     def _money(v):
         return "—" if v is None else f"{v:,.2f}"
+
+    @staticmethod
+    def _pair(sym):
+        """BTCUSDT → BTC/USDT：日志里写给人看的对，不写交易所符号。"""
+        return (sym[:-4] + "/USDT") if sym.endswith("USDT") else sym
+
+    @staticmethod
+    def _qty(qty):
+        """数量别写成 0.025831199999：最多 6 位小数，去掉尾零。"""
+        return ("%.6f" % (qty or 0.0)).rstrip("0").rstrip(".") or "0"
+
+    def _event_fill(self, sym):
+        """一条买入日志：成交价、数量、花掉多少钱、手续费、止损在哪。
+
+        数字全部来自 account 那本账（last_entry），不在日志里另算一遍 ——
+        日志说 1,250、账本记 1,247，用户只信一次。
+        """
+        acc = self._account() or {}
+        # 一拍里可能两个标的都成交：按标的各取自己最近那笔，不能只留"最后一笔"
+        e = next((x for x in (acc.get("recent_entries") or [])
+                  if x.get("symbol") == sym), acc.get("last_entry") or {})
+        if e.get("symbol") != sym:          # 账本里不是这笔（数据滞后）就退回老写法
+            d = self._decisions().get(sym) or {}
+            self._push_event("fill", sym, f"模拟买入成交 @ {self._money(d.get('entry_px'))}",
+                             {"entry_px": d.get("entry_px")})
+            return
+        px, stop = e.get("entry_px"), e.get("stop")
+        stop_txt = ""
+        if stop and px:
+            stop_txt = f" · 止损 {self._money(stop)}（{(stop / px - 1) * 100:+.2f}%）"
+        self._push_event(
+            "fill", sym,
+            f"模拟买入 {self._pair(sym)} @ {self._money(px)} · 数量 {self._qty(e.get('qty'))}"
+            f" · 花掉 {self._money(e.get('spend'))} USDT（含手续费 {e.get('fee') or 0:,.2f}）"
+            f"{stop_txt}",
+            {"entry_px": px, "qty": e.get("qty"), "spend": e.get("spend"),
+             "fee": e.get("fee"), "stop": stop, "ts": e.get("ts")})
+
+    def _event_exit(self, sym):
+        """一条平仓日志：卖出价、数量、到账、手续费、本笔净赚/净亏、持有几根、为什么走。"""
+        acc = self._account() or {}
+        t = next((x for x in (acc.get("recent_trades") or [])
+                  if x.get("symbol") == sym), None)
+        if not t:                            # 账本里没有这笔平仓（数据滞后）就只说走了
+            self._push_event("exit", sym, "已平仓，落袋（亏损照实记）", {"close": None})
+            return
+        net = t.get("net") or 0.0
+        pct = (t.get("net_pct") or 0.0) * 100
+        fee = t.get("exit_fee") or 0.0
+        got = (t.get("proceeds") or 0.0) - fee
+        # 卖出原因用页面同一套中文：atr_stop 是止损、strategy_exit 是策略让走
+        why = {"atr_stop": "触发止损", "strategy_exit": "策略离场",
+               "open_at_end": "期末估值"}.get(t.get("reason"), t.get("reason_text") or t.get("reason") or "")
+        word = "净赚" if net >= 0 else "净亏"
+        self._push_event(
+            "exit", sym,
+            f"模拟卖出 {self._pair(sym)} @ {self._money(t.get('exit_px'))}"
+            f" · 数量 {self._qty(t.get('qty'))} · 到账 {self._money(got)} USDT"
+            f"（扣手续费 {fee:,.2f}）· 本笔{word} {net:+,.2f}（{pct:+.2f}%）"
+            f" · 持有 {t.get('bars') or 0} 根 4h · {why}",
+            {"exit_px": t.get("exit_px"), "qty": t.get("qty"), "proceeds": got,
+             "fee": fee, "net": net, "net_pct": t.get("net_pct"),
+             "bars": t.get("bars"), "reason": t.get("reason")})
 
     def _record_cycle(self, inserted):
         """每拍结束时记下"本拍扫描"摘要 + 有意义的变化。
@@ -278,12 +352,9 @@ class Runner:
             was_pos = prev[2] if prev else None
             # 仓位翻转：只在这两拍之间真的变了才报，别的都不算"开仓/平仓"
             if was_pos is False and d.get("has_position"):
-                self._push_event("fill", sym,
-                                 f"模拟买入成交 @ {self._money(d.get('entry_px'))}（下一根开盘价，含滑点）",
-                                 {"entry_px": d.get("entry_px")})
+                self._event_fill(sym)
             elif was_pos is True and not d.get("has_position"):
-                self._push_event("exit", sym, "已平仓，落袋（亏损照实记）",
-                                 {"close": close})
+                self._event_exit(sym)
             if d.get("signal") and not d.get("has_position"):
                 self._push_event("signal", sym,
                                  f"收盘 {self._money(close)} 突破前 20 根最高 "
