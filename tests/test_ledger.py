@@ -11,7 +11,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tradeloupe import engine, store, strategies
+from tradeloupe import engine, snapshot, store, strategies
 
 DAY = 86_400_000
 H4 = 4 * 3_600_000
@@ -219,6 +219,63 @@ class LedgerTest(unittest.TestCase):
         self.assertIsNotNone(s["last_snap_ts"])
         self.assertEqual(s["last_snap_ts"], a["equity"][-1]["ts"])
         self.assertAlmostEqual(s["last_equity"], a["final"], places=2)
+
+    def test_open_position_shows_in_holding_and_snap(self):
+        """末尾还有仓时，holding / 快照 in_pos / open 三处必须是同一件事。
+
+        v1.5 第一次改的时候把末拍 equity 行的 in_pos/symbols 清空了，
+        结果账户卡显示"0 个标的有仓"，而 open_at_end=True、open 里明明有仓位。
+        """
+        # 截断到"刚好还拿着"的那一拍：donchian 在这里会留着仓位
+        data = _data()
+        cut = None
+        for n in range(60, len(list(data.values())[0]) + 1):
+            sub = {k: v[:n] for k, v in data.items()}
+            res = engine.run_portfolio(sub, lambda: strategies.load("donchian_atr"),
+                                       sizing="equal")
+            if res["account"]["open_at_end"]:
+                cut = (sub, res)
+                break
+        self.assertIsNotNone(cut, "样本里找不到末尾持仓的切片，测试前提失效")
+        sub, res = cut
+        a = res["account"]
+        held = sorted({p["symbol"] for p in a["open"]})
+        self.assertTrue(held)
+        self.assertTrue(a["equity"][-1]["in_pos"])
+        self.assertEqual(sorted(a["equity"][-1]["symbols"]), held)
+        pay = snapshot.build_payload(sub, "donchian_atr", sizing="equal")
+        self.assertEqual(sorted(pay["account"]["holding"]), held)
+
+    def test_signal_state_mapping(self):
+        """state 三值：规则拦 rejected / 没抢到 lost_slot / 订单没成立 cancelled。
+
+        ZCode 指出：no_bar / duplicate 只写在 code 里，state 里根本没有 cancelled。
+        这条把四种拦截码 → state 的映射钉死，以后谁加拦截码就得选一边。
+        """
+        st = store.Store(self.path)
+        sigs = [{"id": "s%d" % i, "ts": i, "symbol": "AAAUSDT", "reason": "r"}
+                for i in range(1, 5)]
+        blocks = [{"signal_id": "s1", "code": "already_in_position"},
+                  {"signal_id": "s2", "code": "slot_taken"},
+                  {"signal_id": "s3", "code": "no_bar"},
+                  {"signal_id": "s4", "code": "unfilled"}]
+        st.append_ledger([], {"ts": 4, "equity": 1.0, "cash": 1.0,
+                              "in_pos": 0, "symbols": []}, sigs, blocks, run_id="r1")
+        cnt = st.ledger_summary("r1")["signals"]
+        st.close()
+        self.assertEqual(cnt, {"rejected": 1, "lost_slot": 1, "cancelled": 2})
+
+    def test_signal_count_matches_signals_table(self):
+        """库里 state 计数之和 == pipeline 出的信号数，一条都不能丢。"""
+        a = _run(sizing="full")["account"]
+        st = store.Store(self.path)
+        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                         run_id="r1")
+        cnt = st.ledger_summary("r1")["signals"]
+        st.close()
+        self.assertEqual(sum(cnt.values()), len(a["signals"]))
+        self.assertEqual(cnt.get("filled", 0),
+                         sum(1 for t in a["trades"] if t.get("reason") != "open_at_end"))
 
 
 if __name__ == "__main__":

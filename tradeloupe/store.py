@@ -175,7 +175,9 @@ def count_trades(conn, symbol=None):
     return conn.execute("SELECT COUNT(*) AS c FROM trades").fetchone()["c"]
 
 
-_REJECTED = ("already_in_position", "no_stop_distance", "unfilled")
+_REJECTED = ("already_in_position", "no_stop_distance")   # 规则不允许
+_LOST = ("slot_taken",)                                    # 允许，但仓位/现金没抢到
+_CANCELLED = ("unfilled", "no_bar", "duplicate")           # 订单没成立：过期、没K线、去重
 
 
 def append_ledger(conn, trades, snap, signals=None, blocks=None, strategy=None,
@@ -214,7 +216,10 @@ def append_ledger(conn, trades, snap, signals=None, blocks=None, strategy=None,
         sid = b.get("signal_id")
         if sid is None:
             continue
-        state = "rejected" if b.get("code") in _REJECTED else "lost_slot"
+        code = b.get("code")
+        state = ("rejected" if code in _REJECTED
+                 else "cancelled" if code in _CANCELLED
+                 else "lost_slot")
         per_sig[sid] = (state, b.get("code"), b.get("text"))
     if per_sig:
         conn.executemany("UPDATE signals SET state=?, code=?, text=?"

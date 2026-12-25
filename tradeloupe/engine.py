@@ -477,8 +477,10 @@ class PortfolioPipeline:
                     # **不改 cash** —— cash 是"已落袋的现金"，账本重放要比的正是它。
                     # 把 cash 改成"假设卖掉之后"的钱，等于要求账本里有一笔没发生的卖出。
                     p["equity"] = self.cash
-                    p["in_pos"] = False
-                    p["symbols"] = []
+                    # in_pos / symbols **不清**：这一拍确实还拿着仓，抹掉它会让
+                    # account.holding 和快照的 in_pos 显示"0 个标的有仓"，
+                    # 而 open_at_end=True、open 里明明有仓位，三处互相打架。
+                    # "按收盘价估了多少值"由 equity 表达，"此刻还有仓"由这两个字段表达。
                     break
 
         by_symbol = {}

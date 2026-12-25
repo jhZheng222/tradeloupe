@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import glob
 import hashlib
 import json
 import os
@@ -36,6 +37,20 @@ if sys.version_info < MIN_PY:
 BOOKS = ["regime_portfolio", "donchian_atr"]   # 页面策略矩阵要看的几本账：主策略 + 对照组
 
 from tradeloupe import datafeed, live, snapshot, store, watchlist  # noqa: E402
+from tradeloupe import strategies  # noqa: E402
+
+def _code_fingerprint():
+    """撮合、账本、策略的源码指纹。只算会改变成交的那几个目录。"""
+    h = hashlib.sha1()
+    for pat in ("tradeloupe/*.py", "tradeloupe/strategies/*.py"):
+        for f in sorted(glob.glob(os.path.join(ROOT, pat))):
+            try:
+                with open(f, "rb") as fh:
+                    h.update(fh.read())
+            except OSError:
+                continue
+    return h.hexdigest()[:8]
+
 
 BANNER = "模拟盘（paper）· 不接真钱 · 不发任何真实交易请求"
 
@@ -559,13 +574,23 @@ class Runner:
             }
 
     def _config_run_id(self):
-        """这一本账属于哪套配置。换策略/换仓位/换标的清单就是另一本账。
+        """这一本账属于哪套配置：策略名 + 策略参数 + 仓位方式 + 起点 + 标的清单 + 代码指纹。
 
         不换就会出这个事：用户点了加一个标的，新账户的 initial 拿去重放旧配置的
         fills，现金永远对不上 —— 而且越算越红，自愈不了。
+
+        代码指纹是 ZCode 提的第三条：改了撮合/账本/策略代码（或参数）以后，
+        同一 run_id 的旧 fills 还是老成交，重放必然对不上、永久亮红。
+        带上指纹，代码一变就另起一本账，旧账原样留着 —— 代价是一轮重算。
         """
         syms = ",".join(sorted(self.watchlist))
-        raw = "%s|%s|%s" % (self.strategy, "equal", syms)
+        try:
+            pj = json.dumps(strategies.load(self.strategy).p, sort_keys=True,
+                            ensure_ascii=False, default=str)
+        except Exception:                     # 策略加载不了就不让账本这步连累页面
+            pj = "?"
+        raw = "%s|%s|equal|%.2f|%s|%s" % (self.strategy, pj, 10_000.0, syms,
+                                          _code_fingerprint())
         return "r" + hashlib.sha1(raw.encode()).hexdigest()[:10]
 
     def _write_ledger(self, led):

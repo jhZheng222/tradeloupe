@@ -175,7 +175,7 @@ class TemplateHonestyTest(unittest.TestCase):
         self.assertIn("无事可做", self.step, "没信号时要说清'风控无事可做'，不许说通过")
 
     def test_version_tag(self):
-        self.assertIn("v1.4", self.html)
+        self.assertIn("v1.6", self.html)
         self.assertNotIn("v0.10 · 会自己动的运行台", self.html)
         self.assertNotIn("v0.7 · 风控检查说真话", self.html)
         self.assertNotIn("v0.6 · 页面自选多标的", self.html)
