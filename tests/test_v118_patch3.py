@@ -236,6 +236,22 @@ class RecentClosedTest(unittest.TestCase):
         got = self._pipe().recent_closed(5)
         self.assertEqual([t["reason"] for t in got], ["atr_stop"])
 
+    def test_newest_first_and_capped(self):
+        """文档说"最近 5 笔、按 exit_ts 倒序" —— 代码就得是最新的在最前面。"""
+        p = self._pipe()
+        p.trades = [{"symbol": "S%dUSDT" % i, "entry_ts": i, "entry_px": 1.0,
+                     "exit_ts": 100 + i, "exit_px": 1.1, "net": float(i),
+                     "reason": "atr_stop", "reason_text": "止损"} for i in range(8)]
+        p.trades.append({"symbol": "ENDUSDT", "entry_ts": 9, "entry_px": 1.0,
+                         "exit_ts": 999, "exit_px": 1.0, "net": 0.0,
+                         "reason": "open_at_end", "reason_text": "期末持仓"})
+        got = p.recent_closed(5)
+        self.assertEqual([t["symbol"] for t in got],
+                         ["S7USDT", "S6USDT", "S5USDT", "S4USDT", "S3USDT"],
+                         "取最近 5 笔、最新的在前，期末伪成交不进")
+        self.assertEqual([t["exit_ts"] for t in got], sorted((t["exit_ts"] for t in got),
+                                                             reverse=True))
+
     def test_all_closed_filtered_gives_empty(self):
         p = self._pipe()
         p.trades = [t for t in p.trades if t["reason"] == "open_at_end"]

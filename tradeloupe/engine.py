@@ -432,15 +432,19 @@ class PortfolioPipeline:
         }
 
     def recent_closed(self, n=5):
-        """最近 n 笔**真平仓**（给大脑一点"我上次赚没赚"的记忆），字段只留可读的。
+        """最近 n 笔**真平仓**，**按平仓时间倒序**（最新一笔在最前面）。
 
         `open_at_end` 是 `finish()` 记的期末伪成交（把那根还没平的多单按收盘价
         强行结算，只为算出期末净值），它不是"我平了仓"，绝不能混进记忆里 ——
         否则大脑会以为自己刚离场，下一拍接着想卖。
+
+        倒序是"最近 5 笔"这个说法的本意：大脑先读到的是刚发生的事，
+        而不是五天前那笔。`self.trades` 本身是时间正序（成交发生的顺序）。
         """
         out = []
         closed = [t for t in self.trades if (t.get("reason") or "") != "open_at_end"]
-        for t in closed[-n:]:
+        closed.sort(key=lambda t: t.get("exit_ts") or 0)
+        for t in closed[-n:][::-1]:
             out.append({"symbol": t.get("symbol"),
                         "entry_ts": t.get("entry_ts"), "entry_px": t.get("entry_px"),
                         "exit_ts": t.get("exit_ts"), "exit_px": t.get("exit_px"),
