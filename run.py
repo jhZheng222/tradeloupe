@@ -165,7 +165,9 @@ class Runner:
             self.strategy = "brain"
         self.db_path = db_path
         # 参数文件路径（页面「设置」写的就是这个文件）。测试传 /tmp，别动仓库那份。
-        self.policy_path = policy_path or policy_mod.CONFIG_PATH
+        # 参数文件路径也锚在仓库根：从别处启动时不该写出一份 <cwd>/data/system_settings.json
+        _pol = policy_path or policy_mod.CONFIG_PATH
+        self.policy_path = _pol if os.path.isabs(_pol) else os.path.join(ROOT, _pol)
         self.base_url = base_url
 
         # 显式给了 --symbols 就用它（并写进库），否则接着上次的选择；都没有就用默认两个。
@@ -1668,6 +1670,9 @@ def main(argv=None):
                     help="启动时先把最近 N 根 K 线各问一次大脑（默认 0 = 只问最新一拍）。"
                          "4h 周期下 120 根是 20 天，用来给页面攒一段可看的历史")
     args = ap.parse_args(argv)
+    # 相对路径一律按仓库根解释：从 /tmp 启动时不该写出一份 /tmp/data/system_settings.json
+    if not os.path.isabs(args.settings):
+        args.settings = os.path.join(ROOT, args.settings)
     if args.brain_cmd and args.brain_push:
         print("  --brain-cmd 和 --brain-push 只能二选一：一个是系统去问它，"
               "一个是它来问系统，不能同时接。")

@@ -43,9 +43,22 @@ def _merge_same_bar(old, new):
     下一次心跳再装这一拍时桶已经空了 —— 直接覆盖会让第 6 段"这一拍成交"
     在页面上闪一下就消失（ZCode 复检 P1）。
     """
-    if not new.get("executed") and old.get("executed"):
-        new = dict(new, executed=old["executed"])
-    return new
+    out = dict(new)
+    if not out.get("executed") and old.get("executed"):
+        out["executed"] = old["executed"]
+    # 真实档案件的成交挂在 symbols[符号]["executed"] 上（build_entry 装的），
+    # 顶层那个是早先测试用的假形状 —— 两层都要看，否则第二次心跳一样会把成交擦掉。
+    old_syms = old.get("symbols") or {}
+    new_syms = dict(out.get("symbols") or {})
+    for sym, row in new_syms.items():
+        if not isinstance(row, dict) or row.get("executed"):
+            continue
+        prev = (old_syms.get(sym) or {}).get("executed")
+        if prev:
+            new_syms[sym] = dict(row, executed=prev)
+    if new_syms:
+        out["symbols"] = new_syms
+    return out
 
 
 class CycleBook:
@@ -202,12 +215,11 @@ def latest_raw(path, bar_ts, request_id=None):
         same = [r for r in got if r.get("request_id") == request_id]
         if same:
             got = same
-    rank = {"live": 0, "warmup": 1, "replay": 2}
-    best = min(got, key=lambda r: rank.get(r.get("source"), 3))
-    if rank.get(best.get("source"), 3) < 3:
-        # 同级里取最新的那条
-        same_rank = [r for r in got if r.get("source") == best.get("source")]
-        return same_rank[-1]
+    # 口径与离线页（build_page.load_beats）一致：**live 优先，其余取更晚那条**。
+    # 以前 warmup 永远压 replay，同一拍里"回放更晚"时两边会挑出不同的那句原文。
+    live = [r for r in got if r.get("source") == "live"]
+    if live:
+        return live[-1]
     return got[-1]
 
 
@@ -325,13 +337,18 @@ def cycle_view(book, bar_ts=None, symbol=None, raw_path=None):
             if reused:
                 # 同一根 4h 内重启过：这一拍不重问（对），判断直接沿用库里的。
                 # 以前这里写"没问大脑 / 回放 / 没记录原文"，读起来像"这一拍没判断"。
-                out.setdefault("notes", []).append(
-                    "这一拍用的是启动前已问过的判断（来自库里 brain_decisions）"
-                    "：这次进程没再问一遍，所以没有新的回答原文")
+                if b.get("answer"):
+                    out.setdefault("notes", []).append(
+                        "这一拍沿用启动前已落库的判断（本进程未重问）；"
+                        "上面那句原文是当初那次问的，不是这次新问的")
+                    b["answer_from_earlier_ask"] = True
+                else:
+                    out.setdefault("notes", []).append(
+                        "这一拍用的是启动前已问过的判断（来自库里 brain_decisions）"
+                        "：这次进程没再问一遍，所以没有新的回答原文")
             else:
                 out.setdefault("notes", []).append(
                     "这一拍没问大脑（请求号属于另一拍），下面各标的的判断不是这一拍问出来的")
-            if not b.get("asked_this_beat"):
                 # 原文是有，但不是给这一拍问的：连"取自哪里/截没截断"一起清掉，
                 # 否则页面会同时写"这一拍没问大脑"和"答案取自 brain_raw.jsonl"。
                 b["answer"] = None

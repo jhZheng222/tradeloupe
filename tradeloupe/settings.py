@@ -397,5 +397,10 @@ def api_post(body, path=None):
                      "hint": "看看 data/ 目录的权限；原来的设置没动"}
     out = public(clean, effective=None, restart_required=True)
     out["ok"] = True
-    out["message"] = "已保存，重启后生效（会开始新的 run_id，账户重新起算）"
+    # 文案照实说：只有"换了个大脑"才换账本。只改提示词/超时/key 的时候
+    # 说"会开始新的 run_id"是吓人也是错的（提示词与 key 都不在 fingerprint 里）。
+    if fingerprint(clean) != fingerprint(prev):
+        out["message"] = "已保存，重启后生效（换了个大脑：会开始新的 run_id，账户重新起算）"
+    else:
+        out["message"] = "已保存，重启后生效（还是同一本账：提示词/超时这类不进账本指纹）"
     return 200, out
