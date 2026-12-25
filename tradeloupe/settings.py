@@ -23,6 +23,8 @@ import json
 import os
 import tempfile
 
+from . import prompts as prompts_mod
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 KINDS = ("builtin", "cmd", "push", "llm")
@@ -34,6 +36,7 @@ MAX_NAME = 80
 MAX_MODEL = 100
 MAX_URL = 300
 MAX_KEY = 400
+MAX_PROMPT = prompts_mod.MAX_PROMPT
 
 
 class SettingsError(ValueError):
@@ -51,6 +54,8 @@ def default_path():
 def defaults():
     return {"brain": {"kind": "builtin", "name": "", "cmd": "",
                       "timeout_ms": DEFAULT_TIMEOUT_MS,
+                      # prompt 空字符串 = 用内置默认提示词（见 tradeloupe/prompts.py）
+                      "prompt": "",
                       "llm": {"base_url": "", "model": "", "api_key": ""}}}
 
 
@@ -63,6 +68,27 @@ def _clean_str(v, cap):
     if len(v) > cap:
         raise SettingsError("太长了（最多 %d 个字符）" % cap)
     return v
+
+
+def _clean_prompt(brain, prev):
+    """提示词：留空或 reset_prompt=true 都表示"用内置默认"。
+
+    不 strip 缩进以外的东西：提示词是用户的话，换行与缩进都照原样存。
+    只做两件事——长度上限、去掉首尾空白（首尾空白不会影响模型，却会让
+    "是不是默认"这个判断永远为假）。
+    """
+    if brain.get("reset_prompt"):
+        return ""
+    raw = brain.get("prompt", prev.get("prompt"))
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise SettingsError("提示词要填文字")
+    raw = raw.strip()
+    if len(raw) > MAX_PROMPT:
+        raise SettingsError("提示词太长了（最多 %d 个字符，现在 %d）"
+                            % (MAX_PROMPT, len(raw)))
+    return raw
 
 
 def normalize(raw, previous=None):
@@ -88,6 +114,7 @@ def normalize(raw, previous=None):
            "name": _clean_str(brain.get("name", prev.get("name")), MAX_NAME),
            "cmd": _clean_str(brain.get("cmd", prev.get("cmd")), MAX_CMD),
            "timeout_ms": DEFAULT_TIMEOUT_MS,
+           "prompt": _clean_prompt(brain, prev),
            "llm": {"base_url": "", "model": "", "api_key": ""}}
 
     t = brain.get("timeout_ms", prev.get("timeout_ms", DEFAULT_TIMEOUT_MS))
@@ -148,6 +175,7 @@ def load(path=None):
         return {"brain": {"kind": brain["kind"],
                           "name": brain.get("name") or "",
                           "cmd": brain.get("cmd") or "",
+                          "prompt": brain.get("prompt") or "",
                           "timeout_ms": int(brain.get("timeout_ms") or DEFAULT_TIMEOUT_MS),
                           "llm": {"base_url": (brain.get("llm") or {}).get("base_url") or "",
                                   "model": (brain.get("llm") or {}).get("model") or "",
@@ -202,9 +230,15 @@ def public(data, effective=None, restart_required=False, effective_fp=None):
     llm = b.get("llm") or {}
     if effective_fp is not None:
         restart_required = (effective_fp != fingerprint(data))
+    prompt = (b.get("prompt") or "").strip()
     return {"brain": {"kind": b.get("kind") or "builtin",
                       "name": b.get("name") or "",
                       "cmd": b.get("cmd") or "",
+                      # 提示词不是秘密，改了要看得见；置空表示用内置默认（原样给出来）
+                      "prompt": prompt,
+                      "prompt_is_default": not prompt,
+                      "default_prompt": prompts_mod.DEFAULT_PROMPT,
+                      "prompt_chars": len(prompt or prompts_mod.DEFAULT_PROMPT),
                       "timeout_ms": b.get("timeout_ms") or DEFAULT_TIMEOUT_MS,
                       "llm": {"base_url": llm.get("base_url") or "",
                               "model": llm.get("model") or "",
@@ -215,7 +249,13 @@ def public(data, effective=None, restart_required=False, effective_fp=None):
 
 
 def fingerprint(data):
-    """这一份配置"算哪个大脑"。key 进来会让换个 key 就重开账户，所以刻意不含它。"""
+    """这一份配置"算哪个大脑"。key 与提示词刻意都不在里面。
+
+    为什么提示词不算：指纹记的是"谁的哪张嘴"，不是"它说了什么"。
+    外部命令大脑换了脚本内容也不换账本（只看命令字符串），提示词同理 ——
+    改提示词成交当然会不一样，但那和"换了个大脑"不是一回事，不该因为改一句话
+    就把账户重新起算。页面上会明说这一条。
+    """
     b = (data or {}).get("brain") or {}
     kind = b.get("kind") or "builtin"
     if kind == "llm":

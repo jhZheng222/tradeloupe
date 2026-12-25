@@ -980,6 +980,21 @@ body.can-cfg #brainCfg{display:inline-flex}
         </div>
       </div>
 
+      <div class="cfgbox" id="cfgPromptBox" hidden>
+        <div class="cfgfield"><span>系统提示词（告诉大脑怎么读数据、回什么格式）</span>
+          <textarea class="inp" id="cfgPrompt" rows="9" spellcheck="false"
+                    style="width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+                           font-size:11.5px;line-height:1.55;resize:vertical"></textarea></div>
+        <div class="cfginline">
+          <label class="note" style="margin:0;display:flex;gap:7px;align-items:center">
+            <input type="checkbox" id="cfgPromptReset"> 恢复默认提示词</label>
+        </div>
+        <div class="note" id="cfgPromptNote" style="margin:6px 0 0"></div>
+        <div class="note" style="margin:4px 0 0">提示词只存在本机 data/brain_settings.json（权限 0600），
+          不进仓库、不进日志。改它等于换判断口径：成交会不一样，但<b>不重新起算账户</b>
+          （账本指纹记的是"哪个大脑"，不是"它说了什么"）。保存后重启生效。</div>
+      </div>
+
       <div class="cfgbox" id="cfgCmdBox" hidden>
         <div class="cfgfield"><span>命令（系统去问它）</span>
           <input class="inp" id="cfgCmd" placeholder="python3 examples/brain_echo.py" autocomplete="off" spellcheck="false"></div>
@@ -3272,9 +3287,12 @@ function cfgShowBoxes(kind){
   const llm = document.getElementById('cfgLlmBox');
   const cmd = document.getElementById('cfgCmdBox');
   const push = document.getElementById('cfgPushBox');
+  const pr = document.getElementById('cfgPromptBox');
   if(llm) llm.hidden = (kind !== 'llm');
   if(cmd) cmd.hidden = (kind !== 'cmd');
   if(push) push.hidden = (kind !== 'push');
+  // 提示词只有 LLM 大脑会读：其它类型显示出来只是让人误以为它有用
+  if(pr) pr.hidden = (kind !== 'llm');
 }
 
 function cfgCurrentKind(){
@@ -3304,6 +3322,14 @@ function fillCfg(obj){
   }
   if(q('cfgKeyClearRow')) q('cfgKeyClearRow').hidden = !llm.has_key;
   if(q('cfgClearKey')) q('cfgClearKey').checked = false;
+  if(q('cfgPrompt')) q('cfgPrompt').value = b.prompt || b.default_prompt || '';
+  if(q('cfgPromptReset')) q('cfgPromptReset').checked = false;
+  if(q('cfgPromptNote')){
+    q('cfgPromptNote').textContent = b.prompt_is_default
+      ? ('现在用的是内置默认提示词（' + (b.prompt_chars || 0) + ' 字）')
+      : ('现在用的是你自己写的提示词（' + (b.prompt_chars || 0) + ' 字）；'
+         + '勾「恢复默认提示词」再保存就换回内置那份');
+  }
   if(q('cfgCmd')) q('cfgCmd').value = b.cmd || '';
   if(q('cfgTimeout')) q('cfgTimeout').value = Math.round((b.timeout_ms || 60000) / 1000);
   cfgShowBoxes(kind);
@@ -3338,6 +3364,13 @@ async function saveBrainCfg(){
     const k = (q('cfgKey').value || '').trim();
     if(k) body.brain.llm.api_key = k;                 // 空＝不改
     if(q('cfgClearKey').checked) body.brain.llm.clear_key = true;
+    // 提示词：勾了"恢复默认"就交 reset_prompt（服务端写回空 = 用内置那份），
+    // 否则交文本框里的原文（留空同样等于用默认）
+    if(q('cfgPromptReset') && q('cfgPromptReset').checked){
+      body.brain.reset_prompt = true;
+    } else if(q('cfgPrompt')){
+      body.brain.prompt = q('cfgPrompt').value || '';
+    }
   }
   cfgBusy = true;
   cfgMsg('正在保存…');
