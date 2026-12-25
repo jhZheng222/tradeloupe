@@ -1240,6 +1240,9 @@ class BrainSession:
         self.ask_from_ts = None           # None = 只问最新一拍
         self.asked_before = None          # 上次已经问过到哪一根（库里 meta）
         self.asked_as_of = set()          # 这次重建里问过哪些拍
+        # v1.20：暂停的那些拍**不打扰大脑**（问了也不执行，等于白花一次 token）。
+        # None = 从没暂停过。
+        self.paused_at = None
         # 启动后第一次重建时对"最新那根"补问的那一次，不是心跳那一拍。
         # Runner 跑完第一拍会把它置 True，之后最新根的问才算 live（见 source_for）。
         self.live_started = False
@@ -1334,6 +1337,10 @@ class BrainSession:
     def decision(self, sym, bars, i, held):
         """这一拍这个标的的判断：先读库（重算就该读旧判断），没有再问。"""
         ts = bars[i]["ts"]
+        if self.paused_at and self.paused_at(ts):
+            # 暂停：这一拍不问、也不拿旧判断去下单（真去下单的拦截在 pipeline 里，
+            # 这里是省掉那一次外部往返）。
+            return Decision(reason="账户暂停中：这一拍不问大脑，也不下单")
         row = self.decisions.get((ts, sym))
         if row is not None:
             diag, add = _split_add(row.get("diag"))

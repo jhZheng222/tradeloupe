@@ -690,6 +690,77 @@ class Runner:
         return rules_mod.rules_view(self.policy, self.strategy,
                                     poll_seconds=getattr(self, "poll_seconds", None))
 
+    # ---- 手动控制（v1.20a：暂停/开始）----------------------------------------
+    def _paused_at_fn(self, run_id):
+        """把 manual_events 的时间线变成 pipeline 用的 `paused_at(bar_ts)`。
+
+        规则（leader seq591）：只认 `bar_ts` **严格小于**本拍的最后一条 pause/resume。
+        也就是"暂停只作用于它之后的拍"—— 已收盘那一拍里已经发生的成交，
+        不能因为用户按了下按钮就在下一次重算里凭空消失。
+        """
+        events = self.store.manual_timeline(run_id)      # [(bar_ts, kind)] 时间正序
+        if not events:
+            return None
+
+        def _paused(bar_ts):
+            state = False
+            for ev_bar, kind in events:
+                if ev_bar >= bar_ts:
+                    break
+                state = kind == "pause"
+            return state
+
+        return _paused
+
+    def manual_view(self):
+        """GET /api/manual：现在是不是暂停、从哪条事件起、最近手动动作。"""
+        st = self.store.manual_state(self._config_run_id())
+        st["run_id"] = self._config_run_id()
+        if self.offline:
+            st["hint"] = "离线快照只能看，不能改：暂停/开始与手动平仓都不可用"
+        return st
+
+    def trade_action(self, body, action=None):
+        """POST /api/trade/<action>：v1.20a 只支持 pause / resume。
+
+        `close` 的实现在 b 批接上，这里先明确回 501，别让页面以为"点了没事"。
+        pause/resume **不重算账本**：它们只改变之后那些拍怎么做，不改变已经算出来的历史
+        （见 docs/v1.20 §4.2），所以落库 + 回状态就够，页面下一次轮询就能看到。
+        """
+        if action not in ("pause", "resume", "close", "preview"):
+            return 404, {"ok": False, "error": "没有这个动作",
+                         "hint": "只有 pause / resume（v1.20b 再接上 close / preview）"}
+        if self.offline:
+            return 409, {"ok": False, "error": "离线快照不能下单",
+                         "hint": "这是离线页，什么都不会落到账本上"}
+        if action in ("close", "preview"):
+            return 501, {"ok": False, "error": "手动平仓还没上线",
+                         "hint": "v1.20b 接上；现在先用「暂停交易」把自动买卖停住"}
+        run_id = self._config_run_id()
+        want_pause = action == "pause"
+        before = self.store.manual_state(run_id)
+        if before["paused"] == want_pause:
+            return 409, {"ok": False, "error": ("已经在暂停中" if want_pause
+                                                else "本来就在自动交易"),
+                         "hint": "状态没变，什么都没写",
+                         "paused": before["paused"], "since": before["since"]}
+        bar_ts = self._last_bar_ts()
+        if not bar_ts:
+            return 503, {"ok": False, "error": "还没有一根收盘 K 线，没法确定从哪一拍开始",
+                         "hint": "等第一根 4h 收盘后再试"}
+        ts = now_ms()
+        self.store.add_manual_event(run_id, action, ts, bar_ts,
+                                    note=("用户点「暂停交易」" if want_pause
+                                          else "用户点「开始交易」"))
+        st = self.store.manual_state(run_id)
+        self._push_event("manual", None,
+                         ("暂停自动交易（%s 起）" if want_pause
+                          else "恢复自动交易（%s 起）") % human_ts(ts), {})
+        return 200, {"ok": True, "paused": st["paused"], "since": st["since"],
+                     "bar_ts": bar_ts,
+                     "note": ("进程还在跑，只是不再自动买卖" if want_pause
+                              else "下一根收盘起照常自动买卖")}
+
     def policy_view(self):
         """GET /api/policy：参数现在是什么、只能改成什么、改哪几项会换账本、改过几次。"""
         def _rows():
@@ -1070,6 +1141,9 @@ class Runner:
         # 快照里带一份轻量 live（心跳/灯/最后一根），契约与离线页只差这一个顶层字段
         # 顺手把"落库要的那一份"接出来。必须是同一次计算 —— 页面看到的和库里记的
         # 如果来自两次计算，就又是"两套代码各算一遍"的老问题。
+        # v1.20：这本账当前"哪些拍暂停"。每次重算都从库里读时间线（几十行，忽略不计），
+        # 不缓存 —— 缓存就要处理"刚点了暂停、下一次重算还没读到"的时序问题。
+        paused_at = self._paused_at_fn(self._config_run_id())
         # 把这一份 bars 绑给大脑，并告诉它"账户现在长什么样"（上一次重算的结果）。
         # 每次重建都要重绑：库里读出来的 bars 是新对象，id() 会变。
         if self.brain_session is not None:
@@ -1086,6 +1160,8 @@ class Runner:
             # 现金/净值/持仓**不在这里塞** —— 上一拍 payload 里没有持仓字段，
             # 拿它喂大脑会让它永远以为空仓。仓位由 pipeline 在问的那一刻当场给
             # （见 engine.PortfolioPipeline.step 里的 set_live）。
+            # v1.20：暂停的那些拍不打扰大脑（问了也不执行，白花一次 token）
+            self.brain_session.paused_at = paused_at
             self.brain_session.bind(bars_by_symbol)
             self.brain_session.bind_context(self._context_bars(list(bars_by_symbol)))
             self.brain_session.ask_from_ts = self._brain_ask_from(bars_by_symbol)
@@ -1093,7 +1169,8 @@ class Runner:
         led = {}
         payload = snapshot.build_payload(bars_by_symbol, self.strategy,
                                          generated_at=now_ms(), live=self.live_block(),
-                                         books=BOOKS, ledger=led, policy=self.policy)
+                                         books=BOOKS, ledger=led, policy=self.policy,
+                                         paused_at=paused_at)
         payload["brain"] = self.brain_block()
         blob = _dump(payload)
         with self._lock:
@@ -1824,7 +1901,10 @@ def main(argv=None):
                              # 一拍一档 + 轻量轮询：页面「这一拍」与 5 秒心跳都读这里
                              cycle_fn=runner.cycle_view,
                              light_fn=runner.light,
-                             rules_fn=runner.rules)
+                             rules_fn=runner.rules,
+                             # v1.20 手动控制（a 批：暂停/开始）
+                             manual_fn=runner.manual_view,
+                             trade_fn=runner.trade_action)
     server.start()
     # 先起页面再跑第一拍：推送式大脑的第一次判断要等 agent 来交，
     # 如果先跑 cycle，HTTP 还没监听，agent 根本连不上 —— 只能干等到超时。

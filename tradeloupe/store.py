@@ -194,6 +194,107 @@ def ensure_settings_history(conn):
     conn.commit()
 
 
+# ---------------------------------------------------------------- 手动动作（v1.20）
+# 第四个事件源：K 线、大脑判断、策略参数之外的"人做的事"。append-only、按 run_id 存。
+# **不进 SCHEMA**，只在真的要写第一条时才建表（沿用 settings_history 的先例：
+# 8080 第二轮 7 天记录判完之前，那本库的结构一个字节都不能变）。
+MANUAL_SCHEMA = """
+CREATE TABLE IF NOT EXISTS manual_events (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id     TEXT    NOT NULL,
+  ts         INTEGER NOT NULL,
+  bar_ts     INTEGER NOT NULL,
+  kind       TEXT    NOT NULL,
+  symbol     TEXT,
+  px         REAL,
+  qty        REAL,
+  fee        REAL,
+  basis      TEXT,
+  note       TEXT,
+  actor      TEXT    NOT NULL DEFAULT 'local',
+  created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_manual
+  ON manual_events(run_id, ts, kind, IFNULL(symbol,''));
+"""
+
+
+def ensure_manual_events(conn):
+    """按需建 manual_events（只在真要写手动事件时调用）。"""
+    conn.executescript(MANUAL_SCHEMA)
+    conn.commit()
+
+
+def add_manual_event(conn, run_id, kind, ts, bar_ts, symbol=None, px=None, qty=None,
+                     fee=None, basis=None, note=None, actor="local"):
+    """落一条手动动作。返回这一行的 id（重复提交同 (run_id, ts, kind, symbol) 返回原 id）。"""
+    ensure_manual_events(conn)
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO manual_events"
+        "(run_id, ts, bar_ts, kind, symbol, px, qty, fee, basis, note, actor, created_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (run_id, int(ts), int(bar_ts), kind, symbol, px, qty, fee, basis,
+         (note or "")[:200], actor, int(ts)))
+    conn.commit()
+    if cur.rowcount:
+        return cur.lastrowid
+    row = conn.execute(
+        "SELECT id FROM manual_events WHERE run_id=? AND ts=? AND kind=?"
+        " AND IFNULL(symbol,'')=?", (run_id, int(ts), kind, symbol or "")).fetchone()
+    return row["id"] if row else None
+
+
+def manual_events(conn, run_id, limit=20):
+    """这本账最近的手动动作（老库没有这张表就回空列表，不抛）。"""
+    if not has_table(conn, "manual_events"):
+        return []
+    rows = conn.execute(
+        "SELECT * FROM manual_events WHERE run_id=? ORDER BY ts DESC, id DESC LIMIT ?",
+        (run_id, int(limit))).fetchall()
+    return [{"id": r["id"], "ts": r["ts"], "bar_ts": r["bar_ts"], "kind": r["kind"],
+             "symbol": r["symbol"], "px": r["px"], "qty": r["qty"], "fee": r["fee"],
+             "basis": r["basis"], "note": r["note"], "actor": r["actor"]}
+            for r in rows]
+
+
+def manual_timeline(conn, run_id):
+    """[(bar_ts, kind)] 按时间正序 —— 重放要按拍判断"这一拍是否暂停"。"""
+    if not has_table(conn, "manual_events"):
+        return []
+    rows = conn.execute(
+        "SELECT bar_ts, kind FROM manual_events WHERE run_id=?"
+        " AND kind IN ('pause','resume') ORDER BY ts, id", (run_id,)).fetchall()
+    return [(r["bar_ts"], r["kind"]) for r in rows]
+
+
+def paused_at(conn, run_id, bar_ts):
+    """这一拍是否处于暂停（v1.20 规则：只认 bar_ts **严格小于**本拍的最后一条事件）。
+
+    严格小于 = 暂停只作用于"事件之后"的拍：用户在已收盘拍 B 之后按暂停，
+    step(B) 里已经发生的成交不能被一次重算抹掉。
+    """
+    if not has_table(conn, "manual_events"):
+        return False
+    row = conn.execute(
+        "SELECT kind FROM manual_events WHERE run_id=? AND kind IN ('pause','resume')"
+        " AND bar_ts < ? ORDER BY ts DESC, id DESC LIMIT 1",
+        (run_id, int(bar_ts))).fetchone()
+    return bool(row) and row["kind"] == "pause"
+
+
+def manual_state(conn, run_id):
+    """页面要用的一份状态：是否暂停、从哪条事件起、最近的动作清单。"""
+    events = manual_events(conn, run_id, limit=20)
+    paused, since, since_bar = False, None, None
+    for e in events:                      # 已按 ts DESC 排好，第一条 pause/resume 就是当前态
+        if e["kind"] in ("pause", "resume"):
+            paused = e["kind"] == "pause"
+            since, since_bar = e["ts"], e["bar_ts"]
+            break
+    return {"paused": paused, "since": since, "since_bar_ts": since_bar, "events": events}
+
+
+
 def record_settings_change(conn, before, after, changed, ledger_keys, ts, actor="local"):
     """写一条参数留痕。只在副本库调用（policyapi.history_allowed 决定）。"""
     import json as _json
@@ -388,10 +489,13 @@ def count_trades(conn, symbol=None):
 
 
 _REJECTED = ("already_in_position", "no_stop_distance",
-             "nothing_to_add", "add_rejected")   # 规则不允许
+             "nothing_to_add", "add_rejected",
+             "manual_cooldown")   # 规则不允许（manual_cooldown：刚手动平过，冷却期不自动开仓）
 _LOST = ("slot_taken", "too_small", "open_risk_full")   # 允许，但仓位/现金/组合风险没抢到
 _CANCELLED = ("unfilled", "no_bar", "duplicate", "pending_at_end",
-              "no_position")   # 订单没成立（no_position：加仓单排到下一拍，仓位已经没了）
+              "no_position",       # 加仓单排到下一拍，仓位已经没了
+              "paused",            # v1.20：账户暂停，这张单这一拍不执行（下一拍撤掉）
+              "manual_close_cancel")   # v1.20：用户手动平仓，这张排队单随之作废
 
 # 拦截码 → 信号终态。写死成一张表，未知码直接 ValueError：
 # 不给"想不起来归哪边就默认 lost_slot"的后门，新码必须显式选边。
@@ -795,6 +899,27 @@ class Store:
     def set_meta(self, key, value):
         with self.lock:
             return set_meta(self.conn, key, value)
+
+    # ---- 手动动作（v1.20）：读老库时这些方法必须"表不在也不抛"
+    def add_manual_event(self, run_id, kind, ts, bar_ts, **kw):
+        with self.lock:
+            return add_manual_event(self.conn, run_id, kind, ts, bar_ts, **kw)
+
+    def manual_events(self, run_id, limit=20):
+        with self.lock:
+            return manual_events(self.conn, run_id, limit)
+
+    def manual_timeline(self, run_id):
+        with self.lock:
+            return manual_timeline(self.conn, run_id)
+
+    def paused_at(self, run_id, bar_ts):
+        with self.lock:
+            return paused_at(self.conn, run_id, bar_ts)
+
+    def manual_state(self, run_id):
+        with self.lock:
+            return manual_state(self.conn, run_id)
 
     def close(self):
         try:

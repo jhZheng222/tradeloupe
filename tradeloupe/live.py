@@ -125,7 +125,8 @@ class LiveServer:
                  activity_fn=None, brain_context_fn=None, brain_decision_fn=None,
                  settings_fn=None, set_settings_fn=None, cycle_fn=None,
                  policy_fn=None, set_policy_fn=None, dryrun_fn=None,
-                 light_fn=None, rules_fn=None, log=print):
+                 light_fn=None, rules_fn=None,
+                 manual_fn=None, trade_fn=None, log=print):
         self.host = host
         self.port = port
         self.status_fn = status_fn or (lambda: {})
@@ -152,6 +153,13 @@ class LiveServer:
         # /api/rules：规则手册（只读，数字全部来自 policy / costs / 策略声明）
         self.rules_fn = rules_fn or (lambda: {
             "hint": "这个版本没有规则手册（用 python3 run.py 启动后再试）"})
+        # 手动控制（v1.20）：GET /api/manual 读状态；POST /api/trade/<action> 写动作。
+        # 只有 pause / resume（v1.20a）；close / preview 在 b 批接上时复用同一个 trade_fn。
+        self.manual_fn = manual_fn or (lambda: {
+            "paused": False, "since": None, "events": [],
+            "hint": "这个版本没有手动控制（用 python3 run.py 启动后再试）"})
+        self.trade_fn = trade_fn or (lambda body, action=None: (
+            501, {"ok": False, "error": "这个实例不能手动下单", "hint": "重启 run.py 再试"}))
         # 风控参数（v1.19 D）：GET 只读，POST 保存。和上面「大脑设置」是两回事：
         # 那个改的是供应商/key，这个改的是账户级风控参数（换不换账本由参数自己说）。
         self.policy_fn = policy_fn or (lambda: (
@@ -246,6 +254,8 @@ class LiveServer:
                         self._json(200, server.light_fn())
                     elif path == "/api/rules":
                         self._json(200, server.rules_fn())
+                    elif path == "/api/manual":
+                        self._json(200, server.manual_fn())
                     elif path == "/api/policy":
                         code, obj = server.policy_fn()
                         self._json(code, obj)
@@ -270,11 +280,13 @@ class LiveServer:
                 try:
                     if path not in ("/api/symbols", "/api/brain/decision",
                                     "/api/settings", "/api/policy",
-                                    "/api/brain/dryrun"):
+                                    "/api/brain/dryrun",
+                                    "/api/trade/pause", "/api/trade/resume"):
                         self._json(404, {"error": "没有这个地址",
                                          "hint": ("只有 POST /api/symbols、"
                                                   "POST /api/brain/decision、POST /api/settings、"
-                                                  "POST /api/policy 和 POST /api/brain/dryrun")})
+                                                  "POST /api/policy、POST /api/brain/dryrun "
+                                                  "和 POST /api/trade/pause|resume")})
                         return
                     # 只收 JSON：text/plain 这类"简单请求"不触发预检，任何网页都能跨站
                     # 打到 127.0.0.1 改本机列表；要求 application/json 会先发预检，挡在外面。
@@ -308,6 +320,12 @@ class LiveServer:
                     if path == "/api/brain/dryrun":
                         # 试问不带参数：它问的就是"刚才那一拍"，body 只用来占位
                         code, obj = server.dryrun_fn()
+                        self._json(code, obj)
+                        return
+                    if path.startswith("/api/trade/"):
+                        # 手动动作（v1.20a：pause / resume）：body 目前不用，但守卫照旧 ——
+                        # 只收 JSON 是为了挡住跨站网页偷偷打本机端口。
+                        code, obj = server.trade_fn(body, action=path.rsplit("/", 1)[-1])
                         self._json(code, obj)
                         return
                     if path == "/api/brain/decision":

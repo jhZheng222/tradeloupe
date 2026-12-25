@@ -284,6 +284,11 @@ PIPELINE_BLOCK_TEXT = {
                        "（上限 {cap:,.2f} 元），这一单排不进去"),
     "no_bar": "排了单，但下一拍这个标的没有 K 线，单子作废",
     "pending_at_end": "样本结束时这张单还挂着，等不到下一根开盘，没法成交",
+    # v1.20 手动控制
+    "paused": ("账户暂停中：这一拍不自动买、也不自动卖，这张上一拍排下的单作废"
+               "（恢复交易后要等下一根收盘重新出信号）"),
+    "manual_cooldown": "刚手动平过这个标的，冷却期内不自动开仓（下一拍恢复）",
+    "manual_close_cancel": "用户手动平仓，这张排队单随之作废",
 }
 
 
@@ -325,7 +330,7 @@ class PortfolioPipeline:
     """
 
     def __init__(self, bars_by_symbol, make_strategy, initial=10_000.0,
-                 order=None, sizing=None, policy=None):
+                 order=None, sizing=None, policy=None, paused_at=None):
         # 处理顺序**固定按 symbol 排序**：同一批标的、同样的 K 线，换个传入顺序
         # 不能让账本变样（run_id 里没有顺序，两次不同结果会直接对账不平）。
         # 用户改观察池顺序只该改页面显示，不该改"谁先拿到风险额度"。
@@ -348,6 +353,9 @@ class PortfolioPipeline:
         else:
             self.budget = initial / len(syms)
             self.max_positions = len(syms)
+        # v1.20：这一拍是否处于"暂停"（callable(bar_ts) -> bool）。None = 从没暂停过。
+        # 暂停 = 不自动买、不自动卖（含止损），扫描/估值/净值照常 —— 见 docs/v1.20。
+        self.paused_at = paused_at
         self.pending_add = {}                    # 加仓单：下一拍开盘成交
         self.adds_log = []
         self._last_eq = initial                  # 上一次记账时的净值（不含本拍）
@@ -761,8 +769,39 @@ class PortfolioPipeline:
         """推进一拍。返回这一拍产生的事件（成交/信号/拦截），供观察者消费。"""
         here = {s: self.index[s].get(ts) for s in self.syms}
         ev = {"ts": ts, "fills": [], "signals": [], "blocks": []}
+        paused = bool(self.paused_at and self.paused_at(ts))
+
+        # 0) 暂停（v1.20）：这一拍不自动买、不自动卖（含止损），但扫描/估值/净值照常。
+        #    上一拍照样排下的单在这里作废 —— 撤单**必须留一条结局**，否则对应信号永远停在
+        #    `new`，"信号数 = 成交 + 没成交"这个自检等式就破了。
+        #    注意"暂停只作用于事件之后的拍"这条由 paused_at 的实现保证（见 store.paused_at）：
+        #    用户按下暂停时，当前这一拍已经发生的成交不能被一次重算抹掉。
+        if paused:
+            for sym, ps in list(self.pending_sell.items()):
+                self.pending_sell.pop(sym, None)
+                blk = {"signal_id": None, "signal_ts": None, "symbol": sym,
+                       "code": "paused", "text": PIPELINE_BLOCK_TEXT["paused"]}
+                self.blocks.append(blk)
+                ev["blocks"].append(blk)
+            for sym, pb in list(self.pending_buy.items()):
+                self.pending_buy.pop(sym, None)
+                blk = {"signal_id": pb.get("signal_id"), "signal_ts": pb.get("signal_ts"),
+                       "symbol": sym, "code": "paused",
+                       "text": PIPELINE_BLOCK_TEXT["paused"]}
+                self.blocks.append(blk)
+                ev["blocks"].append(blk)
+                self._mark_eval(sym, "blocked", "paused", PIPELINE_BLOCK_TEXT["paused"])
+            for sym, pa in list(self.pending_add.items()):
+                self.pending_add.pop(sym, None)
+                blk = {"signal_id": pa.get("signal_id"), "signal_ts": pa.get("signal_ts"),
+                       "symbol": sym, "code": "paused",
+                       "text": PIPELINE_BLOCK_TEXT["paused"]}
+                self.blocks.append(blk)
+                ev["blocks"].append(blk)
+                self._mark_eval(sym, "blocked", "paused", PIPELINE_BLOCK_TEXT["paused"])
 
         # 1) 执行上一拍收盘定下的动作（本拍开盘成交）
+        #    暂停时上面已把三类单清空，这两段自然什么都不做（不用再套一层 if，少一处缩进风险）。
         for sym in list(self.pending_sell):
             i = here[sym]
             if i is None or sym not in self.pos:
@@ -904,8 +943,9 @@ class PortfolioPipeline:
                                  "locked_profit": max(
                                      0.0, p["qty"] * (p["stop"] - p["entry_px"]))})
 
-        # 2) 盘中止损：每个持仓各自查
-        for sym in list(self.pos):
+        # 2) 盘中止损：每个持仓各自查。**暂停时跳过**（已拍 A：暂停 = 连止损一起停，
+        #    页面横幅必须红字说明"暂停期间不执行止损，持仓风险不受保护"）。
+        for sym in ([] if paused else list(self.pos)):
             i = here[sym]
             if i is None:
                 continue
@@ -980,6 +1020,11 @@ class PortfolioPipeline:
                                    gap_pct=d.diag.get("gap_pct"), reason=d.reason,
                                    add=bool(d.add and held), state="new")
                 ev["signals"].append(sig)
+                if paused:
+                    # 暂停：信号照记（页面要看它这一刻在想什么），但一张单都不排。
+                    ok, addable = False, False
+                    block_code = "paused"
+                    block_text = PIPELINE_BLOCK_TEXT["paused"]
                 if not addable and not block_code:
                     block_code = "add_rejected"
                     block_text = add_text or "这次不加仓"
@@ -1009,7 +1054,7 @@ class PortfolioPipeline:
                            "text": (add_text if (held and add_text) else block_text)}
                     self.blocks.append(blk)
                     ev["blocks"].append(blk)
-            if held and d.exit:
+            if held and d.exit and not paused:
                 self.pending_sell[s] = {"code": "strategy_exit", "text": d.reason}
             # 把"这一拍这个标的在账户视角下被怎么判的"记下来（页面/日志的唯一来源）。
             # 第 4 步排单之后还会补真实结局（排上了 / 被别人抢了钱）。
@@ -1025,10 +1070,11 @@ class PortfolioPipeline:
                 # 不记它的话 outcome 只能是 idle，页面会写"继续持有，不动"，
                 # 而引擎已经排了 pending_sell —— 用户看到的就是"页面说的 ≠ 账户做的"。
                 "exit": bool(held and d.exit),
-                "outcome": ("pending_sell" if (held and d.exit)
-                            else ("pending_add" if addable
-                                  else ("blocked" if ((d.enter or d.add) and not ok)
-                                        else "idle"))),
+                "outcome": ("blocked" if paused and (d.enter or d.add or (held and d.exit))
+                            else ("pending_sell" if (held and d.exit)
+                                  else ("pending_add" if addable
+                                        else ("blocked" if ((d.enter or d.add) and not ok)
+                                              else "idle")))),
             }
             if add_bd:
                 # 加仓这一单的钱是怎么算出来的（页面第 5 段念这个）
@@ -1219,7 +1265,7 @@ class PortfolioPipeline:
 
 
 def run_portfolio(bars_by_symbol, make_strategy, initial=10_000.0, order=None,
-                  sizing=None, policy=None):
+                  sizing=None, policy=None, paused_at=None):
     """把历史全部拍喂进 Pipeline —— 回测就是"喂得快一点"，没有第二套撮合。
 
     sizing="equal"：每个仓位固定 initial/标的数（默认）。一个账户同时持有几个币，
@@ -1229,7 +1275,8 @@ def run_portfolio(bars_by_symbol, make_strategy, initial=10_000.0, order=None,
     make_strategy: 无参可调用，返回一个**新**策略实例（每标的一个，不能共用）。
     """
     return PortfolioPipeline(bars_by_symbol, make_strategy, initial=initial,
-                             order=order, sizing=sizing, policy=policy).run()
+                             order=order, sizing=sizing, policy=policy,
+                             paused_at=paused_at).run()
 
 
 def portfolio_metrics(res, bars_by_symbol=None):
