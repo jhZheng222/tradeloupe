@@ -12,6 +12,24 @@ import sqlite3
 import threading
 import time
 
+# klines_v2 故意**不**写进 SCHEMA。
+# 它在不在，就是"用哪张表"的开关；要是每次启动都 CREATE IF NOT EXISTS 一下，
+# 生产库某次重启就会凭空多一张空表 —— "迁移只在副本上做"这条纪律就成了靠人自觉。
+# 建它只有一条路：scripts/migrate_klines_v2.py。
+KLINE_V2_SCHEMA = """
+CREATE TABLE IF NOT EXISTS klines_v2 (
+  symbol     TEXT    NOT NULL,
+  interval   TEXT    NOT NULL,
+  open_time  INTEGER NOT NULL,
+  open       REAL    NOT NULL,
+  high       REAL    NOT NULL,
+  low        REAL    NOT NULL,
+  close      REAL    NOT NULL,
+  close_time INTEGER NOT NULL,
+  PRIMARY KEY (symbol, interval, open_time)
+);
+"""
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS klines (
   symbol     TEXT    NOT NULL,
@@ -139,39 +157,104 @@ def _migrate(conn):
     conn.executescript(SCHEMA)
 
 
-def upsert_klines(conn, symbol, bars):
-    """写 K 线，已存在的不覆盖、不报错。返回真正新写入的条数。"""
+DEFAULT_INTERVAL = "4h"          # 决策周期：老表里的数据全是它
+
+
+def has_table(conn, name):
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def kline_table(conn):
+    """用哪张 K 线表：`klines_v2` 里**已经有数据**就用它，否则用老 `klines`。
+
+    为什么不是"表存在就用"：迁移脚本会在副本上建表、灌完才切换，但万一有人在
+    生产库上跑了个只建表没灌数据的脚本，表存在就等于"账户历史全没了"。加一句
+    `LIMIT 1` 的成本是一次索引探测，换来的是"空表永远不会把有数据的表顶掉"。
+    """
+    if has_table(conn, "klines_v2"):
+        if conn.execute("SELECT 1 FROM klines_v2 LIMIT 1").fetchone() is not None:
+            return "klines_v2"
+    return "klines"
+
+
+def upsert_klines(conn, symbol, bars, interval=DEFAULT_INTERVAL):
+    """写 K 线，已存在的不覆盖、不报错。返回真正新写入的条数。
+
+    返回值就是"这根是不是新的"：WS 收盘帧和 REST 回补都走这里，
+    `inserted == 0` 表示这根已经在库里 —— 上层据此决定**不**要再决策一次。
+    """
     if not bars:
         return 0
+    table = kline_table(conn)
     before = conn.total_changes
-    conn.executemany(
-        "INSERT OR IGNORE INTO klines(symbol, open_time, open, high, low, close, close_time)"
-        " VALUES (?,?,?,?,?,?,?)",
-        [(symbol, b["ts"], b["open"], b["high"], b["low"], b["close"], b["close_ts"]) for b in bars],
-    )
+    if table == "klines_v2":
+        conn.executemany(
+            "INSERT OR IGNORE INTO klines_v2"
+            "(symbol, interval, open_time, open, high, low, close, close_time)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            [(symbol, interval, b["ts"], b["open"], b["high"], b["low"], b["close"],
+              b["close_ts"]) for b in bars],
+        )
+    else:
+        # 老表只存 4h；把别的周期写进去会污染回测样本（同一标的两种节奏混在一起）
+        if interval != DEFAULT_INTERVAL:
+            raise ValueError("老表 klines 只能存 4h，%s 需要先迁移到 klines_v2" % interval)
+        conn.executemany(
+            "INSERT OR IGNORE INTO klines(symbol, open_time, open, high, low, close, close_time)"
+            " VALUES (?,?,?,?,?,?,?)",
+            [(symbol, b["ts"], b["open"], b["high"], b["low"], b["close"], b["close_ts"])
+             for b in bars],
+        )
     conn.commit()
     return conn.total_changes - before
 
 
-def bars(conn, symbol):
+def bars(conn, symbol, interval=DEFAULT_INTERVAL):
     """按时间正序取回，结构直接喂给撮合引擎。"""
-    rows = conn.execute(
-        "SELECT open_time, open, high, low, close, close_time FROM klines"
-        " WHERE symbol=? ORDER BY open_time", (symbol,)
-    ).fetchall()
+    if kline_table(conn) == "klines_v2":
+        rows = conn.execute(
+            "SELECT open_time, open, high, low, close, close_time FROM klines_v2"
+            " WHERE symbol=? AND interval=? ORDER BY open_time", (symbol, interval)
+        ).fetchall()
+    else:
+        if interval != DEFAULT_INTERVAL:
+            return []
+        rows = conn.execute(
+            "SELECT open_time, open, high, low, close, close_time FROM klines"
+            " WHERE symbol=? ORDER BY open_time", (symbol,)
+        ).fetchall()
     return [{"ts": r["open_time"], "open": r["open"], "high": r["high"],
              "low": r["low"], "close": r["close"], "close_ts": r["close_time"]} for r in rows]
 
 
-def last_open_time(conn, symbol):
-    row = conn.execute("SELECT MAX(open_time) AS t FROM klines WHERE symbol=?", (symbol,)).fetchone()
+def last_open_time(conn, symbol, interval=DEFAULT_INTERVAL):
+    if kline_table(conn) == "klines_v2":
+        row = conn.execute(
+            "SELECT MAX(open_time) AS t FROM klines_v2 WHERE symbol=? AND interval=?",
+            (symbol, interval)).fetchone()
+    else:
+        if interval != DEFAULT_INTERVAL:
+            return None
+        row = conn.execute(
+            "SELECT MAX(open_time) AS t FROM klines WHERE symbol=?", (symbol,)).fetchone()
     return row["t"] if row and row["t"] is not None else None
 
 
-def count_bars(conn, symbol=None):
+def count_bars(conn, symbol=None, interval=None):
+    """数一数库里有多少根（不传 interval 就数全表，含所有周期）。"""
+    table = kline_table(conn)
+    where, args = [], []
     if symbol:
-        return conn.execute("SELECT COUNT(*) AS c FROM klines WHERE symbol=?", (symbol,)).fetchone()["c"]
-    return conn.execute("SELECT COUNT(*) AS c FROM klines").fetchone()["c"]
+        where.append("symbol=?")
+        args.append(symbol)
+    if interval and table == "klines_v2":
+        where.append("interval=?")
+        args.append(interval)
+    sql = "SELECT COUNT(*) AS c FROM %s" % table
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    return conn.execute(sql, args).fetchone()["c"]
 
 
 def record_trades(conn, symbol, trades):
@@ -472,17 +555,21 @@ class Store:
         self.lock = threading.RLock()
 
     # 读
-    def bars(self, symbol):
+    def bars(self, symbol, interval=DEFAULT_INTERVAL):
         with self.lock:
-            return bars(self.conn, symbol)
+            return bars(self.conn, symbol, interval)
 
-    def last_open_time(self, symbol):
+    def last_open_time(self, symbol, interval=DEFAULT_INTERVAL):
         with self.lock:
-            return last_open_time(self.conn, symbol)
+            return last_open_time(self.conn, symbol, interval)
 
-    def count_bars(self, symbol=None):
+    def count_bars(self, symbol=None, interval=None):
         with self.lock:
-            return count_bars(self.conn, symbol)
+            return count_bars(self.conn, symbol, interval)
+
+    def kline_table(self):
+        with self.lock:
+            return kline_table(self.conn)
 
     def count_trades(self, symbol=None):
         with self.lock:
@@ -522,9 +609,9 @@ class Store:
         with self.lock:
             return brain_decision_map(self.conn, run_id)
 
-    def upsert_klines(self, symbol, rows):
+    def upsert_klines(self, symbol, rows, interval=DEFAULT_INTERVAL):
         with self.lock:
-            return upsert_klines(self.conn, symbol, rows)
+            return upsert_klines(self.conn, symbol, rows, interval)
 
     def record_trades(self, symbol, trades):
         with self.lock:
