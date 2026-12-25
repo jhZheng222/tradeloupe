@@ -37,6 +37,8 @@ a{color:var(--accent);text-decoration:none}
 .card{background:linear-gradient(180deg,var(--panel2),var(--panel));border:1px solid var(--line);
   border-radius:12px;padding:14px 16px}
 
+.flive{min-height:17px}
+.flive b{font-family:var(--mono);font-variant-numeric:tabular-nums}
 /* ===== 制度开关条：一行说清"今天让不让开仓" ===== */
 .rbar{display:grid;grid-template-columns:auto 1fr;margin:14px 0 0;border:1px solid var(--line);
   border-radius:12px;overflow:hidden;background:linear-gradient(180deg,var(--panel2),var(--panel))}
@@ -188,6 +190,11 @@ body.offline .flowbar::after{animation:none;opacity:0}
 .fprice{margin-left:auto;text-align:right}
 .fprice b{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:29px;font-weight:600;letter-spacing:-.02em}
 .fprice span{display:block;font-size:11.5px;color:var(--muted)}
+/* "此刻"这一行要比上面的大数字小得多，否则两个价格会打架 */
+.fprice .flive{margin-top:1px;text-align:right;line-height:1.45}
+.fprice .flive b{font-size:16px;letter-spacing:0;font-weight:600;margin-right:6px;vertical-align:-1px}
+.fprice .flive span{display:inline;font-size:12px;color:inherit;margin:0}
+.fprice .flive .mut{color:var(--muted);margin-left:2px}
 .fgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:14px;position:relative}
 .fcell{border-left:2px solid var(--line2);padding-left:9px}
 .fcell .v{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:15px;margin-top:2px}
@@ -676,6 +683,7 @@ function symbolsChanged(st){
 }
 
 async function applyStatus(st){
+  paintQuotes(st);
   LIVE_STATUS = st; LIVE = true;
   if(!DATA) return;
   const want = (st.symbols || []).join(",");
@@ -895,7 +903,8 @@ function renderFocus(){
       <span class="fstate ${stateCls}">${stateTxt}</span>
       ${d.data_ok===false ? '<span class="fstate bad">数据有缺口</span>' : ''}
       <div class="fprice"><b>${px2(d.close)}</b>
-        <span>最后一根 4h K 线：${dt(d.bar_ts)} 开 · 收 ${px2(d.close)}</span></div>
+        <span>最后一根 4h K 线：${dt(d.bar_ts)} 开 · 收 ${px2(d.close)}</span>
+        <div class="flive" id="livepx"></div></div>
     </div>
     <div class="fgrid">
       <div class="fcell"><div class="k">${has?"离场线（前 10 根最低）":"触发线（前 20 根最高）"}</div>
@@ -1508,6 +1517,22 @@ function renderTrades(){
 
 /* ================= 总渲染 ================= */
 
+/* ================= 此刻多少钱（24h ticker，来自 /api/status） ================= */
+/* 只画后端真给到的数：拿不到就留空，不写 0、不写"——"，免得看着像行情是 0。 */
+function paintQuotes(st){
+  const el = document.getElementById('livepx');
+  if(!el) return;
+  const src = st || LIVE_STATUS;
+  const q = src && src.quotes ? src.quotes[current] : null;
+  if(!q){ el.textContent = ""; return; }
+  const up = q.chg_pct >= 0;
+  const age = src.quotes_at
+    ? Math.max(0, Math.round((Date.now() - src.quotes_at) / 1000)) : null;
+  el.innerHTML = '<b class="' + (up ? 'up' : 'down') + '">' + px2(q.last) + '</b>' +
+    '<span class="' + (up ? 'up' : 'down') + '">' + (up ? '+' : '') + q.chg_pct.toFixed(2) + '%</span>' +
+    '<span class="mut"> 24h 涨跌' + (age == null ? '' : ' · ' + age + ' 秒前取到') + '</span>';
+}
+
 /* ================= 制度开关条 ================= */
 function renderRegime(){
   const box = document.getElementById('rbar');
@@ -1608,6 +1633,7 @@ function setText(id, v){
 
 function tickClock(){
   const now = Date.now();
+  if(LIVE && LIVE_STATUS) paintQuotes(LIVE_STATUS);
   if(!LIVE){
     setText('lastScanAgo', "非实时");
     setText('cdNext', "—");

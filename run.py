@@ -91,6 +91,8 @@ class Runner:
         self._last_try = {}
         self._state_json = None
         self._payload_cache = None      # (signature, payload)：数据没变时复用，不重算
+        self._quotes = {}               # 24h ticker：此刻多少钱，与 K 线状态机无关
+        self._quotes_at = None
         self._status = self._empty_status()
         self.cycles = 0
 
@@ -309,6 +311,9 @@ class Runner:
             # symbols = 已经在扫的；watchlist = 用户选的（可能还有几个正在下载）
             "symbols": ready,
             "watchlist": watch,
+            # 24h ticker：此刻多少钱。为空就说明这一拍没拿到，页面不显示这行
+            "quotes": dict(self._quotes),
+            "quotes_at": self._quotes_at,
             "pending": loading,
             "symbol_errors": errors,
             "strategy": self.strategy,
@@ -513,6 +518,21 @@ class Runner:
             self.store.record_trades(sym, block["trades"])
         return True
 
+    def _refresh_quotes(self):
+        """一次请求拿全部标的的 24h 快照。失败就保留上一次的（并留时间戳让人看得出旧）。"""
+        syms = self._scan_symbols()
+        if not syms:
+            return
+        try:
+            quotes = datafeed.fetch_ticker(syms, self.base_url, self.feed.timeout,
+                                           self.feed.get_json)
+        except Exception:          # fetch_ticker 本身不抛，这里只是最后一道保险
+            return
+        if quotes:
+            with self._lock:
+                self._quotes = quotes
+                self._quotes_at = now_ms()
+
     def live_block(self):
         """给 /api/state 用的轻量 live：只放页面判灯要用的字段，不带仓位。"""
         last_bar = self._last_bar_ts()
@@ -563,6 +583,7 @@ class Runner:
             self.feed.symbols = ready or list(self.watchlist)
             res = self.feed.sync_once()
             inserted, ok = res["inserted"], res["ok"]
+            self._refresh_quotes()
         if inserted or self._state_json is None:
             self.rebuild_state()
         # 这一拍的生命周期与事件：页面靠它显示"系统此刻在干什么"

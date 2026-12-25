@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 
 BASE_URL = "https://data-api.binance.vision"
+TICKER_PATH = "/api/v3/ticker/24hr"
 KLINES_PATH = "/api/v3/klines"
 
 # 一根 K 线收盘后等这么久再去问：交易所落库有几十秒延迟，
@@ -104,6 +105,42 @@ def fetch_page(symbol, interval="4h", start_ms=None, limit=1000,
     if not isinstance(raw, list):
         raise FeedError("parse", "返回的不是 K 线数组")
     return parse_rows(raw, symbol)
+
+
+def fetch_ticker(symbols, base_url=BASE_URL, timeout=10, get_json=None):
+    """一次请求拿到全部标的的 24h 快照（公开、免 key、8 标的约 4KB）。
+
+    这是"此刻多少钱"，和 K 线状态机是两条独立的线：
+    拿不到就返回空 dict，绝不抛异常 —— 它失败了不该让行情灯变红，
+    也不该拖慢一拍。页面看到空就直接不显示这一行，而不是显示 0。
+    """
+    if not symbols:
+        return {}
+    get = get_json or _default_get_json
+    query = urllib.parse.quote(json.dumps(list(symbols), separators=(",", ":")))
+    url = f"{base_url}{TICKER_PATH}?symbols={query}"
+    try:
+        rows = get(url, timeout)
+    except Exception:
+        return {}
+    if isinstance(rows, dict):
+        rows = [rows]
+    if not isinstance(rows, list):
+        return {}
+    out = {}
+    for r in rows:
+        try:
+            out[r["symbol"]] = {
+                "last": float(r["lastPrice"]),
+                "chg_pct": float(r["priceChangePercent"]),
+                "high": float(r["highPrice"]),
+                "low": float(r["lowPrice"]),
+                "quote_volume": float(r["quoteVolume"]),
+                "ts": int(r["closeTime"]),
+            }
+        except (KeyError, TypeError, ValueError):
+            continue          # 单行坏了就丢这一行，别的照样给
+    return out
 
 
 def fetch_since(symbol, start_ms, now_ms, interval="4h", base_url=BASE_URL,
