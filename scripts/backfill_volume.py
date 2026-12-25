@@ -69,7 +69,10 @@ def backfill(conn, symbol, interval="4h", get_json=None, log=print,
     返回 {"updated", "candidates", "fetched", "failed"}：
     - `updated` 是**真正写进库的行数**（`conn.total_changes` 差值），不是 API 给了几行；
       重复跑第二次就是 0 —— 否则"回补了 8682 行"这种数字会一直不变，看着像没生效。
-    - `candidates` 是这一轮有量、够格补的行数（dry-run 时等于 updated 的预计值）。
+    - `candidates` 是**这一轮精确匹配到本库的行数**（行存在 + `volume IS NULL`），
+      不是"API 回了多少行"：API 可能多回一根本库没有的 K 线（边界那根），
+      拿它当预计值就会报多。dry-run 时 `updated` = `candidates`（一行没写，
+      但数字是真跑一次 UPDATE 再回滚量出来的，不是估的）。
     """
     row = conn.execute(
         "SELECT MIN(open_time), MAX(open_time) FROM klines_v2"
@@ -94,21 +97,28 @@ def backfill(conn, symbol, interval="4h", get_json=None, log=print,
         fetched += len(page)
         rows = [(b.get("volume"), b.get("quote_volume"), b["ts"]) for b in page
                 if b.get("volume") is not None]
-        candidates += len(rows)
-        if rows and not dry_run:
+        candidates += len(rows)          # "有量、可能够格"的上限；精确值看 updated
+        if rows:
+            # dry-run 也要"真跑一遍再回滚"：API 回的行数和本库缺量的行数不是一回事
+            # （边界那根本库可能没有），只有让 SQLite 数一遍才准。
             before = conn.total_changes
+            if dry_run:
+                conn.execute("SAVEPOINT bf_vol")
             conn.executemany(
                 "UPDATE klines_v2 SET volume=?, quote_volume=? "
                 "WHERE symbol=? AND interval=? AND open_time=? AND volume IS NULL",
                 [(v, q, symbol, interval, ts) for v, q, ts in rows])
-            conn.commit()
-            updated += conn.total_changes - before
+            if dry_run:
+                updated += conn.total_changes - before
+                conn.execute("ROLLBACK TO bf_vol")
+                conn.execute("RELEASE bf_vol")
+            else:
+                conn.commit()
+                updated += conn.total_changes - before
         last = page[-1]["ts"]
         if last <= cursor:                          # 没往前走就停，防死循环
             break
         cursor = last + step
-    if dry_run:
-        updated = candidates                       # 演练：报"能补多少"，但一行没写
     return {"updated": updated, "candidates": candidates,
             "fetched": fetched, "failed": failed}
 
@@ -161,6 +171,8 @@ def main(argv=None):
         log("完成：%s %d 行；仍缺量的标的 %d 个%s"
             % ("预计可补" if args.dry_run else "实际写入", total, len(left),
                ("：" + ", ".join(s for s, _ in left)) if left else ""))
+        if args.dry_run and left:
+            log("（dry-run 一行都没写，所以它们还缺量；去掉 --dry-run 才会真补）")
         return 0
     finally:
         conn.close()

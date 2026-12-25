@@ -355,3 +355,77 @@ class HttpRouteTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResidualSmallItemsTest(unittest.TestCase):
+    """leader seq499 顺手并进这一批的三个小残留。"""
+
+    def test_recent_closed_zero_returns_empty(self):
+        from tradeloupe import engine
+
+        class P(engine.PortfolioPipeline):
+            def __init__(self):                      # 绕开真行情，只喂 trades
+                self.trades = [
+                    {"symbol": "A", "exit_ts": 1, "net": 1.0, "reason": "stop"},
+                    {"symbol": "B", "exit_ts": 2, "net": 2.0, "reason": "open_at_end"},
+                    {"symbol": "C", "exit_ts": 3, "net": 3.0, "reason": "signal"},
+                ]
+
+        p = P()
+        self.assertEqual(p.recent_closed(0), [])      # `closed[-0:]` 会返回整份，不能这么写
+        self.assertEqual(p.recent_closed(-1), [])
+        self.assertEqual([r["symbol"] for r in p.recent_closed(5)], ["C", "A"])
+
+    def test_backfill_dry_run_counts_only_real_rows(self):
+        """dry-run 的预计值 = 真跑一遍 UPDATE 再回滚的行数，不是 API 回了多少行。"""
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import sqlite3
+
+        import backfill_volume as bf
+        from tradeloupe import datafeed, store
+
+        tmp = tempfile.mkdtemp()
+        db = os.path.join(tmp, "b.db")
+        conn = sqlite3.connect(db)
+        try:
+            conn.execute(store.KLINE_V2_SCHEMA)
+            rows = [("BTCUSDT", "4h", 1000 + i * 100, 1, 1, 1, 1, 1000 + i * 100, None, None)
+                    for i in range(3)]
+            conn.executemany("INSERT INTO klines_v2 (symbol, interval, open_time,"
+                             " open, high, low, close, close_time, volume, quote_volume)"
+                             " VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+            conn.commit()
+            # API 多回一根本库没有的 K 线（边界那根）：不能算进预计值
+            page = [{"ts": 1000 + i * 100, "volume": 5.0, "quote_volume": 50.0}
+                    for i in range(4)]
+            old = datafeed.fetch_page
+            try:
+                datafeed.fetch_page = lambda *a, **k: page
+                got = bf.backfill(conn, "BTCUSDT", log=lambda *_: None, dry_run=True)
+            finally:
+                datafeed.fetch_page = old
+            self.assertEqual(got["candidates"], 4)     # API 给了 4 行
+            self.assertEqual(got["updated"], 3)        # 本库真有 3 行缺量
+            left = conn.execute("SELECT COUNT(*) FROM klines_v2 WHERE volume IS NULL"
+                                ).fetchone()[0]
+            self.assertEqual(left, 3)                  # dry-run 一行都没写
+        finally:
+            conn.close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_store_invalidate_schema(self):
+        from tradeloupe import store
+
+        tmp = tempfile.mkdtemp()
+        try:
+            st = store.Store(os.path.join(tmp, "s.db"))
+            try:
+                first = st.kline_schema()
+                self.assertEqual(st._schema, first)    # 缓存住了
+                st.invalidate_schema()
+                self.assertIsNone(st._schema)
+                self.assertEqual(st.kline_schema(), first)
+            finally:
+                st.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

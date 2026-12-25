@@ -441,6 +441,9 @@ class PortfolioPipeline:
         倒序是"最近 5 笔"这个说法的本意：大脑先读到的是刚发生的事，
         而不是五天前那笔。`self.trades` 本身是时间正序（成交发生的顺序）。
         """
+        if n is None or int(n) <= 0:
+            return []          # `closed[-0:]` 是整个列表 —— 要 0 笔就得直接空手回去
+        n = int(n)
         out = []
         closed = [t for t in self.trades if (t.get("reason") or "") != "open_at_end"]
         closed.sort(key=lambda t: t.get("exit_ts") or 0)

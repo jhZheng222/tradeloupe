@@ -614,8 +614,21 @@ class Store:
         # 放在这里而不是 `bars()` 里，是因为读 API 不能改 schema/提交事务。
         ensure_v2_volume_columns(self.conn)
 
+    def invalidate_schema(self):
+        """扔掉 (表名, 是否有量列) 的缓存。
+
+        什么时候要它：**进程运行中外部把库切到了 klines_v2**（12-31 后手动切那一步）。
+        没有新 K 线写进来时 `upsert_klines` 不会跑，读路径会一直用旧缓存 ——
+        表现为"库里明明有量，页面/大脑还是 NULL"。切完库调一次它，或直接重启进程。
+        """
+        with self.lock:
+            self._schema = None
+
     def kline_schema(self):
-        """(表名, 是否有量列)，缓存一份：表/列在一次进程生命周期里只会单向切换。"""
+        """(表名, 是否有量列)，缓存一份：表/列在一次进程生命周期里只会单向切换。
+
+        唯一的例外是"运行中外部切表"—— 那种情况要调 `invalidate_schema()`。
+        """
         with self.lock:
             if self._schema is None:
                 table = kline_table(self.conn)
