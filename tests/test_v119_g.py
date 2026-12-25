@@ -178,12 +178,18 @@ class Cli(unittest.TestCase):
                     "close REAL, PRIMARY KEY(symbol,timeframe,open_time))")
         con.commit()
         con.close()
+        out_json = os.path.join(tmp, "demo.json")
+        out_html = os.path.join(tmp, "index.html")
         out = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "build_page.py"),
-                              "--db", db, "--symbols", "BTCUSDT", "--beats", "0"],
+                              "--db", db, "--symbols", "BTCUSDT", "--beats", "0",
+                              "--out-json", out_json, "--out-html", out_html],
                              capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(out.returncode, 0, out.stderr[-2000:])
         self.assertIn("上限 500 KB", out.stdout)
-        demo = json.load(open(os.path.join(ROOT, "data", "demo.json"), encoding="utf-8"))
+        # 测试只许写 /tmp：跑测试把仓库里的演示页覆盖掉，是以前那种"测试污染仓库"的老毛病
+        self.assertTrue(os.path.exists(out_html))
+        with open(out_json, encoding="utf-8") as fh:
+            demo = json.load(fh)
         self.assertEqual(demo["meta"]["offline"]["beats"], 0)
         self.assertEqual(demo["meta"]["offline"]["limit_kb"], 500)
 

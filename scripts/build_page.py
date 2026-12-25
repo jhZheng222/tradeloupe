@@ -185,6 +185,9 @@ def main():
     ap.add_argument("--beats-full", type=int, default=5, help="其中最新几拍带回答原文")
     ap.add_argument("--beats-raw", default=None,
                     help="brain_raw.jsonl 路径（默认取 --db 同目录）")
+    # 交付物默认写到仓库；测试必须给临时路径，否则跑一次测试就把演示页覆盖了
+    ap.add_argument("--out-json", default=OUT_JSON, help="demo.json 写到哪")
+    ap.add_argument("--out-html", default=OUT_HTML, help="index.html 写到哪")
     args = ap.parse_args()
 
     bars_by_symbol = {}
@@ -219,14 +222,14 @@ def main():
     off["note"] = "；".join(notes) if notes else None
     size = len(html.encode("utf-8"))
 
-    os.makedirs(os.path.dirname(OUT_JSON), exist_ok=True)
-    with open(OUT_JSON, "w", encoding="utf-8") as fh:
+    os.makedirs(os.path.dirname(os.path.abspath(args.out_json)), exist_ok=True)
+    with open(args.out_json, "w", encoding="utf-8") as fh:
         json.dump(payload, fh, ensure_ascii=False)
-    with open(OUT_HTML, "w", encoding="utf-8") as fh:
+    with open(args.out_html, "w", encoding="utf-8") as fh:
         fh.write(html)
 
     print("策略 %s｜demo.json %.0f KB｜index.html %.0f KB（上限 %d KB）"
-          % (payload["meta"]["slug"], os.path.getsize(OUT_JSON) / 1024.0,
+          % (payload["meta"]["slug"], os.path.getsize(args.out_json) / 1024.0,
              size / 1024.0, MAX_BYTES // 1024))
     off = (payload.get("meta") or {}).get("offline") or {}
     print("  离线拍：%d 条（带原文 %d 条）%s"

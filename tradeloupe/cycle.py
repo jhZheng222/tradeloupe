@@ -36,6 +36,18 @@ def _now_ms():
     return int(time.time() * 1000)
 
 
+def _merge_same_bar(old, new):
+    """同一根 K 线的第二次心跳只是刷新数字，别把已经记下的成交擦掉。
+
+    心跳是 60 秒一次、拍是 4 小时一根：成交只发生在换拍那一刻的事件里，
+    下一次心跳再装这一拍时桶已经空了 —— 直接覆盖会让第 6 段"这一拍成交"
+    在页面上闪一下就消失（ZCode 复检 P1）。
+    """
+    if not new.get("executed") and old.get("executed"):
+        new = dict(new, executed=old["executed"])
+    return new
+
+
 class CycleBook:
     """最近 N 拍的只读档：按 bar_ts 去重，满了挤掉最旧的一条。"""
 
@@ -54,6 +66,9 @@ class CycleBook:
         if bar_ts is None:
             return entry
         with self._lock:
+            old = next((e for e in self._items if e.get("bar_ts") == bar_ts), None)
+            if old is not None:
+                entry = _merge_same_bar(old, entry)
             self._items = [e for e in self._items if e.get("bar_ts") != bar_ts]
             self._items.append(entry)
             if len(self._items) > self.keep:

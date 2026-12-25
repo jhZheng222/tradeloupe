@@ -105,7 +105,8 @@ class BeatExecutedTest(unittest.TestCase):
 
     def test_record_beat_uses_the_drain(self):
         src = _src("run.py")
-        self.assertIn("executed = self._drain_executed()", src)
+        # 拍要传进去：同一根 4h 线上的成交只能算这一拍（v1.19 patch2）
+        self.assertIn("executed = self._drain_executed(bar_ts)", src)
         self.assertNotIn("list(self._events)[-40:]", src,
                          "别再回事件流尾部那个窗口捞成交")
 

@@ -27,6 +27,7 @@ import time
 from datetime import datetime
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+_BAR_UNSET = object()          # "这个桶还没标过是哪一拍"（区别于 bar_ts 恰好是 None）
 
 # v1.18 第 3 步：决策只认 4h 收盘；其余周期只作"上下文"（喂大脑/画图），不触发决策。
 DECISION_INTERVAL = "4h"
@@ -244,6 +245,10 @@ class Runner:
         # 以前 _record_beat 去 events[-40:] 里捞 —— 一次心跳里成交多、日志杂
         # （启动重放、连跑多拍）就会串拍或漏报（ZCode 复检 P1）。
         self._beat_executed = {}
+        # 这个桶装的是哪一根 K 线的成交（拍 = 一根 4h 线，一次心跳不是一拍）。
+        # 换拍时旧桶进 _executed_by_bar 留档，免得"同一拍第二次心跳"把成交擦掉。
+        self._beat_executed_bar = None
+        self._executed_by_bar = {}
         # 原始往返路径：优先用调用方给的（main 按 --db 算），否则跟数据库同目录
         self._raw_path = raw_path or cycle_mod.raw_path_for(
             os.path.dirname(os.path.abspath(db_path)) or os.path.join(ROOT, "data"))
@@ -366,6 +371,22 @@ class Runner:
                 bucket = getattr(self, "_beat_executed", None)
                 if bucket is None:
                     bucket = self._beat_executed = {}
+                # 成交要跟着"哪一根 K 线"走：同一根线上的多次心跳（60 秒一次）
+                # 都算这一拍，换到新一根才把旧桶归档、重新开桶。
+                try:
+                    bar = self._last_bar_ts()
+                except Exception:
+                    bar = None       # 只摆了几个属性的测试实例：没有拍可标，退回单桶
+                cur = getattr(self, "_beat_executed_bar", _BAR_UNSET)
+                if cur is _BAR_UNSET:
+                    self._beat_executed_bar = bar
+                elif cur != bar:
+                    stash = dict(getattr(self, "_executed_by_bar", None) or {})
+                    if cur is not None:
+                        stash[cur] = bucket
+                    self._executed_by_bar = dict(list(stash.items())[-3:])
+                    self._beat_executed = bucket = {}
+                    self._beat_executed_bar = bar
                 lst = bucket.setdefault(symbol, [])
                 lst.append({"kind": kind, "text": text, "ts": ev["ts"],
                             "data": ev.get("data") or {}})
@@ -567,7 +588,7 @@ class Runner:
         }
 
     # ---- 一拍一档（/api/cycle）----
-    def _drain_executed(self):
+    def _drain_executed(self, bar_ts=None):
         """把"这一拍"收到的成交/平仓取走并清空桶。
 
         `_push_event` 边推边收（按标的、按推出顺序），这里一次取完：
@@ -576,9 +597,18 @@ class Runner:
         多标的同拍成交）就会串到上一拍、或者被挤出窗口漏报（ZCode 复检 P1）。
         """
         with self._lock:
-            bucket = getattr(self, "_beat_executed", None) or {}
-            taken = {k: list(v) for k, v in bucket.items()}
-            self._beat_executed = {}
+            cur = getattr(self, "_beat_executed_bar", _BAR_UNSET)
+            if bar_ts is None or cur is _BAR_UNSET or bar_ts == cur:
+                bucket = getattr(self, "_beat_executed", None) or {}
+                taken = {k: list(v) for k, v in bucket.items()}
+                # 只清桶、不清"这是哪一拍"：同一拍的成交再冒出来仍归这一拍
+                self._beat_executed = {}
+            else:
+                # 问的是上一拍（很少见：补记）—— 从归档里取，不碰当前桶
+                stash = dict(getattr(self, "_executed_by_bar", None) or {})
+                bucket = stash.pop(bar_ts, None) or {}
+                self._executed_by_bar = stash
+                taken = {k: list(v) for k, v in bucket.items()}
         executed = {}
         for sym, items in taken.items():
             if not items:
@@ -599,7 +629,7 @@ class Runner:
         if bar_ts is None:
             return None
         defs = self._decisions()
-        executed = self._drain_executed()
+        executed = self._drain_executed(bar_ts)
         acct = self._account() or {}
         money = {"final": acct.get("final"), "equity_now": acct.get("equity_now"),
                  "cash": acct.get("cash"),
@@ -634,7 +664,8 @@ class Runner:
 
     def rules(self):
         """GET /api/rules：规则手册（只读）。数字全部来自 policy / costs / 策略声明。"""
-        return rules_mod.rules_view(self.policy, self.strategy)
+        return rules_mod.rules_view(self.policy, self.strategy,
+                                    poll_seconds=getattr(self, "poll_seconds", None))
 
     def policy_view(self):
         """GET /api/policy：参数现在是什么、只能改成什么、改哪几项会换账本、改过几次。"""

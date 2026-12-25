@@ -107,7 +107,17 @@ def strategy_view(strat):
     }
 
 
-def rules_view(policy=None, strat=None):
+def _pacing_rows(poll_seconds=None):
+    """节奏那一段：心跳间隔不能写死 60 秒 —— 跑的是 --poll N 就得照实说 N。"""
+    rows = []
+    for what, when, note in PACING:
+        if what == "心跳" and poll_seconds:
+            when = "每 %d 秒（--poll）" % int(poll_seconds)
+        rows.append({"what": what, "when": when, "note": note})
+    return rows
+
+
+def rules_view(policy=None, strat=None, poll_seconds=None):
     """GET /api/rules：整本手册一次给全（几 KB，页面只在打开时拉一次）。"""
     p = dict(policy_mod.defaults())
     p.update(policy or {})
@@ -115,7 +125,7 @@ def rules_view(policy=None, strat=None):
     return {
         "summary": policy_mod.summary(p),
         "redlines": [{"title": t, "concretely": c, "why": w} for t, c, w in REDLINES],
-        "pacing": [{"what": a, "when": b, "note": c} for a, b, c in PACING],
+        "pacing": _pacing_rows(poll_seconds),
         "cost": dict(costs.describe(), **{
             # describe() 本身就是一份人话描述（含 note / 各率文字），原样带出去，
             # 页面直接念 —— 手册里不许再手写"0.1%"这类字面量。

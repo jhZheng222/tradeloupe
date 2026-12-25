@@ -4237,6 +4237,11 @@ async function polSubmit(kind){
         esc(obj.history.note) + '</span>' : '') +
       (obj.restart_required ? '<br><span class="note" style="margin:0">重启 python3 run.py 才生效。' +
         '</span>' : '');
+    // 参数改了，规则手册里那张参数表就旧了：缓存必须作废，
+    // 弹窗正开着就顺手重读一次（不然关掉再开还是老数字）。
+    RULES_CACHE = null;
+    const rm = q('rulesModal');
+    if(rm && !rm.hidden) rulesLoad();
     await policyLoad();
   }catch(e){
     if(msg) msg.textContent = '连不上本地后台，这次没保存（原来的设置没动）。';

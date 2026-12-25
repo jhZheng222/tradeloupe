@@ -485,8 +485,16 @@ class PortfolioPipeline:
         排队时就要拦。只看"持仓已用"的话，同一拍排 6 张单、每张都以为额度是空的，
         下一根开盘一成交就击穿上限 —— 用户看到的是"规则说 5%，账上 6%"。
         """
+        # 金额算式只能属于"这一单"：先把上一单的旧值抹掉，免得等额/全押这两条
+        # 不走 _plan_spend 的路径把别人的 breakdown 挂到自己头上（ZCode 复检 P1）。
+        self._last_spend = None
         if self.sizing != "risk":
-            return None                  # 等额/全押没有风险预算，也就没有这条额度
+            # 等额/全押没有组合风险额度要问，但"这一单买多少钱"仍要算出来给页面念，
+            # 所以照样过一遍 _plan_spend（它只记算式、不改账；坏价格/坏止损在那里
+            # 会返回不给算式的普通拦截，那两条是明确的例外，见 docs）。
+            if px is not None and pb is not None:
+                self._plan_spend(sym, px, pb)
+            return None
         reserve, plan_block = self._reserve_plan(sym, kind, px=px, pb=pb)
         if plan_block:
             # 这单按当前额度本来就下不了（可能被缩到 0、或低于最小下单额）：

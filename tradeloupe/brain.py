@@ -106,8 +106,10 @@ def _clean_diag(diag):
 
 # 落盘/落库前要摘掉的键：key、token、secret、密码这类。
 # 判断本身（enter / stop_distance / reason）不动 —— 用户要看的就是它。
-_SECRET_KEY = re.compile(r"(api[_-]?key|apikey|secret|token|password|passwd|"
-                         r"authorization|cookie|credential)", re.I)
+_SECRET_KEY = re.compile(r"(api[_-]?key|apikey|access[_-]?key|accesskey|"
+                         r"private[_-]?key|secret[_-]?key|secretkey|secret|token|"
+                         r"session[_-]?id|sessionid|password|passwd|authorization|"
+                         r"cookie|credential)", re.I)
 
 
 def _redact(obj, depth=0):
@@ -1065,7 +1067,11 @@ class Brain:
                      "enter": d.enter, "exit": d.exit,
                      "stop_distance": d.stop_distance,
                      "trailing_stop": d.trailing_stop,
-                     "reason": d.reason, "diag": _with_add(_clean_diag(d.diag), d.add),
+                     # diag 是大脑自己写的，可能顺手把 key 塞进去（"我用的是这把"）：
+                     # 落库前按同一套敏感键脱敏，口径是**脱敏优先**——库里不留明文，
+                     # 也不另存一份未脱敏的展示字段。
+                     "reason": d.reason,
+                     "diag": _with_add(_redact(_clean_diag(d.diag)), d.add),
                      "request_id": request_id_for(as_of)}
                     for sym, d in (decisions or {}).items()]
             for r in rejects or []:
