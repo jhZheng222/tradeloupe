@@ -677,7 +677,7 @@ body.can-cfg #brainCfg{display:inline-flex}
     <div class="topbar2">
       <span class="runtime"><span class="run-dot"></span><span id="runtimeLabel">已连接</span> <b id="runtime">—</b></span>
       <span class="capsule" id="capsule">等待第一拍…</span>
-      <span class="pill" id="vertag">v1.11 · 资金首屏</span>
+      <span class="pill" id="vertag">v1.13 · 止损同源</span>
       <button class="btn" id="brainCfg" title="配判断从哪来：内置 / 外部命令 / 推送式 / LLM">⚙ 大脑设置</button>
       <span id="gen" class="note" style="margin:0"></span>
       <span class="clocks">
@@ -1316,7 +1316,9 @@ function renderFlowStats(){
      s: B ? (bs.t + (B.latency_ms!=null ? " · " + B.latency_ms + " ms" : "") + (B.error ? " · " + B.error : ""))
           : ("当前 " + (current ? current.replace("USDT","/USDT") : "—"))},
     {k:"RISK · 风控/仓位", b: AC ? ("通过 " + (AC.signals - AC.blocks) + " · 拦下 " + AC.blocks) : "—",
-     s: d.risk_state==="blocked" ? "最近：拦下" : d.risk_state==="pass" ? "最近：通过" : "最近：无事可做"},
+     s: d.risk_state==="blocked" ? "最近：拦下"
+        : d.risk_state==="pass" ? "最近：通过"
+        : (d.has_position ? "最近：持仓中，不重复买" : "最近：无事可做")},
     {k:"EXEC · 执行", b: AC ? ("已平 " + (AC.realized_count != null ? AC.realized_count : AC.trades) +
         " 笔 · 持仓 " + holding.length + "/" + AC.max_positions) : "—",
      s: d.action || "—"}
@@ -1906,7 +1908,7 @@ function cardEquity(s, cur){
 function cardDistance(d){
   if(!d || d.close == null) return _insWrap("离关键线", "—", "", "这一拍还没有决策", true);
   const hasPos = !!d.has_position;
-  const key = hasPos ? d.exit_line : d.upper;
+  const key = lineInfo(d).key;          // 和焦点卡同一个来源：exit_line 没有就回落仓位 stop
   const keyName = hasPos ? "止损线" : "触发线";
   if(key == null) return _insWrap("离关键线", px2(d.close), "",
     hasPos ? "这套判断没给止损线，离场由大脑自己定" : "这一拍没有通道触发线，买不买听大脑的", true);
@@ -1926,7 +1928,7 @@ function cardDistance(d){
   const anch = x => (x < W*0.28 ? "start" : (x > W*0.72 ? "end" : "middle"));
   g += '<text x="'+xk.toFixed(1)+'" y="'+(yMid-16)+'" fill="#8b9aac" font-size="7.5" text-anchor="'+anch(xk)+'">'+keyName+'</text>';
   g += '<text x="'+xc.toFixed(1)+'" y="'+(yMid+23)+'" fill="'+col+'" font-size="8.5" text-anchor="'+anch(xc)+'">'+px2(d.close)+'</text>';
-  const gap = d.gap_pct;
+  const gap = (d.gap_pct != null) ? d.gap_pct : lineGapPct(d, key);
   const cap = hasPos
     ? "收盘 "+px2(d.close)+" · 止损线 "+px2(key)+" · 还差 "+Math.abs(gap==null?0:gap).toFixed(2)+"% 就止损"
     : (gap != null && gap < 0

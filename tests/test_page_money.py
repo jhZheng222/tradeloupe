@@ -1,4 +1,4 @@
-"""v1.11 页面契约：资金站 C 位 + 换大脑不穿帮。
+"""v1.11 起累积的页面契约：资金站 C 位 + 换大脑不穿帮。
 
 两件事钉死：
 ① 钱要在首屏（顶栏资金条），且所有数字只有一个来源 payload.account；
@@ -138,6 +138,22 @@ class NoBrokenRenderingTest(unittest.TestCase):
         """大脑入场时 diag 里没有 low10 —— 此时止损线要读仓位自己的 stop。"""
         html = page_html()
         self.assertRegex(html, r"d\.stop\s*!=\s*null")
+
+
+    def test_ticks_cards_share_one_line_source(self):
+        """同一页不许两个地方各算一条线：焦点卡说 1,462.33、旁边小卡说"没给止损线"。"""
+        html = page_html()
+        self.assertIn("lineInfo(d).key", html)
+        self.assertNotIn("hasPos ? d.exit_line : d.upper", html)
+        self.assertIn("lineGapPct(d, key)", html)
+
+    def test_risk_stat_never_says_idle_while_holding(self):
+        html = page_html()
+        self.assertIn("最近：持仓中，不重复买", html)
+
+    def test_version_pill_matches_current(self):
+        html = page_html()
+        self.assertIn('id="vertag">v1.13', html)
 
 
 if __name__ == "__main__":
