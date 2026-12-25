@@ -99,6 +99,14 @@ def _create_v2(conn):
           quote_volume REAL,
           PRIMARY KEY (symbol, interval, open_time)
         )""")
+    # 目标库要是已经有一张 v1.18 之前建的 8 列 klines_v2（没有量列），
+    # `CREATE TABLE IF NOT EXISTS` 什么也不做，下面那条 10 列 INSERT 会报
+    # "no such column: volume" —— 迁到一半死掉。所以这里补齐列（幂等）。
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(klines_v2)").fetchall()}
+    for name, typ in (("volume", "REAL"), ("quote_volume", "REAL")):
+        if name not in cols:
+            conn.execute("ALTER TABLE klines_v2 ADD COLUMN %s %s" % (name, typ))
+    conn.commit()
 
 
 def _per_symbol_counts(conn, table, interval=None):

@@ -98,7 +98,11 @@ def long_summary(bars, i):
         out["channel"]["low%d" % n] = _num(lo, 8)
         out["channel"]["to_high%d_pct" % n] = _pct(close, hi)
     for key, back in RET_BARS.items():
-        if _enough(i, back):
+        # 边界必须是 `i >= back`：i 是"当前这一根的索引"，回看 back 根要落在
+        # bars[i-back] 上，所以前面至少得有 back+1 根。写成 `_enough(i, back)`
+        # （= i+1 >= back）时 i=5、back=6 也会过，于是 `bars[-1]` 被当成
+        # "6 根之前"——整份列表的最后一根，未来数据就这么漏进来的。
+        if i >= back:
             out["return_pct"][key] = _pct(close, bars[i - back]["close"])
         else:
             out["return_pct"][key] = None
@@ -146,8 +150,9 @@ def tf_summary(bars, level=2):
         atr_series = indicators.atr(bars, 14)
         a = atr_series[i] if i < len(atr_series) else None
         out["atr_pct"] = _num(a / close * 100.0, 4) if (a is not None and close) else None
-        if _enough(i, 20):
-            out["chg20_pct"] = _pct(close, bars[i - 19]["close"])
+        if i >= 20:
+            # 20 根**间隔**：从 i-20 到 i 是 20 根；写成 i-19 只有 19 根，名字对不上数
+            out["chg20_pct"] = _pct(close, bars[i - 20]["close"])
         else:
             out["chg20_pct"] = None
     if level < 3:

@@ -242,14 +242,23 @@ def upsert_klines(conn, symbol, bars, interval=DEFAULT_INTERVAL):
     return conn.total_changes - before
 
 
-def bars(conn, symbol, interval=DEFAULT_INTERVAL):
-    """按时间正序取回，结构直接喂给撮合引擎。"""
-    if kline_table(conn) == "klines_v2":
-        # 读路径**绝不写库**：这里曾经调 ensure_v2_volume_columns（会 ALTER+commit），
-        # 在只读连接（mode=ro 看副本、页面重建）上会直接报错，热路径上也没必要。
-        # 没量列就按 NULL 读回来 —— 和"老表没有量"同一个口径，读的人不用分支。
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(klines_v2)").fetchall()}
-        has_vol = "volume" in cols and "quote_volume" in cols
+def bars(conn, symbol, interval=DEFAULT_INTERVAL, schema=None):
+    """按时间正序取回，结构直接喂给撮合引擎。
+
+    **纯读**：不改 schema、不 commit（老实现在这里调 ensure_v2_volume_columns，
+    在 `mode=ro` 副本上直接 "attempt to write a readonly database"，
+    在有未提交事务的连接上还会把别人的事务一起提交掉）。
+
+    `schema`：可选 (表名, 是否有量列)，由 `Store` 缓存后传进来，
+    省掉每次读都探测一遍表/列（24 标的三周期一拍是 72 次）。
+    老 v2 表没有量列时按 NULL 读回，和"老表没有量"同一口径；
+    补列是写路径的事（`ensure_v2_volume_columns` 在 Store 初始化 / upsert 里做）。
+    """
+    table, has_vol = schema if schema else (kline_table(conn), None)
+    if table == "klines_v2":
+        if has_vol is None:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(klines_v2)").fetchall()}
+            has_vol = "volume" in cols and "quote_volume" in cols
         vol_sel = "volume, quote_volume" if has_vol else "NULL AS volume, NULL AS quote_volume"
         rows = conn.execute(
             "SELECT open_time, open, high, low, close, close_time, " + vol_sel +
@@ -562,6 +571,9 @@ def brain_decision_map(conn, run_id):
         out[(r["bar_ts"], r["symbol"])] = {
             "bar_ts": r["bar_ts"], "symbol": r["symbol"],
             "enter": bool(r["enter"]), "exit": bool(r["exit"]),
+            # 加仓记号在落库时藏在 diag 的保留键里（页面不该看到它），
+            # 重放时把它提上来，免得"加仓"被读成"不动手"。
+            "add": bool(diag.get("__tl_add__")),
             "stop_distance": r["stop_distance"], "trailing_stop": r["trailing_stop"],
             "reason": r["reason"] or "", "diag": diag,
             "request_id": r["request_id"]}
@@ -597,11 +609,28 @@ class Store:
         self.path = path
         self.conn = connect(path)
         self.lock = threading.RLock()
+        self._schema = None
+        # 显式迁移路径：可写 Store 建起来时就把老 v2 表的量列补齐（幂等）。
+        # 放在这里而不是 `bars()` 里，是因为读 API 不能改 schema/提交事务。
+        ensure_v2_volume_columns(self.conn)
+
+    def kline_schema(self):
+        """(表名, 是否有量列)，缓存一份：表/列在一次进程生命周期里只会单向切换。"""
+        with self.lock:
+            if self._schema is None:
+                table = kline_table(self.conn)
+                has_vol = False
+                if table == "klines_v2":
+                    cols = {r[1] for r in
+                            self.conn.execute("PRAGMA table_info(klines_v2)").fetchall()}
+                    has_vol = "volume" in cols and "quote_volume" in cols
+                self._schema = (table, has_vol)
+            return self._schema
 
     # 读
     def bars(self, symbol, interval=DEFAULT_INTERVAL):
         with self.lock:
-            return bars(self.conn, symbol, interval)
+            return bars(self.conn, symbol, interval, schema=self.kline_schema())
 
     def last_open_time(self, symbol, interval=DEFAULT_INTERVAL):
         with self.lock:
@@ -655,7 +684,11 @@ class Store:
 
     def upsert_klines(self, symbol, rows, interval=DEFAULT_INTERVAL):
         with self.lock:
-            return upsert_klines(self.conn, symbol, rows, interval)
+            # 第一次往空 v2 表写数据会改变"用哪张表"的判断 —— 写完就作废缓存
+            try:
+                return upsert_klines(self.conn, symbol, rows, interval)
+            finally:
+                self._schema = None
 
     def record_trades(self, symbol, trades):
         with self.lock:

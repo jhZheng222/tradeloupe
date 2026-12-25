@@ -246,10 +246,14 @@ ZCode 复核指出 7 处漏掉的契约，**全部采纳**。本节优先级高�
 | `regime.state/text` | 制度开关的现成结论（trend_up/range/trend_down/high_vol），**不另算一套** | `unknown` |
 | `my_last.action/reason` | 上一拍**它自己**对这个标的的结论（买入/加仓/离场/不动手 + 理由 120 字） | `null` |
 | `recent_bars` | 最近 48 根 4h（收盘价窗口含 `volume`，老数据为 `null`） | — |
-| `context["1h"/"15m"]` | 上下文周期摘要：`close/bars/ma20/ma20_pct/atr_pct/chg20_pct/where` | `{"missing": true}` |
+| `context["1h"/"15m"]` | 上下文周期摘要：`close/bars/ma20/ma20_pct/atr_pct/chg20_pct/where/as_of_close_ts` | `{"missing": true}` |
 
 纪律：所有数字由 `tradeloupe/indicators.py` + `regime.py` 算（和回测、页面同一份代码），
 且**只用 `ts <= as_of` 的已收盘 K 线**。缺数据一律 `null` / `missing`，绝不用 0 或近似值填。
+
+上下文周期同样是"只到这一拍"：只取 `close_ts <= 这一拍 4h 根的 close_ts` 的 1h/15m 根
+（`as_of_close_ts` 因此永不越过该拍收盘）。库里存的是最新 400 根，直接喂摘要就会在
+回放/预热时拿"现在"冒充"当时"—— 这就是补丁3 修掉的那处未来泄漏。
 
 ### 9.2 账户块（`account`）
 
@@ -258,19 +262,26 @@ ZCode 复核指出 7 处漏掉的契约，**全部采纳**。本节优先级高�
 - `risk_limits`：`sizing, risk_pct, max_position_pct, max_total_exposure_pct, max_open_risk_pct,
   max_positions, max_adds, min_order_pct, open_risk, open_risk_held, open_risk_pending, open_risk_cap`
   —— 数字全部来自 `policy`，**不是让大脑算钱**，是让它知道"系统最多给这笔多少空间"。
-- `recent_trades`：最近 ≤5 笔已平仓（`symbol/entry_ts/entry_px/exit_ts/exit_px/net/reason/reason_text`）。
+- `recent_trades`：最近 ≤5 笔**真平仓**（`symbol/entry_ts/entry_px/exit_ts/exit_px/net/reason/reason_text`）。
   按 `exit_ts` 倒序，最多 5 笔。`net` 是**含费净额**（美元）：已扣两边手续费
   （`costs.FEE_RATE` 0.1%/边）与两边滑点（`costs.SLIPPAGE_RATE` 2bp/边），
   **等于页面上"已平仓"那一行的盈亏数字**；正数赚、负数亏，不是毛价差、不是收益率。
   字段名是 `net` 不是 `pnl`（老版文档写过 `pnl`，以此处为准）。
+  `reason == "open_at_end"` 的**期末伪成交不进来**：那是 `finish()` 为了算期末净值把
+  还没平的仓按最后收盘价强行结算记的一笔，不是"我平了仓"。混进来会让大脑以为自己
+  刚离场、下一拍接着想卖。
 
 ### 9.3 体积与截断
 
 - 目标：24 标的 ≤ 150 KB（`context.SIZE_TARGET`）；硬顶 200 KB（`SIZE_CAP`）。
+  默认形态（24 标的 × 48 根 4h + 1h/15m 摘要 + 成交量）实测 **129 KB**，
+  测试线卡在 **≤148 KB**（`tests/test_v118_patch3.py`），留 2 KB 余量给以后加字段。
 - 超顶依次降级，并写进 `ctx_truncated`：`recent_bars`（48→24）→ `context_tfs`
   （1h/15m 只留收盘 + 均线位置）→ `summaries`（拿掉长窗口摘要，只留价格/ATR/持仓/最近 K 线）。
 - `ctx_bytes` 每次都会带上，页面/日志可以直接显示"这一拍喂了多大"。
-- 实测（2026-12-25，生产库副本、10 标的、无量）：48 根窗口下约 6 KB/标的。
+- 省体积的具体做法：裸 K 线的 o/h/l/c 按 8 位、量按 4 位取整（浮点噪音
+  `20.200000000000003` 一根白占十来个字符，24 标的 × 48 根就是几 KB，
+  而且那是大脑根本不需要的精度）。
 
 ### 9.4 版本与账本
 

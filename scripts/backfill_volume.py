@@ -29,7 +29,6 @@ import argparse
 import os
 import sqlite3
 import sys
-from datetime import datetime
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -37,7 +36,6 @@ sys.path.insert(0, ROOT)
 from tradeloupe import datafeed                     # noqa: E402
 
 PROD_DB = os.path.join(ROOT, "data", "tradeloupe.db")
-PROD_SWITCH_OK_AT = datetime(2026, 12, 31, 20, 53)
 
 
 class GuardError(Exception):
@@ -48,13 +46,12 @@ def _real(p):
     return os.path.realpath(os.path.abspath(p))
 
 
-def check(dst, now=None):
-    now = now or datetime.now()
+def check(dst):
+    """只挡一件事：不许把回填写到生产库（回填永远只写副本，跟日期无关）。"""
     if not os.path.exists(dst):
         raise GuardError("目标库不存在：%s（先 cp 一份再来，本脚本不替你建库）" % dst)
     if _real(dst) == _real(PROD_DB):
-        raise GuardError("--dst 是生产库：回填只在副本上做（12-31 %s 之后也一样，"
-                         "回填永远只写副本）" % PROD_SWITCH_OK_AT.strftime("%H:%M"))
+        raise GuardError("--dst 是生产库：回填只在副本上做（回填永远只写副本）")
 
 
 def missing_symbols(conn, interval="4h"):
@@ -67,15 +64,21 @@ def missing_symbols(conn, interval="4h"):
 
 def backfill(conn, symbol, interval="4h", get_json=None, log=print,
              dry_run=False, page_limit=1000):
-    """把一个标的的空 volume 行补上。返回 {"updated", "fetched", "failed"}。"""
+    """把一个标的的空 volume 行补上。
+
+    返回 {"updated", "candidates", "fetched", "failed"}：
+    - `updated` 是**真正写进库的行数**（`conn.total_changes` 差值），不是 API 给了几行；
+      重复跑第二次就是 0 —— 否则"回补了 8682 行"这种数字会一直不变，看着像没生效。
+    - `candidates` 是这一轮有量、够格补的行数（dry-run 时等于 updated 的预计值）。
+    """
     row = conn.execute(
         "SELECT MIN(open_time), MAX(open_time) FROM klines_v2"
         " WHERE symbol=? AND interval=?", (symbol, interval)).fetchone()
     if not row or row[0] is None:
-        return {"updated": 0, "fetched": 0, "failed": 0}
+        return {"updated": 0, "candidates": 0, "fetched": 0, "failed": 0}
     start, end = int(row[0]), int(row[1])
     step = datafeed.INTERVAL_MS.get(interval, datafeed.INTERVAL_MS["4h"])
-    updated = fetched = failed = 0
+    updated = candidates = fetched = failed = 0
     cursor = start
     while cursor <= end:
         try:
@@ -91,18 +94,23 @@ def backfill(conn, symbol, interval="4h", get_json=None, log=print,
         fetched += len(page)
         rows = [(b.get("volume"), b.get("quote_volume"), b["ts"]) for b in page
                 if b.get("volume") is not None]
+        candidates += len(rows)
         if rows and not dry_run:
+            before = conn.total_changes
             conn.executemany(
                 "UPDATE klines_v2 SET volume=?, quote_volume=? "
                 "WHERE symbol=? AND interval=? AND open_time=? AND volume IS NULL",
                 [(v, q, symbol, interval, ts) for v, q, ts in rows])
             conn.commit()
-        updated += len(rows)
+            updated += conn.total_changes - before
         last = page[-1]["ts"]
         if last <= cursor:                          # 没往前走就停，防死循环
             break
         cursor = last + step
-    return {"updated": updated, "fetched": fetched, "failed": failed}
+    if dry_run:
+        updated = candidates                       # 演练：报"能补多少"，但一行没写
+    return {"updated": updated, "candidates": candidates,
+            "fetched": fetched, "failed": failed}
 
 
 def main(argv=None):
@@ -128,8 +136,8 @@ def main(argv=None):
         try:
             conn.execute("SELECT volume FROM klines_v2 LIMIT 1")
         except sqlite3.OperationalError:
-            print("这张表还没有 volume 列：先跑一次新代码让它 ALTER，或重新迁移",
-                  file=sys.stderr)
+            print("这张表还没有 volume 列：先在副本上跑一次新代码（Store 初始化会补列），"
+                  "或重新迁移", file=sys.stderr)
             return 2
         if args.symbols.strip():
             syms = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
@@ -145,11 +153,14 @@ def main(argv=None):
             got = backfill(conn, sym, interval=args.interval, log=log,
                            dry_run=args.dry_run)
             total += got["updated"]
-            log("  %s：抓到 %d 根，可补 %d 根，失败 %d 页"
-                % (sym, got["fetched"], got["updated"], got["failed"]))
+            log("  %s：抓到 %d 根，有量 %d 根，%s %d 行，失败 %d 页"
+                % (sym, got["fetched"], got["candidates"],
+                   "预计可补" if args.dry_run else "实际写入", got["updated"],
+                   got["failed"]))
         left = missing_symbols(conn, args.interval)
-        log("完成：更新 %d 行；仍缺量的标的 %d 个%s"
-            % (total, len(left), ("：" + ", ".join(s for s, _ in left)) if left else ""))
+        log("完成：%s %d 行；仍缺量的标的 %d 个%s"
+            % ("预计可补" if args.dry_run else "实际写入", total, len(left),
+               ("：" + ", ".join(s for s, _ in left)) if left else ""))
         return 0
     finally:
         conn.close()

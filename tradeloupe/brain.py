@@ -192,17 +192,30 @@ def build_context(as_of, bars_by_symbol, positions=None, account=None,
                           "entry_ts": pos["entry_ts"],
                           "stop": pos.get("stop")} if pos else None),
             "stop_line": pos.get("stop") if pos else None,
-            "recent_bars": [{"ts": x["ts"], "open": x["open"], "high": x["high"],
-                             "low": x["low"], "close": x["close"],
-                             "volume": x.get("volume")} for x in tail],
+            # 裸 K 线一律按"人看得懂的位数"取整：浮点噪音（20.200000000000003）
+            # 白占体积，24 标的 × 48 根能吃掉好几 KB —— 而且是大脑根本不需要的精度。
+            "recent_bars": [{"ts": x["ts"], "open": context._num(x["open"], 8),
+                             "high": context._num(x["high"], 8),
+                             "low": context._num(x["low"], 8),
+                             "close": context._num(x["close"], 8),
+                             "volume": context._num(x.get("volume"), 4)} for x in tail],
         })
         if tfs:
+            # 上下文周期必须按**这一拍**截断：库里的 1h/15m 是最新那 400 根，
+            # 直接交给摘要等于每一拍都拿"现在"冒充"当时"——回放/预热时严重泄漏未来。
+            # 截止线用决策根的 close_ts（as_of + timeframe - 1ms），
+            # 只留收盘不晚于它的上下文根。
+            cut = b.get("close_ts")
+            if cut is None:
+                cut = as_of
             per = {}
             for tf in tfs:
-                sub = (context_bars.get(sym) or {}).get(tf)
+                rows = (context_bars.get(sym) or {}).get(tf)
+                sub = [x for x in (rows or [])
+                       if x.get("close_ts") is not None and x["close_ts"] <= cut]
                 if not sub:
                     # 缺数据就说缺，不拿 4h 的数冒充 1h —— 那比不给更糟
-                    per[tf] = {"missing": True, "note": "这个周期还没有数据（等切到 klines_v2）"}
+                    per[tf] = {"missing": True, "note": "这个周期在 as_of 之前还没有收盘数据（或还没切到 klines_v2）"}
                     continue
                 s = context.tf_summary(sub, level=1)   # 默认给全档；体积超了由 pack 降级
                 if s:
@@ -1024,7 +1037,7 @@ class BrainSession:
             if prev is not None and prev[0] >= bar_ts:
                 continue
             action = ("离场" if row.get("exit") else
-                      ("加仓" if row.get("add") else
+                      ("加仓" if (_split_add(row.get("diag"))[1] or row.get("add")) else
                        ("买入" if row.get("enter") else "不动手")))
             out[sym] = (bar_ts, {"action": action,
                                  "reason": row.get("reason") or ""})
