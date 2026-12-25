@@ -1636,7 +1636,7 @@ function renderFocus(){
   if(lineV != null && d.close){
     const span = 0.05;
     const posPx = clamp(50 + ((d.close-lineV)/lineV)/span*50, 6, 94);
-    const lb = has ? "离场线" : "触发线";
+    const lb = has ? (LI.kind==="channel" ? "离场线" : "止损线") : "触发线";
     gauge = `<div class="gauge">
       <div class="track"></div>
       <div class="line" style="left:50%"></div>
@@ -1691,8 +1691,9 @@ function renderFocus(){
           : "没有买入，所以不计浮动盈亏"}</div></div>
       <div class="fcell"><div class="k">风控</div>
         <div class="v ${d.risk_state==='blocked'?'down':(d.risk_state==='pass'?'up':'')}">${
-          d.risk_state==="blocked"?"拦下":(d.risk_state==="pass"?"通过":"无事可做")}</div>
-        <div class="sub">${esc(d.risk_note || (d.risk_state==="pass" ? "两条规则都没拦" : "这根没有买入信号"))}</div></div>
+          d.risk_state==="blocked"?"拦下":(d.risk_state==="pass"?"通过":(has?"持仓中":"无事可做"))}</div>
+        <div class="sub">${esc(d.risk_note || (d.risk_state==="pass" ? "两条规则都没拦"
+          : (has ? "已经在持仓里，这根不重复买入" : "这根没有买入信号")))}</div></div>
       <div class="fcell"><div class="k">净值 / 累计</div>
         <div class="v">${Math.round(s.metrics.final).toLocaleString()}</div>
         <div class="sub ${cls(s.metrics.total_return)}">${fmtSigned(s.metrics.total_return)} · 回撤 ${fmtPct(s.metrics.max_dd)}</div></div>

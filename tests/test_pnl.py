@@ -310,5 +310,32 @@ class PageHasPnlUiTest(unittest.TestCase):
         self.assertIn("已平 ", html)
 
 
+class DecisionStopTest(unittest.TestCase):
+    """换大脑之后，"这根有没有止损线"必须和持仓表是同一个来源。
+
+    原来 last_decision 只有 exit_line（Donchian 的 low10），大脑入场时是 null，
+    于是焦点卡说"这套判断没给止损线"，而同一屏持仓表却写着 stop 1,462.33 —— 自相矛盾。
+    """
+
+    def test_last_decision_carries_position_stop(self):
+        bars = mk_bars([50, 51, 52])           # 第 1 根收盘买、第 2 根开盘成交，第 2 根即最后一根
+        with mock.patch.object(snapshot.strategies, "load", lambda name: Timed()):
+            s = snapshot.build_symbol(bars, "timed", symbol="B")
+        d = s["last_decision"]
+        self.assertTrue(d["has_position"])
+        self.assertIsNone(d["exit_line"], "这套策略没有通道线，exit_line 就该是 None")
+        self.assertIsNotNone(d["stop"], "有仓位就必须把仓位自己的止损价交出来")
+        self.assertGreater(d["stop"], 0)
+        self.assertLess(d["stop"], d["entry_px"], "止损价必须在成本价下方（只做多）")
+
+    def test_flat_decision_has_no_stop(self):
+        bars = mk_bars([50, 51, 52, 53, 54, 55])   # 第 4 根给离场信号，下一根开盘卖掉
+        with mock.patch.object(snapshot.strategies, "load", lambda name: Timed()):
+            s = snapshot.build_symbol(bars, "timed", symbol="A")
+        d = s["last_decision"]
+        self.assertFalse(d["has_position"])
+        self.assertIsNone(d["stop"], "空仓时不该凭空给一个止损价")
+
+
 if __name__ == "__main__":
     unittest.main()

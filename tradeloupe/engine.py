@@ -166,6 +166,9 @@ def run(bars, strat, initial=10_000.0, symbol=None):
             "slippage": pos["qty"] * (pos["entry_px"] - pos["entry_raw"])
                         + pos["qty"] * (last["close"] - costs.sell_fill(last["close"])),
             "upper": pos.get("upper"), "atr": pos.get("atr"),
+            # 这笔只是"按收盘估值"，不是成交；但止损价要带上 ——
+            # 页面和扫描行靠它说"这根有没有止损线"，丢了就会说成"没给止损线"。
+            "stop": pos.get("stop"),
         })
         open_at_end = True
         equity_curve[-1]["equity"] = cash

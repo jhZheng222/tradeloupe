@@ -128,5 +128,17 @@ class NoBrokenRenderingTest(unittest.TestCase):
                            style.index("@media (max-width:1000px)"))
 
 
+    def test_focus_risk_cell_never_says_idle_while_holding(self):
+        """持仓中还写"无事可做 / 这根没有买入信号"是穿帮：这一拍本来就不该再买。"""
+        html = page_html()
+        self.assertIn('(has?"持仓中":"无事可做")', html)
+        self.assertIn("已经在持仓里，这根不重复买入", html)
+
+    def test_position_line_falls_back_to_position_stop(self):
+        """大脑入场时 diag 里没有 low10 —— 此时止损线要读仓位自己的 stop。"""
+        html = page_html()
+        self.assertRegex(html, r"d\.stop\s*!=\s*null")
+
+
 if __name__ == "__main__":
     unittest.main()

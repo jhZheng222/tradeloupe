@@ -167,6 +167,10 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
             "gap_pct": decision.diag.get("gap_pct"), "signal": decision.enter,
             "reason": decision.reason, "diag": decision.diag,
             "exit_line": decision.diag.get("low10"),
+            # 换成大脑/外部命令时 diag 里没有 low10，但仓位本身有 stop
+            # （入场时用大脑给的 stop_distance 定下的价）。两处都读不到才算真没线，
+            # 否则页面「止损线」和持仓表会自相矛盾。
+            "stop": (open_trade.get("stop") if open_trade else None),
             "data_ok": gap_free(bars),
             "risk_state": risk_state, "risk_pass": risk_state == "pass",
             "risk_code": risk_code, "risk_note": risk_note,

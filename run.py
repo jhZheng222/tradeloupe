@@ -346,6 +346,8 @@ class Runner:
             close = d.get("close")
             upper = d.get("upper")
             exit_line = d.get("exit_line")
+            if exit_line is None:
+                exit_line = d.get("stop")      # 大脑入场时定的止损价，和持仓表同源
             gap = d.get("gap_pct")
             # 关键线不是永远有：换成大脑（brain_echo / LLM / 外部命令）时，
             # 通道的 upper / low10 是 null，硬拼就会出现"看离场线 —""冲过触发线 —"。
