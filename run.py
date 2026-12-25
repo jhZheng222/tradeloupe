@@ -64,6 +64,22 @@ RETRY_AFTER_S = 120
 HOLD_FOR_DATA_S = 180
 
 
+def block_line(d):
+    """一条"被拦下"的日志。原因只认账户视角那一拍给的 risk_note/risk_code。
+
+    以前这条读的是单标的回测的持仓状态，于是账户里明明没 LTC，日志却写
+    "账户里已经有这笔仓位" —— 说人话的前提是先说真话。
+    """
+    return f"被拦下：{d.get('risk_note') or d.get('risk_code') or '风控没放行'}"
+
+
+def pass_line(d):
+    """一条"通过"的日志：空仓买入和持仓加仓是两件事，别写成同一句。"""
+    if d.get("has_position") and d.get("add"):
+        return "持仓中、加仓条件成立 → 下一根开盘加仓"
+    return "空仓、止损距离有值 → 通过，下一根开盘成交"
+
+
 def now_ms():
     return int(time.time() * 1000)
 
@@ -434,12 +450,10 @@ class Runner:
                 self._push_event("signal", sym, text,
                                  {"close": close, "upper": upper, "gap": d.get("gap_pct")})
             if d.get("risk_state") == "pass":
-                self._push_event("pass", sym,
-                                 "空仓、止损距离有值 → 通过，下一根开盘成交",
+                self._push_event("pass", sym, pass_line(d),
                                  {"action": d.get("action")})
             elif d.get("risk_state") == "blocked":
-                self._push_event("block", sym,
-                                 f"被拦下：{d.get('risk_note') or d.get('risk_code')}",
+                self._push_event("block", sym, block_line(d),
                                  {"code": d.get("risk_code")})
         if not per:
             self._push_event("error", "", "这一拍没有可用数据（还在补历史行情？）", {"inserted": inserted})

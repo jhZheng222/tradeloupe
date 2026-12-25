@@ -45,7 +45,7 @@ def gap_free(bars, step_ms=4 * 3600 * 1000):
 
 
 def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol="", res=None,
-                 sizing=None):
+                 sizing=None, live_eval=None):
     strat = strategies.load(strategy_name)
     if res is None:                 # 允许复用外部已经算过的回测结果，避免同一份数据跑两遍
         res = engine.run(bars, strat, initial)
@@ -159,6 +159,51 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
         "l": round(b["low"], 2), "c": round(b["close"], 2),
     } for b in bars[-96:]]
 
+    last_decision = {
+        "bar_ts": last["ts"], "close": last["close"],
+        "upper": decision.diag.get("upper"), "atr": decision.diag.get("atr"),
+        "gap_pct": decision.diag.get("gap_pct"), "signal": decision.enter,
+        "reason": decision.reason, "diag": decision.diag,
+        "exit_line": decision.diag.get("low10"),
+        # 换成大脑/外部命令时 diag 里没有 low10，但仓位本身有 stop
+        # （入场时用大脑给的 stop_distance 定下的价）。两处都读不到才算真没线，
+        # 否则页面「止损线」和持仓表会自相矛盾。
+        "stop": (open_trade.get("stop") if open_trade else None),
+        "data_ok": gap_free(bars),
+        "risk_state": risk_state, "risk_pass": risk_state == "pass",
+        "risk_code": risk_code, "risk_note": risk_note,
+        "risk_rules": [dict(r) for r in engine.SCREEN_RULES],
+        "risk_limits": engine.SCREEN_LIMITS,
+        "has_position": has_pos, "entry_px": entry_px, "unrealized_pct": unreal,
+        "action": action,
+    }
+    if live_eval:
+        # 账户视角说了算：页面第 1–4 步和日志事件都读这里。
+        # 单标的那本账（各 10,000 的平行宇宙）只留 metrics/equity/trades/tape ——
+        # 它的"持仓"是它自己的，不代表账户里真有，拿它写"已经有这笔仓位"就是谎话。
+        last_decision.update({
+            "bar_ts": live_eval.get("bar_ts"),
+            "close": live_eval.get("close"),
+            "signal": live_eval.get("signal"),
+            "add": live_eval.get("add"),
+            "reason": live_eval.get("reason") or decision.reason,
+            "upper": live_eval.get("upper"),
+            "atr": live_eval.get("atr"),
+            "gap_pct": live_eval.get("gap_pct"),
+            "risk_state": live_eval.get("risk_state"),
+            "risk_pass": live_eval.get("risk_state") == "pass",
+            "risk_code": live_eval.get("risk_code"),
+            "risk_note": live_eval.get("risk_note"),
+            "has_position": live_eval.get("has_position"),
+            "entry_px": live_eval.get("entry_px") if live_eval.get("has_position")
+                        else 0.0,
+            "unrealized_pct": (live_eval.get("unrealized_pct")
+                               if live_eval.get("has_position") else 0.0),
+            "stop": live_eval.get("stop"),
+            "action": live_eval.get("action"),
+            "source": "account",
+        })
+
     return {
         "metrics": {
             "initial": m["initial"], "final": m["final"], "total_return": m["total_return"],
@@ -168,24 +213,7 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
             "fees_total": m["fees_total"], "days": m["days"], "exposure": m["exposure"],
         },
         "equity": equity, "bench": bench, "drawdown": dd, "trades": trades,
-        "last_decision": {
-            "bar_ts": last["ts"], "close": last["close"],
-            "upper": decision.diag.get("upper"), "atr": decision.diag.get("atr"),
-            "gap_pct": decision.diag.get("gap_pct"), "signal": decision.enter,
-            "reason": decision.reason, "diag": decision.diag,
-            "exit_line": decision.diag.get("low10"),
-            # 换成大脑/外部命令时 diag 里没有 low10，但仓位本身有 stop
-            # （入场时用大脑给的 stop_distance 定下的价）。两处都读不到才算真没线，
-            # 否则页面「止损线」和持仓表会自相矛盾。
-            "stop": (open_trade.get("stop") if open_trade else None),
-            "data_ok": gap_free(bars),
-            "risk_state": risk_state, "risk_pass": risk_state == "pass",
-            "risk_code": risk_code, "risk_note": risk_note,
-            "risk_rules": [dict(r) for r in engine.SCREEN_RULES],
-            "risk_limits": engine.SCREEN_LIMITS,
-            "has_position": has_pos, "entry_px": entry_px, "unrealized_pct": unreal,
-            "action": action,
-        },
+        "last_decision": last_decision,
         "recent_bars": recent_bars,
         "empty_day": empty_day,
         "tape": tape_data,
@@ -301,6 +329,61 @@ def _pnl_closed(t):
     }
 
 
+def eval_rows(acc, open_rows):
+    """把引擎给的 last_eval（带 Decision 对象）翻成页面能直接读的纯数据。
+
+    这是"账户视角的最后一拍"的**唯一**出口：页面的第 1–4 步与 run.py 的
+    signal/pass/block 日志事件都读它，所以"账户里有没有这个仓"只由账户持仓行说话，
+    单标的回测的持仓状态一律不进这里。引擎只给 Decision 对象，纯数据在这里成形。
+    """
+    pos_by_sym = {r.get("symbol"): r for r in (open_rows or [])}
+    last_eval = {}
+    for sym, e in ((acc or {}).get("last_eval") or {}).items():
+        d = e.get("decision")
+        held = bool(e.get("held"))
+        has_sig = bool(getattr(d, "enter", False) or getattr(d, "add", False))
+        diag = getattr(d, "diag", None) or {}
+        row = pos_by_sym.get(sym)
+        outcome = e.get("outcome") or "idle"
+        if outcome == "blocked":
+            state = "blocked"
+        elif not has_sig:
+            # 没想买卖的那一拍是 idle：screen() 对这种拍也回 ok=False（code 为空），
+            # 混成 blocked 就会让页面把"没想动手"写成"被拦下"。
+            state = "idle"
+        elif e.get("ok") or e.get("addable"):
+            state = "pass"
+        else:
+            state = "blocked"
+        if outcome == "pending_buy":
+            action = "下一根开盘买入"
+        elif outcome == "pending_add":
+            action = "下一根开盘加仓"
+        elif state == "blocked":
+            action = "不动手（被风控拦下）"
+        elif held:
+            action = "继续持有，不动"
+        else:
+            action = "不动手"
+        last_eval[sym] = {
+            "bar_ts": e.get("ts"), "close": e.get("close"),
+            "signal": has_sig, "add": bool(getattr(d, "add", False)),
+            "has_position": held, "outcome": outcome,
+            "risk_state": state,
+            "risk_code": None if state == "pass" else e.get("block_code"),
+            "risk_note": None if state == "pass" else e.get("block_text"),
+            "reason": getattr(d, "reason", ""),
+            "upper": diag.get("upper"), "atr": diag.get("atr"),
+            "gap_pct": diag.get("gap_pct"),
+            # 止损线：持仓看账户这一行；空仓时看策略这一拍想把线放哪
+            "stop": (row.get("stop") if row else getattr(d, "trailing_stop", None)),
+            "entry_px": (row.get("entry_px") if row else None),
+            "unrealized_pct": (row.get("unrealized_pct") if row else 0.0),
+            "action": action,
+        }
+    return last_eval
+
+
 def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_000.0,
                   sizing=None, order=None, ledger=None, policy=None):
     """账户级：一个账户、一笔现金、多标的共享。这是页面默认要展示的那本账。
@@ -373,6 +456,7 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
                 if row.get("qty") else 0.0)
         row["risk_amount"] = round(max(0.0, risk), 2)
         row["locked_profit"] = round(max(0.0, -risk), 2)
+    last_eval = eval_rows(acc, open_rows)
     unreal_pct = (unrealized_pnl / positions_cost) if positions_cost else 0.0
     cash_now = last.get("cash") or 0.0
     # 净值（此刻）= 现金 + 持仓按最新收盘估值。和 final 差的就是"真卖掉才付"的
@@ -453,6 +537,7 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
         "recent_trades": recent_trades,
         "recent_entries": recent_entries,
         "last_entry": last_entry,
+        "last_eval": last_eval,
     }
 
 
@@ -501,12 +586,16 @@ def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
         for sym, bars in bars_by_symbol.items():
             if bars:
                 runs[(name, sym)] = engine.run(bars, strat_name, initial, symbol=sym)
+    # 账户视角的最后一拍：页面的"第 1–4 步"和日志事件只认它。
+    # 单标的回测只提供曲线与成交明细，它的持仓状态不许再冒充账户持仓。
+    eval_by_sym = ((accounts.get(strategy_name) or {}).get("last_eval") or {})
     symbols = {}
     for sym, bars in bars_by_symbol.items():
         if not bars:
             continue
         symbols[sym] = build_symbol(bars, strategy_name, initial, sym,
-                                    runs.get((strategy_name, sym)), sizing=sizing)
+                                    runs.get((strategy_name, sym)), sizing=sizing,
+                                    live_eval=eval_by_sym.get(sym))
 
     # 制度开关：每个标的按它自己的已收盘日线判，一天只变一次。
     # 之前这里只算 BTC 一份、页面也只显示 BTC，但账本实际是按标的自己跑的 ——

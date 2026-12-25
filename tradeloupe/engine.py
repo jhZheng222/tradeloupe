@@ -354,6 +354,10 @@ class PortfolioPipeline:
         self.pending_buy, self.pending_sell = {}, {}
         self.trades, self.equity, self.entries = [], [], []
         self.signals, self.blocks = [], []
+        # 每个标的"账户视角的最后一拍判断"：页面第 1–4 步与日志事件只许读它。
+        # 以前那几处读的是单标的独立回测（各 10,000 的平行宇宙），于是账户里没买
+        # 的标的会说"已经有这笔仓位" —— 账户对、日志错，用户一眼就看出来。
+        self.last_eval = {}
         self.scanned = self.scanned_ready = 0
         self.seq = 0                        # 事件序号（给信号发身份证用）
 
@@ -368,6 +372,21 @@ class PortfolioPipeline:
                        reason, reason_text, px_raw)
         self.trades.append(t)
         return t
+
+    def _mark_eval(self, sym, outcome, code=None, text=None):
+        """补/改这个标的最后一拍的结局（第 4 步排单之后才知道的那些）。"""
+        ev = self.last_eval.get(sym)
+        if not ev:
+            return
+        ev["outcome"] = outcome
+        if code is not None:
+            ev["block_code"] = code
+        if text is not None:
+            ev["block_text"] = text
+        if outcome == "pending_buy":
+            ev["ok"] = True
+            ev["block_code"] = None
+            ev["block_text"] = None
 
     def _signal(self, **kw):
         self.seq += 1
@@ -741,6 +760,19 @@ class PortfolioPipeline:
                     ev["blocks"].append(blk)
             if held and d.exit:
                 self.pending_sell[s] = {"code": "strategy_exit", "text": d.reason}
+            # 把"这一拍这个标的在账户视角下被怎么判的"记下来（页面/日志的唯一来源）。
+            # 第 4 步排单之后还会补真实结局（排上了 / 被别人抢了钱）。
+            self.last_eval[s] = {
+                "ts": b["ts"], "close": b["close"], "decision": d, "held": held,
+                "ok": bool(ok), "addable": bool(addable),
+                "block_code": block_code or None,
+                "block_text": (add_text if (held and add_text) else block_text) or None,
+                # 没有买卖信号的那一拍是 idle，不是 blocked ——
+                # screen() 对"这根没出信号"也回 ok=False（code 为空），
+                # 混成 blocked 会让页面把"没想买卖"写成"被拦下"。
+                "outcome": ("pending_add" if addable
+                            else ("blocked" if ((d.enter or d.add) and not ok) else "idle")),
+            }
             if ok:
                 wanted.append({"symbol": s, "stop_distance": d.stop_distance,
                                "diag": d.diag,
@@ -758,6 +790,8 @@ class PortfolioPipeline:
             if w["symbol"] in self.pending_buy:
                 # 上一拍已经给这个标的排了单，这一拍又出同向信号 —— 不重复下单，
                 # 但必须留一条结局，否则"信号数 == 成交数 + 没成交数"就对不上
+                self._mark_eval(w["symbol"], "blocked", "duplicate",
+                                PIPELINE_BLOCK_TEXT["duplicate"])
                 blk = {"signal_id": w["signal_id"], "signal_ts": w["signal_ts"],
                        "symbol": w["symbol"], "code": "duplicate",
                        "text": PIPELINE_BLOCK_TEXT["duplicate"]}
@@ -769,12 +803,15 @@ class PortfolioPipeline:
             room = ((len(self.pos) + len(self.pending_buy)) < self.max_positions
                     and (self.sizing == "risk" or self.cash >= self.budget * 0.5))
             if not room:
+                self._mark_eval(w["symbol"], "blocked", "slot_taken",
+                                SLOT_BLOCK_TEXT.format(n=len(wanted)))
                 blk = {"signal_id": w["signal_id"], "signal_ts": w["signal_ts"],
                        "symbol": w["symbol"], "code": "slot_taken",
                        "text": SLOT_BLOCK_TEXT.format(n=len(wanted))}
                 self.blocks.append(blk)
                 ev["blocks"].append(blk)
                 continue
+            self._mark_eval(w["symbol"], "pending_buy", None, None)
             self.pending_buy[w["symbol"]] = w
 
         # 5) 记一条账户净值（现金 + 全部持仓按本拍收盘估值）
@@ -810,6 +847,7 @@ class PortfolioPipeline:
                                 "code": "pending_at_end",
                                 "text": PIPELINE_BLOCK_TEXT["pending_at_end"]})
         self.pending_add.clear()
+        last_eval = {s: dict(e) for s, e in self.last_eval.items()}
         open_positions = [{k: p.get(k) for k in
                            ("symbol", "strategy", "qty", "entry_px", "entry_raw",
                             "entry_ts", "entry_fee", "stop", "signal_id")}
@@ -865,6 +903,7 @@ class PortfolioPipeline:
                             "symbols": self.syms, "sizing": self.sizing,
                             "budget": self.budget, "max_positions": self.max_positions,
                             "adds": self.adds_log,
+                            "last_eval": last_eval,
                             "open": open_positions},
                 "by_symbol": by_symbol}
 
