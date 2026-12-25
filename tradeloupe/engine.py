@@ -395,10 +395,30 @@ class PortfolioPipeline:
         held_notional = (held["qty"] * px) if held else 0.0
         room_pos = max(0.0, cap - held_notional)
         room_total = max(0.0, eq * pol["max_exposure"] - self._last_expo)
-        spend = min(want, room_pos, room_total, self.cash)
+
+        # 加仓要算"这个标的累计还敢亏多少"，不能把 1% 预算再发一遍：
+        # 加完若止损被打到，总亏损 = 总数量 ×（新成本 − 止损），必须仍然 ≤ 净值 × risk_pct。
+        # 等价于 qty2 ≤ (eq×risk − qty×(entry−stop)) / (px − stop)；
+        # 旧仓已经赚到止损在成本之上时这一项为负，自然放行更多。
+        room_risk = None
+        used_risk = 0.0
+        if held and pb.get("add"):
+            stop = held["stop"]
+            used_risk = held["qty"] * (held["entry_px"] - stop)
+            budget = eq * pol["risk"]
+            if px <= stop:                    # 加仓价已在止损线下：加了立刻就得走
+                return 0.0, note, ("加仓价 %.2f 已经在止损 %.2f 下面，这一笔加了就要止损"
+                                   % (px, stop)), stop_dist
+            room_risk = max(0.0, budget - used_risk) / (px - stop) * px
+
+        spend = min([x for x in (want, room_pos, room_total, room_risk, self.cash)
+                     if x is not None])
         floor = eq * pol["min_order"]
         if spend < floor:
-            if want >= floor and (room_pos <= floor or room_total <= floor):
+            if room_risk is not None and room_risk <= floor and want >= floor:
+                text = ("加这笔会让止损总亏超过预算（限额 %.2f 元，这个标的已经用掉 %.2f 元），"
+                        "只能加到 %.2f 元的仓位" % (eq * pol["risk"], used_risk, room_risk))
+            elif want >= floor and (room_pos <= floor or room_total <= floor):
                 text = ("这个标的已经到上限（单仓 %g%% / 总敞口 %g%%，现金至少留 %g%%），"
                         "再买就破规则了" % (pol["max_position"] * 100,
                                           pol["max_exposure"] * 100,
@@ -615,7 +635,8 @@ class PortfolioPipeline:
                     # 加仓单排进下一拍开盘；信号同样落库（成交后由 fills 标 filled）
                     self.pending_add[s] = {"stop_distance": d.stop_distance, "diag": d.diag,
                                            "strategy": getattr(self.strats[s], "name", None),
-                                           "signal_id": sig["id"], "signal_ts": b["ts"]}
+                                           "signal_id": sig["id"], "signal_ts": b["ts"],
+                                           "add": True}
                 elif not ok:
                     blk = {"signal_id": sig["id"], "signal_ts": b["ts"], "symbol": s,
                            "code": block_code or "already_in_position",

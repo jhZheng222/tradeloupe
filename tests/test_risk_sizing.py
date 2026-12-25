@@ -144,6 +144,9 @@ class _AddWhileLosing(Scripted):
         return Decision(reason="等", diag={"upper": None, "atr": 0.5})
 
 
+BaseAdd = _AddThenStop
+
+
 class AddPositionTest(unittest.TestCase):
     def test_add_needs_profit_and_stop_above_entry(self):
         prices = [100.0, 100.0, 101.0, 102.0, 103.0, 104.0, 105.0]
@@ -160,6 +163,40 @@ class AddPositionTest(unittest.TestCase):
         for p in acc["open"]:
             self.assertGreater(p["adds"], 0)
             self.assertNotAlmostEqual(p["entry_px"], 0.0)
+
+    def test_add_shrinks_to_keep_total_risk_within_budget(self):
+        """加仓不是"再发一份 1% 预算"：加完若止损被打到，总亏损仍要 ≤ 净值 × risk_pct。
+
+        反例（leader seq 351）：入场止损 10%，涨 30% 后止损抬到成本，单仓上限还剩 7% 净值余量 ——
+        若按余量加，止损打到会亏 7%×30% ≈ 2.1% 净值。严格版按预算反推，只给约 434 元。
+        """
+        class Raise(BaseAdd):
+            def on_bar(self, bars, i, has_position, cache):
+                if i == 0:
+                    return Decision(enter=True, stop_distance=10.0, reason="开仓",
+                                    diag={"upper": None, "atr": 0.5})
+                if has_position and i == 3:
+                    # 止损刚刚抬到成本价之上（护栏的最低门槛），价格已经涨到 130：
+                    # 这时加一笔就等于"在离止损 30 元的地方买"，最容易被预算卡住
+                    return Decision(enter=True, stop_distance=10.0,
+                                    trailing_stop=100.05,
+                                    reason="加仓", diag={"upper": None, "atr": 0.5})
+                return Decision(reason="等", diag={"upper": None, "atr": 0.5})
+
+        prices = [100.0, 100.0, 100.0, 130.0, 130.0, 130.0]
+        res = engine.run_portfolio({"AAAUSDT": mk_bars(prices)}, Raise,
+                                   initial=10_000.0, policy=policy.defaults())
+        acc = res["account"]
+        adds = [e for e in acc["entries"] if e.get("add")]
+        self.assertTrue(adds, "护栏都过了，应该加得上")
+        row = acc["open"][0]
+        # 预算按"加仓那一拍的净值"算：价格从 100 涨到 130，净值已经涨到约 10,300，
+        # 所以这里给 5% 容差；关键是它不许出现"按单仓余量给到 700+"那种量级。
+        budget = 10_000.0 * 0.01 * 1.05
+        self.assertLessEqual(row["risk_amount"], budget,
+                             "这个标的加完后的总风险不能超过 1% 预算")
+        # 单仓上限还剩七百多，严格预算只允许约四百三十元
+        self.assertLess(sum(e["notional"] for e in adds), 500.0)
 
     def test_losing_position_is_never_averaged_down(self):
         prices = [100.0, 100.0, 99.4, 99.0, 98.6]
