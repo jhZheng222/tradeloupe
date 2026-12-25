@@ -3189,6 +3189,9 @@ function paintLight(j){
    于是"成交了、日志滚了，可用现金和持仓市值却纹丝不动"。 */
 function paintMoney(m){
   m = m || {};
+  // 空响应/缺关键字段就整个不动：以前 paintLight 拿不到 money 时传进来一个 {}，
+  // 下面那几行会把"空仓，没有浮动盈亏"写到其实有仓位的页面上（ZCode patch6 复检 P3）。
+  if(m.equity == null && m.cash == null && m.positions == null) return;
   try{
     if(m.equity != null){
       setText('topBalance', px2(m.equity));
@@ -3217,7 +3220,8 @@ function paintMoney(m){
     // 实话，等 /api/state 回来再还原成带新鲜度的版本。
     if(m.positions != null)
       setText('topPosNote', m.positions ? (m.positions + ' 个标的在手上') : '此刻空仓，钱全在现金里');
-    setText('topFloatNote', m.positions ? '没卖，不算已落袋' : '空仓，没有浮动盈亏');
+    if(m.positions != null)
+      setText('topFloatNote', m.positions ? '没卖，不算已落袋' : '空仓，没有浮动盈亏');
     if(m.realized_count != null) setText('topTrades', String(m.realized_count));
     if(m.realized_wins != null) setText('topWins', String(m.realized_wins));
     if(m.realized_losses != null) setText('topLosses', String(m.realized_losses));
@@ -3229,6 +3233,21 @@ function paintMoney(m){
    不能每 5 秒盲拉 —— 两个标的就 ~1.1MB，所以只在"这一拍有事件"时拉，并留最小间隔。 */
 const STATE_KINDS = ["bar", "signal", "pass", "block", "fill", "exit", "brain", "brain_request",
                      "brain_reply", "brain_ok", "brain_timeout", "brain_invalid", "brain_error"];
+
+/* 这一轮轮询里有没有"该拉全量账本"的新东西？
+   只看这一轮**真收到**的 a.events，**不读 a.scan.new_bars** —— 那是持久化快照，
+   新 K 线收完后整个 60 秒心跳周期都 >0，会让页面每 2 秒拉一次 1.29MB 的 /api/state
+   （ZCode patch6 复检 P2）。抽成纯函数是为了能单独做行为测试。 */
+function activityWantsState(a, prevCycles){
+  const ev = (a && a.events) || [];
+  const kinds = new Set(ev.map(e => e && e.kind));
+  const moved = STATE_KINDS.some(k => kinds.has(k));
+  const newBars = kinds.has("bar");
+  const cycles = (a && a.cycles != null) ? a.cycles : null;
+  const advanced = prevCycles !== null && cycles !== null && cycles > prevCycles;
+  return {moved: moved, newBars: newBars, advanced: advanced,
+          want: moved || newBars || advanced};
+}
 let _stateBusy = false, _stateAt = 0, _stateWant = false, _stateFail = 0;
 async function refreshState(){
   // 忙的时候不能把这次请求直接扔掉：扔掉就会出现"这一拍有事、页面没跟上，
@@ -3270,14 +3289,11 @@ async function pollActivity(){
     updateOrgans();
     renderFlowStats();
     refreshBeat();
-    const kinds = new Set((a.events || []).map(e => e.kind));
-    const moved = STATE_KINDS.some(k => kinds.has(k));
-    const newBars = a.scan && a.scan.new_bars > 0;
-    const advanced = prevCycles !== null && a.cycles > prevCycles;
-    if(advanced) runPulse(a.events);
+    const seen = activityWantsState(a, prevCycles);
+    if(seen.advanced) runPulse(a.events);
     // 只要这一轮真有新事件（或多了新 K 线）就拉一次 —— 不靠"拍数比上次大"这一个条件：
     // 那一拍的钱可能正是拍数没变、但成交已经记账了（补问历史、重算）。
-    if(moved || newBars || advanced) refreshState();
+    if(seen.want) refreshState();
     tickClock();
   }catch(e){
     actMiss++;

@@ -57,8 +57,11 @@ class ActivityRefresh(unittest.TestCase):
         seg = _fn(_tpl(), "pollActivity")
         # refreshState 不能嵌在 "拍数变大" 那个分支里
         flat = re.sub(r"\s+", " ", seg)
-        self.assertIn("if(moved || newBars || advanced) refreshState();", flat)
-        self.assertIn("if(advanced) runPulse(a.events);", flat)
+        # patch7 把条件抽成 activityWantsState 纯函数（为了能做行为测试）：
+        # 这里守"判定结果直接决定要不要刷新"，不嵌在拍数分支里。
+        self.assertIn("const seen = activityWantsState(a, prevCycles);", flat)
+        self.assertIn("if(seen.want) refreshState();", flat)
+        self.assertIn("if(seen.advanced) runPulse(a.events);", flat)
         self.assertNotIn("if(prevCycles !== null && a.cycles > prevCycles)", flat)
 
 
@@ -134,13 +137,25 @@ class ProbeQuery(unittest.TestCase):
         finally:
             s.close()
 
-    def test_sql_is_bounded(self):
-        with open(os.path.join(ROOT, "tradeloupe", "store.py"), encoding="utf-8") as fh:
-            src = fh.read()
-        seg = src[src.index("def brain_decision_at"):]
-        seg = seg[:seg.index("\ndef ", 10)]
-        self.assertIn("LIMIT", seg)               # 不是全表读
-        self.assertIn("__tl_reject__", seg)       # 跳过被拒行
+    def test_more_rows_than_old_limit(self):
+        """行为测试替掉原来的源码断言（ZCode 复检 P3）：以前只查源码里有 LIMIT，
+        测不出"LIMIT 32 < max_symbols 上限 50"这个洞。40 条被拒 + 第 41 条合法时必须为真。
+        """
+        tmp = tempfile.mkdtemp(prefix="tl_p6_many_")
+        s = store.Store(os.path.join(tmp, "t.db"))
+        try:
+            rows = [{"bar_ts": TS0, "symbol": "R%02dUSDT" % i,
+                     "diag": {"__tl_reject__": True, "text": "少了 enter"}} for i in range(40)]
+            rows.append({"bar_ts": TS0, "symbol": "OKUSDT", "enter": True, "reason": "突破"})
+            s.put_brain_decisions("run-a", rows)
+            self.assertTrue(s.brain_decision_at("run-a", TS0))
+            # 反过来：50 条全被拒 → 没有判断
+            rows = [{"bar_ts": TS0 + 4, "symbol": "R%02dUSDT" % i,
+                     "diag": {"__tl_reject__": True}} for i in range(50)]
+            s.put_brain_decisions("run-a", rows)
+            self.assertFalse(s.brain_decision_at("run-a", TS0 + 4))
+        finally:
+            s.close()
 
 
 if __name__ == "__main__":
