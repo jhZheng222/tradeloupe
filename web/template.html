@@ -346,6 +346,18 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
   header.top{position:static}
   .rail,.tail{position:static;max-height:none;overflow:visible}
 }
+/* 宽屏粘顶也要瘦：滚过首屏后只留资金条 6 格（≈110px），
+   标题 / 系统行 / 横幅 / 标的行都收起来 —— 不然 352px 顶栏把持仓表挤没了。 */
+@media (min-width:1201px){
+  body.scrolled header.top .brand,
+  body.scrolled header.top .heart,
+  body.scrolled header.top .topbar2,
+  body.scrolled header.top .bannerline,
+  body.scrolled header.top .pickrow{display:none}
+  body.scrolled header.top .topin{padding:8px 20px 7px}
+  /* 收成一条以后别让下面的正文从半透明底里透出来 */
+  body.scrolled header.top{background:#080c12;backdrop-filter:none}
+}
 @media (max-width:760px){.instr{grid-template-columns:1fr}}
 /* 晕动敏感的人可以把系统的动效关掉：数据照更新，只是不加过渡和脉冲。 */
 @media (prefers-reduced-motion: reduce){
@@ -688,7 +700,7 @@ body.can-cfg #brainCfg{display:inline-flex}
       <span class="runtime"><span class="run-dot"></span><span id="runtimeLabel">已连接</span> <b id="runtime">—</b></span>
       <span class="capsule" id="capsule">等待第一拍…</span>
       <span class="pill" id="livechip" hidden>实时</span>
-      <span class="pill" id="vertag">v1.15 · 不漏账</span>
+      <span class="pill" id="vertag">v1.16 · 代理 + 吸顶</span>
       <button class="btn" id="brainCfg" title="配判断从哪来：内置 / 外部命令 / 推送式 / LLM">⚙ 大脑设置</button>
       <span id="gen" class="note" style="margin:0"></span>
       <span class="clocks">
@@ -3183,6 +3195,20 @@ function bindBrainCfg(){
   });
 }
 bindBrainCfg();
+
+/* 粘顶瘦身：滚过首屏就把"只有资金条"的形态打开（宽屏才生效，窄屏 CSS 里是 static）。
+   阈值放在标题+系统行大致高度处，避免顶部轻微回弹时来回闪。 */
+(function bindCollapseHeader(){
+  let collapsed = false;
+  const apply = () => {
+    const want = window.scrollY > 140;
+    if(want === collapsed) return;
+    collapsed = want;
+    document.body.classList.toggle('scrolled', want);
+  };
+  window.addEventListener('scroll', apply, {passive: true});
+  apply();
+})();
 
 boot();
 </script>

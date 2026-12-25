@@ -203,6 +203,16 @@ class NoBrokenRenderingTest(unittest.TestCase):
         self.assertIn(".ev .t{font-family:var(--mono);font-size:11px;color:#8b9bb0", html)
         self.assertIn(".ins .ic{font-size:10.5px;color:#8b9bb0", html)
 
+    def test_sticky_header_collapses_to_money_only(self):
+        """宽屏粘顶不能吃掉半屏：滚过首屏只留资金条，其余行收起。"""
+        html = page_html()
+        self.assertIn("body.scrolled header.top .brand", html)
+        self.assertIn("body.scrolled header.top .topbar2", html)
+        self.assertIn("body.scrolled header.top .pickrow", html)
+        self.assertIn("classList.toggle('scrolled'", html)
+        # 窄屏仍然完全不粘顶
+        self.assertRegex(html, r"@media \(max-width:1200px\)\{[^}]*header\.top\{position:static\}")
+
     def test_banner_names_the_proxy_when_configured(self):
         """配了代理页面要说出来（只说 host:port），不然用户不知道行情从哪出去。"""
         html = page_html()
@@ -216,7 +226,7 @@ class NoBrokenRenderingTest(unittest.TestCase):
 
     def test_version_pill_matches_current(self):
         html = page_html()
-        self.assertIn('id="vertag">v1.15', html)
+        self.assertIn('id="vertag">v1.16', html)
 
 
 if __name__ == "__main__":

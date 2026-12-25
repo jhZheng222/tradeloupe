@@ -173,20 +173,26 @@ PROBE_JS = r"""
 # 窄屏 header 会折成一整屏（390 宽实测 866px），只要还 sticky，正文就永远被盖着 ——
 # 溢出量不出来，只有"点一下中心是谁"能抓住。
 OCCLUDE_JS = """
-(function(){
+(async function(){
   const W = document.documentElement.clientWidth;
   const H = window.innerHeight;
   window.scrollTo(0, 1500);
+  /* 滚完要让 scroll 事件跑一拍再量：粘顶顶栏会按滚动状态收成只有资金条 */
+  await new Promise(r => requestAnimationFrame(() => setTimeout(r, 150)));
   const y = Math.round(H / 2), x = Math.round(W / 2);
   const hit = document.elementFromPoint(x, y);
   const hdr = document.querySelector('header.top');
   const inHeader = !!(hit && hdr && hdr.contains(hit));
   const hdrH = hdr ? Math.round(hdr.getBoundingClientRect().height) : 0;
   const sticky = hdr ? getComputedStyle(hdr).position === 'sticky' : false;
+  const money = document.querySelector('.money');
+  const moneyH = money ? Math.round(money.getBoundingClientRect().height) : 0;
   const scrolled = Math.round(window.scrollY);
+  const collapsed = document.body.classList.contains('scrolled');
   window.scrollTo(0, 0);
   return JSON.stringify({
     scrolled: scrolled, headerH: hdrH, headerSticky: sticky,
+    moneyH: moneyH, headerCollapsed: collapsed,
     centerHit: hit ? (hit.tagName + '#' + (hit.id || '-') + '.' + String(hit.className||'').slice(0,24)) : null,
     occluded: inHeader && scrolled > 0
   });
@@ -238,7 +244,9 @@ def main():
             pg.close()
             print(json.dumps(info, ensure_ascii=False))
 
-        bad = [r["width"] for r in rows if r.get("overflowN") or r.get("junk") or r.get("occluded")]
+        bad = [r["width"] for r in rows
+               if r.get("overflowN") or r.get("junk") or r.get("occluded")
+               or (r.get("headerSticky") and (r.get("headerH") or 0) > 200)]
         print("---")
         print("有问题的宽度：%s" % (bad or "无"))
         for r in rows:
