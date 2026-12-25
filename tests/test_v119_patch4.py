@@ -160,7 +160,19 @@ class PromptSource(unittest.TestCase):
         self.assertEqual(settings.prompt_source({"brain": {"prompt": "  "}}), "default")
 
     def test_custom_when_text_present(self):
-        self.assertEqual(settings.prompt_source({"brain": {"prompt": "你是我的大脑"}}), "custom")
+        # patch5：提示词只喂 LLM，所以只有 kind=llm 才谈得上"自定义"
+        self.assertEqual(settings.prompt_source(
+            {"brain": {"kind": "llm", "prompt": "你是我的大脑"}}), "custom")
+        self.assertEqual(settings.prompt_source(
+            {"brain": {"kind": "llm", "prompt": "  "}}), "default")
+
+    def test_cmd_brain_leftover_prompt_is_not_custom(self):
+        # 文件里留着一句旧 prompt，但跑的是 brain_echo：流水不能标 custom
+        for kind in ("cmd", "push", "builtin", None, ""):
+            data = {"brain": {"prompt": "你是我的大脑"}}
+            if kind is not None:
+                data["brain"]["kind"] = kind
+            self.assertEqual(settings.prompt_source(data), "default", kind)
 
     def test_raw_record_follows_live_file(self):
         b = brain.Brain(mode="cmd", cmd="true", raw_path=self.path,

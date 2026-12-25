@@ -663,16 +663,10 @@ class Runner:
         if self.brain_session is None or bar_ts is None:
             return False
         try:
-            rows = self.store.brain_decisions(self._config_run_id())
+            # 只查一条：这个判断每 60 秒心跳都要做一次，不该把整张表读成字典
+            return bool(self.store.brain_decision_at(self._config_run_id(), bar_ts))
         except Exception:              # 读不出来的话就当没有，宁可少说一句
             return False
-        for key in rows or {}:
-            try:
-                if int(key[0]) == int(bar_ts):
-                    return True
-            except (TypeError, ValueError, IndexError):
-                continue
-        return False
 
     def cycle_view(self, bar_ts=None, symbol=None):
         """GET /api/cycle：这一拍的全部标的 + 大脑往返。缺什么说什么。"""

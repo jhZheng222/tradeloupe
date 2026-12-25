@@ -3673,6 +3673,14 @@ function beatViewOffline(){
           brain: brain, symbols: syms, account: a, notes: notes, recent_bar_ts: []};
 }
 
+function jscase(src, askedOk){
+  if(src === 'live' || src === 'db_replay' || src === 'none') return src;
+  return askedOk ? 'live' : 'none';
+}
+function jsrcOf(b){
+  const ok = !!(b && b.asked_this_beat !== false);
+  return jscase((b || {}).judgment_source, ok);
+}
 function beatQs(){
   const parts = [];
   if(BEAT.sel != null) parts.push('bar_ts=' + encodeURIComponent(BEAT.sel));
@@ -3803,16 +3811,22 @@ function renderBeat(){
                           summaries:'最后只留价格'})[rq.truncated] + '）')
       : '未超限未截断');
     const askedOk = b.asked_this_beat !== false;
+    // 三态（patch4c，leader seq 557/558）：判断是哪来的，别把"沿用库里的"说成"没问"。
+    const jsrc = b.judgment_source || (askedOk ? 'live' : 'none');
+    const reqLine = '<div class="note" style="margin:4px 0 0">' +
+      '标的 ' + (rq.symbols == null ? '—' : rq.symbols) + ' 个 · 发出去 ' +
+      (rq.chars == null ? '—' : rq.chars.toLocaleString()) + ' 个字符 · ' +
+      '请求号 ' + esc(rq.request_id || '—') + '</div>';
     out.push('<div><div class="k">2 · 问了大脑什么</div>' +
-      (askedOk
-        ? '<div class="note" style="margin:4px 0 0">' +
-          '标的 ' + (rq.symbols == null ? '—' : rq.symbols) + ' 个 · 发出去 ' +
-          (rq.chars == null ? '—' : rq.chars.toLocaleString()) + ' 个字符 · ' +
-          '请求号 ' + esc(rq.request_id || '—') + '</div>'
+      (jscase(jsrc, askedOk) === 'live' ? reqLine
+       : jscase(jsrc, askedOk) === 'db_replay'
+        ? '<div class="note" style="margin:4px 0 0">这一拍<b>沿用启动前已落库的判断</b>' +
+          '（本进程未重问）：下面各标的的判断就是那次问出来的，这次没有再问一遍。</div>' +
+          (rq.symbols != null ? reqLine : '')
         : '<div class="note" style="margin:4px 0 0">这一拍没问大脑' +
           '（请求号是另一拍的，对不上就不冒充）。下面各标的的判断不是这一拍问出来的。</div>') +
-      (askedOk && ctxBits.length ? '<div class="note" style="margin:2px 0 0">' +
-        esc(ctxBits.join(' · ')) + '</div>' : '') +
+      (jscase(jsrc, askedOk) !== 'none' && ctxBits.length
+        ? '<div class="note" style="margin:2px 0 0">' + esc(ctxBits.join(' · ')) + '</div>' : '') +
       '</div>');
     const st = b.state || b.status || '—';
     const rej = (b.rejects || []);
@@ -3828,8 +3842,12 @@ function renderBeat(){
         'padding:8px 10px">' + esc(b.answer) + '</pre>' +
         '<div class="note" style="margin:4px 0 0">' + esc(
           '回答原文' + (b.answer_source ? '（取自 ' + b.answer_source + '）' : '') +
+          (b.answer_from_earlier_ask ? ' · 来自此前那次问，不是这次新问的' : '') +
           (b.answer_truncated ? ' · 已截断，只显示前 2000 字' : '')) + '</div>'
-        : '<div class="note" style="margin:6px 0 0">（这一拍没记录原文）</div>') +
+        : '<div class="note" style="margin:6px 0 0">' +
+          (jsrcOf(b) === 'db_replay'
+            ? '（这一拍沿用库里的判断，本进程没有新问，所以没有新的回答原文）'
+            : '（这一拍没记录原文）') + '</div>') +
       (rej.length ? '<div class="note" style="margin:6px 0 0">被拒：' +
         rej.map(r => esc((r.symbol || '?') + ' · ' + (r.text || r.code || '—'))).join('<br>') +
         '</div>' : '') +

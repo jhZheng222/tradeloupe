@@ -340,6 +340,23 @@ def cycle_view(book, bar_ts=None, symbol=None, raw_path=None):
             # （以前 ts == 最新根一律写 live，重启那一次会被当成"今晚这一拍真问过"。）
             if rc.get("source"):
                 b["answer_call"] = rc.get("source")
+            # 重启沿用的那一拍：brain_block 只有顶层 as_of/request_id，request 子对象是空的，
+            # 页面第 2 段会念"标的 — 个 · 发出 — 字符"。这里用同一拍的原始往返把**展示字段**
+            # 补回去（as_of 不动 —— asked_this_beat 已经在装配时算过，不能事后改口）。
+            rq_rc = rc.get("request") or {}
+            req = b.get("request")
+            if isinstance(req, dict):
+                for key in ("symbols", "chars", "version", "bytes", "truncated",
+                            "intervals", "prompt_source"):
+                    if req.get(key) is None and rq_rc.get(key) is not None:
+                        req[key] = rq_rc[key]
+                if not req.get("request_id") and rc.get("request_id"):
+                    req["request_id"] = rc.get("request_id")
+            elif req is None:
+                b["request"] = {k: rq_rc.get(k) for k in
+                                ("symbols", "chars", "version", "bytes", "truncated",
+                                 "intervals", "prompt_source") if rq_rc.get(k) is not None}
+                b["request"]["request_id"] = rc.get("request_id")
         reused = bool(b.get("decisions_from_db"))
         b["judgment_source"] = ("live" if b.get("asked_this_beat")
                                 else ("db_replay" if reused else "none"))

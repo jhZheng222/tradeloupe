@@ -184,16 +184,19 @@ def fit(template, payload):
             return html, payload, notes
         base = copy.deepcopy(payload)         # 再往下细画曲线时，从"已砍原文"的这版起
 
+    # 契约：返回的 (html, payload) 一定是**同一份**（main 按 html 的尺寸决定写不写盘），
+    # 所以全档失败时返回"最后一个候选"，不能另起一份 base 与 html 对不上。
+    best = (html, payload, notes)         # 兜底：SHRINK_STEPS 为空时也有返回
     for factor in SHRINK_STEPS:
         cand = copy.deepcopy(base)
         shrink(cand, factor)
         trial = notes + ["图表曲线按每 %d 点取一（点都是真的，只是画得细）" % factor]
-        html = _with_note(template, cand, trial)
-        if len(html.encode("utf-8")) <= MAX_BYTES:
-            return html, cand, trial
-    cand = copy.deepcopy(base)             # 保险：SHRINK_STEPS 为空时也有返回
-    # 全都压不下去：返回最后一档 + 全部说明，由 main 决定"不落盘"
-    return html, cand, trial
+        trial_html = _with_note(template, cand, trial)
+        best = (trial_html, cand, trial)
+        if len(trial_html.encode("utf-8")) <= MAX_BYTES:
+            return best
+    # 全都压不下去：原样返回最后一档 + 全部说明，由 main 决定"不落盘"
+    return best
 
 
 def main():

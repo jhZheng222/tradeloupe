@@ -105,7 +105,12 @@ def prompt_source(data=None):
             data = load()
         except (OSError, ValueError, SettingsError):
             data = {}
-    text = (((data or {}).get("brain") or {}).get("prompt") or "")
+    brain = (data or {}).get("brain") or {}
+    # 提示词只喂 LLM。cmd / push / builtin 大脑根本不读它 —— 文件里留着一句旧 prompt
+    # 不该让 brain_echo 的流水标成 custom（那是"嘴上说的"和"实际用的"不一致）。
+    if (brain.get("kind") or "builtin") != "llm":
+        return "default"
+    text = brain.get("prompt") or ""
     return "custom" if str(text).strip() else "default"
 
 
