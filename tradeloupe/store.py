@@ -198,7 +198,8 @@ def count_trades(conn, symbol=None):
 _REJECTED = ("already_in_position", "no_stop_distance",
              "nothing_to_add", "add_rejected")   # 规则不允许
 _LOST = ("slot_taken", "too_small")                        # 允许，但仓位/现金没抢到
-_CANCELLED = ("unfilled", "no_bar", "duplicate", "pending_at_end")   # 订单没成立
+_CANCELLED = ("unfilled", "no_bar", "duplicate", "pending_at_end",
+              "no_position")   # 订单没成立（no_position：加仓单排到下一拍，仓位已经没了）
 
 # 拦截码 → 信号终态。写死成一张表，未知码直接 ValueError：
 # 不给"想不起来归哪边就默认 lost_slot"的后门，新码必须显式选边。
@@ -223,9 +224,11 @@ def _append_buy_legs(rows, run_id, item, reason):
     legs = item.get("legs") or []
     if legs:
         for leg in legs:
+            # 每条 leg 用自己的 signal_id（加仓那笔属于加仓信号）；
+            # 老数据/没标 id 的 leg 才退回整笔的 signal_id。
             rows.append((run_id, leg["ts"], item["symbol"], item.get("strategy"),
-                         item.get("signal_id"), "buy", leg["px"], leg["qty"],
-                         leg.get("fee") or 0.0, reason))
+                         leg.get("signal_id") or item.get("signal_id"), "buy",
+                         leg["px"], leg["qty"], leg.get("fee") or 0.0, reason))
         return
     rows.append((run_id, item["entry_ts"], item["symbol"], item.get("strategy"),
                  item.get("signal_id"), "buy", item["entry_px"], item["qty"],
@@ -283,7 +286,20 @@ def append_ledger(conn, trades, snap, signals=None, blocks=None, strategy=None,
                                  % (code,))
             per_sig[sid] = (_BLOCK_STATE[code], code, b.get("text"))
         # 4) 成交的记 filled —— 不限制原 state，允许 cancelled/new 改判为 filled
-        done = sorted({t["signal_id"] for t in (trades or []) if t.get("signal_id") is not None})
+        # 成交信号的 id 不只来自 trades 那一行：加仓是同一笔成交里的另一条 leg，
+        # 它的信号只出现在 legs 上。只收 trades 的 signal_id，加仓那条会永远停在 new。
+        _done_ids = set()
+        for _t in (trades or []):
+            if _t.get("signal_id") is not None:
+                _done_ids.add(_t["signal_id"])
+            for _leg in (_t.get("legs") or []):
+                if _leg.get("signal_id") is not None:
+                    _done_ids.add(_leg["signal_id"])
+        for _p in (open_positions or []):
+            for _leg in (_p.get("legs") or []):
+                if _leg.get("signal_id") is not None:
+                    _done_ids.add(_leg["signal_id"])
+        done = sorted(_done_ids)
         both = sorted(set(done) & set(per_sig))
         if both:
             raise ValueError("信号 %s 同时既有成交又有拦截，本次结果自相矛盾" % (both,))

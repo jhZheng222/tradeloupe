@@ -452,6 +452,13 @@ class PortfolioPipeline:
         spend = min([x for x in (want, room_pos, room_total, room_risk, self.cash)
                      if x is not None])
         floor = eq * pol["min_order"]
+        if spend <= 0 and floor <= 0:
+            # min_order_pct=0 时 floor 也是 0，"0 < 0" 不成立 → 会拿 0 元去排单，
+            # 生成一个 qty=0 的空仓位。零金额根本不是一笔订单。
+            # 只在 floor 也是 0 时走这条：floor>0 时让下面的分支去说
+            # "到了单仓/总敞口上限"，那句才是有用的原因。
+            return 0.0, note, PIPELINE_BLOCK_TEXT["too_small"].format(
+                x=spend, y=pol["min_order"] * 100), stop_dist
         if spend < floor:
             if room_risk is not None and room_risk <= floor and want >= floor:
                 text = ("加这笔会让止损总亏超过预算（限额 %.2f 元，这个标的已经用掉 %.2f 元），"
@@ -489,8 +496,9 @@ class PortfolioPipeline:
         if px_now <= p["entry_px"]:
             return False, ("现在 %.2f 还在成本 %.2f 下面：亏损单不加仓（摊平只会让亏更多）"
                            % (px_now, p["entry_px"]))
-        if p["stop"] < p["entry_px"]:
-            return False, ("止损还在成本价下面（%.2f < %.2f）：先等它抬到成本之上再加"
+        if p["stop"] <= p["entry_px"]:
+            # 严格大于：止损正好压在成本上，打掉还要白付一遍手续费，那不叫"在成本之上"
+            return False, ("止损还没抬到成本之上（%.2f ≤ %.2f）：先等它真过成本再加"
                            % (p["stop"], p["entry_px"]))
         # 加仓不再要策略另报一个止损距离：这一笔对着的止损就是本仓现在的止损
         # （见 _plan_spend），钱也按它算。新报的止损距离仍会被止损抬升逻辑采用。
@@ -553,8 +561,11 @@ class PortfolioPipeline:
                              "signal_id": pb.get("signal_id"),
                              # 账本要按"每一笔买入"记账：加仓是另一笔成交，
                              # 把它并进一条聚合行会让 fills 的唯一键撞车（ZCode 实测 P0）
+                             # 每条 leg 记住自己那个信号：加仓的成交不能顶着开仓的 signal_id
+                             # 记账，否则 signals 里那条加仓信号永远停在 new（leader 实测）
                              "legs": [{"ts": b["ts"], "px": px, "qty": qty,
-                                       "fee": costs.fee(qty * px), "add": False}]}
+                                       "fee": costs.fee(qty * px), "add": False,
+                                       "signal_id": pb.get("signal_id")}]}
             self.entries.append({"ts": b["ts"], "symbol": sym, "px": px, "qty": qty,
                                  "notional": qty * px, "fee": self.pos[sym]["entry_fee"],
                                  "stop": self.pos[sym]["stop"],
@@ -579,7 +590,15 @@ class PortfolioPipeline:
                 ev["blocks"].append(blk)
                 continue
             p = self.pos.get(sym)
-            if p is None:            # 这一拍里刚被止损掉了，加仓单自然作废
+            if p is None:
+                # 这一拍里刚被止损掉了，加仓单自然作废 —— 但**必须留一条结局**：
+                # 静默 continue 会让那条加仓信号永远停在 new，
+                # "信号数 = 成交 + 没成交" 就对不上（leader 实测 hǐu 出的同族洞）。
+                blk = {"signal_id": pa.get("signal_id"), "signal_ts": pa.get("signal_ts"),
+                       "symbol": sym, "code": "no_position",
+                       "text": "上一拍这个仓位已经被止损掉了，这一笔加仓没有对象"}
+                self.blocks.append(blk)
+                ev["blocks"].append(blk)
                 continue
             b = self.bars[sym][i]
             if b["open"] <= p["stop"]:
@@ -609,7 +628,8 @@ class PortfolioPipeline:
             p["cash_before"] += spend
             p["adds"] = int(p.get("adds") or 0) + 1
             p.setdefault("legs", []).append({"ts": b["ts"], "px": px, "qty": qty,
-                                             "fee": fee, "add": True})
+                                             "fee": fee, "add": True,
+                                             "signal_id": pa.get("signal_id")})
             self.cash -= spend
             self._last_expo += spend
             # 加仓也要能把止损提到"加完仍然赚"的位置：止损价不动，
@@ -744,8 +764,10 @@ class PortfolioPipeline:
                 self.blocks.append(blk)
                 ev["blocks"].append(blk)
                 continue
+            # risk 模式下"买多少"已经由 _plan_spend 按风险算过，
+            # 再拿"现金够半个仓位"卡一道，会把算出来就该买的小单白白拦掉。
             room = ((len(self.pos) + len(self.pending_buy)) < self.max_positions
-                    and self.cash >= self.budget * 0.5)
+                    and (self.sizing == "risk" or self.cash >= self.budget * 0.5))
             if not room:
                 blk = {"signal_id": w["signal_id"], "signal_ts": w["signal_ts"],
                        "symbol": w["symbol"], "code": "slot_taken",

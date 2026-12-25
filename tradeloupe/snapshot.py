@@ -44,7 +44,8 @@ def gap_free(bars, step_ms=4 * 3600 * 1000):
     return all(bars[i]["ts"] - bars[i - 1]["ts"] == step_ms for i in range(1, len(bars)))
 
 
-def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol="", res=None):
+def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol="", res=None,
+                 sizing=None):
     strat = strategies.load(strategy_name)
     if res is None:                 # 允许复用外部已经算过的回测结果，避免同一份数据跑两遍
         res = engine.run(bars, strat, initial)
@@ -72,7 +73,9 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
 
     # 第 3 步"风控检查"必须由真实的筛选结果驱动：这里调用和 engine.run 同一个 screen()，
     # 不再写死 risk_pass=True。三种状态要分清 —— 没信号（无事可做）/ 通过 / 被拦。
-    risk_ok, risk_code, risk_note = engine.screen(decision, has_pos)
+    # 这里必须跟账户那本账用同一个 sizing：equal 下"持仓再喊买"被拦，
+    # risk 下"想加仓要给 add"，拿错口径会出现"焦点卡说能买、账户说不买"。
+    risk_ok, risk_code, risk_note = engine.screen(decision, has_pos, sizing)
     if not decision.enter:
         risk_state = "idle"
     elif risk_ok:
@@ -502,7 +505,8 @@ def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
     for sym, bars in bars_by_symbol.items():
         if not bars:
             continue
-        symbols[sym] = build_symbol(bars, strategy_name, initial, sym, runs.get((strategy_name, sym)))
+        symbols[sym] = build_symbol(bars, strategy_name, initial, sym,
+                                    runs.get((strategy_name, sym)), sizing=sizing)
 
     # 制度开关：每个标的按它自己的已收盘日线判，一天只变一次。
     # 之前这里只算 BTC 一份、页面也只显示 BTC，但账本实际是按标的自己跑的 ——
