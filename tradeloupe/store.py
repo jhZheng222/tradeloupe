@@ -282,16 +282,31 @@ def paused_at(conn, run_id, bar_ts):
     return bool(row) and row["kind"] == "pause"
 
 
+def manual_gate(conn, run_id):
+    """当前自动交易开关：**直接查最近一条 pause/resume**，不从 20 条窗口里挑。
+
+    b 批加进 `close` 之后，一天里平几次仓就会把较早的 `pause` 挤出"最近 20 条"，
+    那时按窗口挑会把"暂停中"读成"在跑"（ZCode seq597 P2/P3）。这里只认 kind 过滤 + 1 条，
+    窗口多小都不影响结论。
+    """
+    if not has_table(conn, "manual_events"):
+        return {"kind": None, "ts": None, "bar_ts": None}
+    row = conn.execute(
+        "SELECT kind, ts, bar_ts FROM manual_events WHERE run_id = ?"
+        " AND kind IN ('pause', 'resume') ORDER BY ts DESC, id DESC LIMIT 1",
+        (run_id,)).fetchone()
+    if row is None:
+        return {"kind": None, "ts": None, "bar_ts": None}
+    return {"kind": row["kind"], "ts": row["ts"], "bar_ts": row["bar_ts"]}
+
+
 def manual_state(conn, run_id):
     """页面要用的一份状态：是否暂停、从哪条事件起、最近的动作清单。"""
     events = manual_events(conn, run_id, limit=20)
-    paused, since, since_bar = False, None, None
-    for e in events:                      # 已按 ts DESC 排好，第一条 pause/resume 就是当前态
-        if e["kind"] in ("pause", "resume"):
-            paused = e["kind"] == "pause"
-            since, since_bar = e["ts"], e["bar_ts"]
-            break
-    return {"paused": paused, "since": since, "since_bar_ts": since_bar, "events": events}
+    gate = manual_gate(conn, run_id)
+    paused = gate["kind"] == "pause"
+    return {"paused": paused, "since": gate["ts"], "since_bar_ts": gate["bar_ts"],
+            "events": events}
 
 
 
@@ -920,6 +935,10 @@ class Store:
     def manual_state(self, run_id):
         with self.lock:
             return manual_state(self.conn, run_id)
+
+    def manual_gate(self, run_id):
+        with self.lock:
+            return manual_gate(self.conn, run_id)
 
     def close(self):
         try:

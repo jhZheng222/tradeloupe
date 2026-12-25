@@ -710,6 +710,15 @@ body.can-cfg #brainCfg{display:inline-flex}
 .btn.stopb{color:#ffb2b2;border-color:rgba(224,90,90,.5)}
 .btn.stopb:hover{background:rgba(224,90,90,.14)}
 body.is-paused .brand .run-dot{background:#e06a6a;box-shadow:0 0 0 3px rgba(224,90,90,.16)}
+/* 手动操作的提示条：固定在右下，**不挂在暂停横幅里** —— 恢复成功后横幅会消失，
+   提示写进去就没人看得见（ZCode seq597 P3）。 */
+#manualToast{position:fixed;right:16px;bottom:16px;z-index:60;display:none;max-width:min(420px,80vw);
+  padding:10px 14px;border-radius:10px;font-size:12.5px;line-height:1.5;
+  background:rgba(20,24,32,.96);border:1px solid rgba(120,160,255,.45);color:#dfe6f5;
+  box-shadow:0 8px 24px rgba(0,0,0,.45)}
+#manualToast.on{display:block}
+#manualToast.ok{border-color:rgba(110,200,140,.55);color:#c8f0d4}
+#manualToast.err{border-color:rgba(224,90,90,.55);color:#ffd0d0}
 #policyBody .polhist{width:100%;border-collapse:collapse;font-size:11.5px}
 #policyBody .polhist th,#policyBody .polhist td{padding:5px 6px;text-align:left;
   border-bottom:1px solid rgba(255,255,255,.07);vertical-align:top}
@@ -789,7 +798,7 @@ body.is-paused .brand .run-dot{background:#e06a6a;box-shadow:0 0 0 3px rgba(224,
     <div id="pausebar" role="status" aria-live="polite">
       <div class="prow">
         <span><b>自动交易已暂停</b> <span id="pauseSince"></span></span>
-        <span class="pnote">行情扫描、估值、页面显示都照常；不会自动买、加仓、卖。已排队的买卖单会在下一拍开盘前撤销。</span>
+        <span class="pnote">行情扫描、估值、页面显示都照常；<b>不会自动买、加仓、卖，也不执行止损</b>——持仓的风险这一段时间没人替你看着。已排队的买卖单会在下一拍开盘前撤销。</span>
         <button class="btn" id="pauseResume">▶ 恢复自动交易</button>
       </div>
       <div id="pauseconfirm"></div>
@@ -809,6 +818,8 @@ body.is-paused .brand .run-dot{background:#e06a6a;box-shadow:0 0 0 3px rgba(224,
     </div>
   </div>
 </header>
+
+<div id="manualToast" role="status" aria-live="polite"></div>
 
 <main>
   <div class="shell">
@@ -3479,13 +3490,16 @@ async function manualPost(action){
   }
 }
 
+/* 提示写在常驻 toast 里：暂停成功时横幅刚出现、把提示盖在确认区还看得见；
+   但**恢复成功时横幅会消失**，写进横幅里的提示就跟着一起没了（ZCode seq597 P3）。 */
+let _toastTimer = null;
 function flashManual(text, isErr){
-  const box = document.getElementById('pauseconfirm');
-  if(!box) return;
-  box.innerHTML = '<span class="note" style="margin:0;' + (isErr ? 'color:#ffb2b2' : 'color:#9fe0a8') + '">' +
-    esc(text) + '</span>';
-  box.classList.add('on');
-  setTimeout(()=>{ if(box.textContent === text) pauseShut(); }, 6000);
+  const el = document.getElementById('manualToast');
+  if(!el) return;
+  el.textContent = text;
+  el.className = 'on ' + (isErr ? 'err' : 'ok');
+  if(_toastTimer) clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(()=>{ el.className = ''; el.textContent = ''; }, 6000);
 }
 
 function bindManual(){

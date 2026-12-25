@@ -270,7 +270,9 @@ class LiveServer:
                         self._json(404, {"error": "没有这个地址",
                                          "hint": ("首页是 /，接口是 /api/status、/api/state、"
                                      "/api/cycle、/api/light、/api/rules、/api/policy、"
-                                     "/api/activity、/api/symbols、/api/brain/context")})
+                                     "/api/manual、/api/activity、/api/symbols、"
+                                     "/api/brain/context；手动控制是 POST /api/trade/"
+                                     "pause|resume（close / preview 在 v1.20b 接上）")})
                 except Exception as exc:  # 任何内部错误都翻译成人话，绝不给白页
                     self._json(500, {"error": "页面这里出了点问题", "detail": f"{type(exc).__name__}",
                                      "hint": "数据没丢，重启 python3 run.py 通常就好"})
@@ -281,12 +283,13 @@ class LiveServer:
                     if path not in ("/api/symbols", "/api/brain/decision",
                                     "/api/settings", "/api/policy",
                                     "/api/brain/dryrun",
-                                    "/api/trade/pause", "/api/trade/resume"):
+                                    "/api/trade/pause", "/api/trade/resume",
+                                    "/api/trade/close", "/api/trade/preview"):
                         self._json(404, {"error": "没有这个地址",
                                          "hint": ("只有 POST /api/symbols、"
                                                   "POST /api/brain/decision、POST /api/settings、"
                                                   "POST /api/policy、POST /api/brain/dryrun "
-                                                  "和 POST /api/trade/pause|resume")})
+                                                  "和 POST /api/trade/pause|resume|close|preview")})
                         return
                     # 只收 JSON：text/plain 这类"简单请求"不触发预检，任何网页都能跨站
                     # 打到 127.0.0.1 改本机列表；要求 application/json 会先发预检，挡在外面。

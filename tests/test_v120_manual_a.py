@@ -21,6 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from tradeloupe import brain, engine, live, strategies, store  # noqa: E402
+from tradeloupe.strategies.base import Decision  # noqa: E402
 import run as runner_mod  # noqa: E402
 
 T0 = 1798185600000
@@ -142,6 +143,58 @@ class PipelinePause(_BrainCase):
         finally:
             conn.close()
 
+    def _exit_pipeline(self, prices, paused_at):
+        """持仓 + 策略只喊出场（不买）的 pipeline，用来钉"暂停挡下出场要有说法"。"""
+        class _Exit:
+            name = "exit_only"
+
+            def prepare(self, bars):
+                return {}
+
+            def on_bar(self, bars, i, held, cache):
+                return Decision(enter=False, exit=True, reason="策略说出场",
+                                       stop_distance=0.5,
+                                       diag={"close": bars[i]["close"], "atr": None,
+                                             "upper": None, "gap_pct": None})
+
+        data = {"AAAUSDT": _bars(prices)}
+        p = engine.PortfolioPipeline(data, lambda: _Exit(), sizing="equal",
+                                     paused_at=paused_at)
+        bar = data["AAAUSDT"][0]
+        # 手工塞一个持仓：这样"出场"才有对象（等于"上一拍就已经买入了"）
+        p.pos["AAAUSDT"] = {"symbol": "AAAUSDT", "strategy": "exit_only", "qty": 1.0,
+                            "entry_px": 100.0, "entry_raw": 100.0, "entry_ts": bar["ts"],
+                            "entry_i": 0, "stop": 90.0, "entry_fee": 0.1, "cash_before": 100.0,
+                            "upper": None, "atr": None, "signal_id": 1, "legs": []}
+        return p, data
+
+    def test_paused_pure_exit_has_a_reason(self):
+        """持仓 + 策略喊出场 + 暂停：不能只写 blocked 却不给原因（ZCode seq597 P2）。"""
+        prices = [(100.0, 100.6, 99.8, 100.2)]
+        p, data = self._exit_pipeline(prices, paused_at=lambda ts: True)
+        ev = p.step(data["AAAUSDT"][0]["ts"])
+        le = p.last_eval["AAAUSDT"]
+        self.assertEqual(le["outcome"], "blocked")
+        self.assertEqual(le["block_code"], "paused", "暂停挡下的出场必须写明原因")
+        self.assertTrue(le["block_text"])
+        self.assertEqual([b["code"] for b in ev["blocks"]], ["paused"])
+        self.assertEqual(ev["fills"], [], "暂停期间不许卖出")
+
+    def test_pause_cancels_pending_sell_with_a_reason(self):
+        """上一拍排出的卖单被暂停撤掉：要留 block，也要把 last_eval 从 pending_sell 改过来。"""
+        prices = [(100.0, 100.6, 99.8, 100.2), (101.0, 101.6, 100.8, 101.2)]
+        t1 = T0 + H
+        p, data = self._exit_pipeline(prices, paused_at=lambda ts: ts >= t1)
+        p.step(data["AAAUSDT"][0]["ts"])          # 第 0 根：不暂停 → 排出卖单
+        self.assertIn("AAAUSDT", p.pending_sell)
+        self.assertEqual(p.last_eval["AAAUSDT"]["outcome"], "pending_sell")
+        ev = p.step(t1)                            # 第 1 根：暂停 → 拍首撤单
+        self.assertEqual(p.pending_sell, {})
+        self.assertEqual([b["code"] for b in ev["blocks"]], ["paused"])
+        self.assertEqual(p.last_eval["AAAUSDT"]["outcome"], "blocked")
+        self.assertEqual(p.last_eval["AAAUSDT"]["block_code"], "paused")
+        self.assertEqual(ev["fills"], [], "撤掉的卖单不许在暂停拍成交")
+
     def test_brain_is_not_asked_on_paused_bars(self):
         """暂停的拍不打扰大脑：问了也不执行，白花一次外部往返。"""
         data = {"AAAUSDT": _bars(PRICES)}
@@ -203,6 +256,15 @@ class StoreGate(unittest.TestCase):
             self.assertIn(code, store._BLOCK_STATE)
         for code in ("paused", "manual_cooldown", "manual_close_cancel"):
             self.assertIn(code, engine.PIPELINE_BLOCK_TEXT)
+
+    def test_pause_not_pushed_out_by_a_busy_window(self):
+        """20 条 close 之后仍要读到更早的 pause（ZCode seq597 P2/P3）。"""
+        self.store.add_manual_event("run-x", "pause", 100, T0)
+        for k in range(25):
+            self.store.add_manual_event("run-x", "close", 200 + k, T0, symbol="AAAUSDT")
+        st = self.store.manual_state("run-x")
+        self.assertTrue(st["paused"], "close 再多也不能把暂停读成在跑")
+        self.assertEqual(st["since"], 100)      # since 同源：仍是那条 pause
 
     def test_events_are_per_run(self):
         self.store.add_manual_event("run-a", "pause", 111, T0)
@@ -311,6 +373,13 @@ class HttpRoutes(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertFalse(obj["paused"])
         self.assertEqual(self.calls, ["pause", "resume"])
+
+    def test_close_and_preview_reach_trade_fn(self):
+        code, obj = self._req("/api/trade/close", {})
+        self.assertEqual(code, 501, "白名单要放行，让 trade_fn 说'还没上线'，不能 404")
+        code, obj = self._req("/api/trade/preview", {})
+        self.assertEqual(code, 501)
+        self.assertEqual(self.calls, ["close", "preview"])
 
     def test_non_json_rejected(self):
         url = self.server.url.rstrip("/") + "/api/trade/pause"

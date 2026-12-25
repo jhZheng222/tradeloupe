@@ -783,6 +783,9 @@ class PortfolioPipeline:
                        "code": "paused", "text": PIPELINE_BLOCK_TEXT["paused"]}
                 self.blocks.append(blk)
                 ev["blocks"].append(blk)
+                # 撤掉的卖单也要落到 last_eval：这个标的本拍可能没有 K 线（不重算 last_eval），
+                # 不写就会让页面一直念着旧的那条 pending_sell（ZCode seq597 P3）。
+                self._mark_eval(sym, "blocked", "paused", PIPELINE_BLOCK_TEXT["paused"])
             for sym, pb in list(self.pending_buy.items()):
                 self.pending_buy.pop(sym, None)
                 blk = {"signal_id": pb.get("signal_id"), "signal_ts": pb.get("signal_ts"),
@@ -1054,8 +1057,23 @@ class PortfolioPipeline:
                            "text": (add_text if (held and add_text) else block_text)}
                     self.blocks.append(blk)
                     ev["blocks"].append(blk)
-            if held and d.exit and not paused:
-                self.pending_sell[s] = {"code": "strategy_exit", "text": d.reason}
+            if held and d.exit:
+                if paused:
+                    # 暂停也要给出场一个说法：只把 block_code 留给 enter/add 那条分支，
+                    # 纯出场就会变成 outcome=blocked 但 block_code=None —— 页面只能写
+                    # "不动手（被风控拦下）"，看不出是"你按了暂停"（ZCode seq597 P2）。
+                    block_code = "paused"
+                    block_text = PIPELINE_BLOCK_TEXT["paused"]
+                    # 这一拍这个标的已经有 paused 结局（刚撤了他的买单/卖单，或 enter/add 那条
+                    # 分支记过）就不再记第二条：同一个标的同一拍两条一样的 block 只是噪音。
+                    if not any(b_["symbol"] == s and b_["code"] == "paused"
+                               for b_ in ev["blocks"]):
+                        blk = {"signal_id": None, "signal_ts": b["ts"], "symbol": s,
+                               "code": "paused", "text": PIPELINE_BLOCK_TEXT["paused"]}
+                        self.blocks.append(blk)
+                        ev["blocks"].append(blk)
+                else:
+                    self.pending_sell[s] = {"code": "strategy_exit", "text": d.reason}
             # 把"这一拍这个标的在账户视角下被怎么判的"记下来（页面/日志的唯一来源）。
             # 第 4 步排单之后还会补真实结局（排上了 / 被别人抢了钱）。
             self.last_eval[s] = {
