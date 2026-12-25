@@ -564,6 +564,10 @@ def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
                   books=None, regime_symbol="BTCUSDT", sizing=None,
                   with_account=True, ledger=None, policy=None):
     strat = strategies.load(strategy_name)
+    # 定仓口径必须从 policy 里捞出来，不能等调用方传：
+    # run.py 只传 policy（sizing 写在 policy 里），漏传就成了 None → screen() 按 equal 判，
+    # 于是账户在按风险定仓、焦点卡却在用"等额分仓"的口径说"没给止损距离就不开仓"。
+    eff_sizing = sizing or (policy or {}).get("sizing") or "equal"
     generated_at = generated_at or int(datetime.now(timezone.utc).timestamp() * 1000)
     needed = [strategy_name] + [n for n in (books or []) if n != strategy_name]
     # 账户这本先算，单标的明细后算 —— 顺序是有讲究的：
@@ -574,7 +578,7 @@ def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
     accounts = {}
     if with_account:
         for name in needed:
-            one = build_account(bars_by_symbol, name, initial, sizing=sizing,
+            one = build_account(bars_by_symbol, name, initial, sizing=eff_sizing,
                                 order=list(bars_by_symbol),
                                 ledger=ledger if name == strategy_name else None,
                                 policy=policy)
@@ -594,7 +598,7 @@ def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
         if not bars:
             continue
         symbols[sym] = build_symbol(bars, strategy_name, initial, sym,
-                                    runs.get((strategy_name, sym)), sizing=sizing,
+                                    runs.get((strategy_name, sym)), sizing=eff_sizing,
                                     live_eval=eval_by_sym.get(sym))
 
     # 制度开关：每个标的按它自己的已收盘日线判，一天只变一次。
