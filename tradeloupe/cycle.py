@@ -278,6 +278,14 @@ def build_entry(bar_ts, cycle, at, new_bars, brain_block, decisions, executed,
                 brain["asked_this_beat"] = False
         else:
             brain["asked_this_beat"] = brain["state"] not in ("idle", "replay")
+        # 三态（leader seq 557/558 采纳）：这一拍的判断是哪来的。
+        #   live        = 本进程真问了这一拍
+        #   db_replay   = 沿用启动前已落库的判断（同 4h 内重启，本进程未重问）
+        #   none        = 真没判断
+        # 二态的 asked_this_beat 会把 db_replay 说成"没问过"，页面容易读成"没判断"。
+        brain["judgment_source"] = (
+            "live" if brain.get("asked_this_beat")
+            else ("db_replay" if brain.get("decisions_from_db") else "none"))
 
     syms = {}
     for sym in sorted(decisions):
@@ -333,6 +341,8 @@ def cycle_view(book, bar_ts=None, symbol=None, raw_path=None):
             if rc.get("source"):
                 b["answer_call"] = rc.get("source")
         reused = bool(b.get("decisions_from_db"))
+        b["judgment_source"] = ("live" if b.get("asked_this_beat")
+                                else ("db_replay" if reused else "none"))
         if not b.get("asked_this_beat"):
             if reused:
                 # 同一根 4h 内重启过：这一拍不重问（对），判断直接沿用库里的。
@@ -344,8 +354,7 @@ def cycle_view(book, bar_ts=None, symbol=None, raw_path=None):
                     b["answer_from_earlier_ask"] = True
                 else:
                     out.setdefault("notes", []).append(
-                        "这一拍用的是启动前已问过的判断（来自库里 brain_decisions）"
-                        "：这次进程没再问一遍，所以没有新的回答原文")
+                        "这一拍沿用启动前已落库的判断（本进程未重问）：没有新的回答原文")
             else:
                 out.setdefault("notes", []).append(
                     "这一拍没问大脑（请求号属于另一拍），下面各标的的判断不是这一拍问出来的")

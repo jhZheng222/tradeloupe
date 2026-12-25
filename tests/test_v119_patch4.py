@@ -297,7 +297,7 @@ class ReusedBeatNote(unittest.TestCase):
     def test_reused_says_the_truth(self):
         out = self._view(decisions_from_db=True)
         notes = " ".join(out["notes"])
-        self.assertIn("启动前已问过", notes)
+        self.assertIn("沿用启动前已落库的判断", notes)
         self.assertNotIn("这一拍没问大脑", notes)      # 判断明明在，别读成"没判断"
         self.assertNotIn("没记录原文", notes)
 

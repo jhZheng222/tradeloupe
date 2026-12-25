@@ -127,6 +127,36 @@ class SaveMessage(unittest.TestCase):
         self.assertIn("新的 run_id", out["message"])
 
 
+class JudgmentSource(unittest.TestCase):
+    """三态（leader seq 557/558 采纳）：live / db_replay / none。"""
+
+    def test_live_when_asked_this_beat(self):
+        e = _entry()
+        self.assertEqual(e["brain"]["judgment_source"], "live")
+
+    def test_db_replay_when_reused_from_db(self):
+        e = _entry(request_id="brain-1", decisions_from_db=True,
+                   request={"symbols": 1, "chars": 1, "as_of": TS0 - 1,
+                            "request_id": "brain-1"})
+        self.assertEqual(e["brain"]["judgment_source"], "db_replay")
+        self.assertFalse(e["brain"]["asked_this_beat"])
+
+    def test_none_when_nothing(self):
+        e = _entry(request_id="brain-1",
+                   request={"symbols": 1, "chars": 1, "as_of": TS0 - 1,
+                            "request_id": "brain-1"})
+        self.assertEqual(e["brain"]["judgment_source"], "none")
+
+    def test_cycle_view_keeps_the_three_state(self):
+        book = cycle.CycleBook()
+        book.put(_entry(request_id="brain-1", decisions_from_db=True,
+                        request={"symbols": 1, "chars": 1, "as_of": TS0 - 1,
+                                 "request_id": "brain-1"}))
+        out = cycle.cycle_view(book, bar_ts=TS0)
+        self.assertEqual(out["brain"]["judgment_source"], "db_replay")
+        self.assertIn("沿用启动前已落库的判断", " ".join(out["notes"]))
+
+
 class ReusedWithAnswer(unittest.TestCase):
     def test_keeps_old_answer_and_says_so(self):
         tmp = tempfile.mkdtemp(prefix="tl_p4b_ans_")
