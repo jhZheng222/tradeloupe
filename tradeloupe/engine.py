@@ -351,7 +351,10 @@ class PortfolioPipeline:
             pb = self.pending_buy.pop(sym)
             b = self.bars[sym][i]
             px = costs.buy_fill(b["open"])
-            spend = min(self.budget, self.cash)
+            # full = 真·全押：盈利后现金超过起点，下一笔还是把现金全投进去。
+            # 不能写 min(budget, cash) —— 那等于"每仓最多 initial"，赚了钱反而只用一半，
+            # 和 run()（单标的全仓）算法不同，两本账就会差出几个点。
+            spend = self.cash if self.sizing == "full" else min(self.budget, self.cash)
             qty = spend / (px * (1 + costs.FEE_RATE))
             self.cash -= spend
             self.pos[sym] = {"symbol": sym, "strategy": pb["strategy"], "qty": qty,
