@@ -59,6 +59,7 @@ class TunnelProxy:
         self.sock.listen(4)
         self.port = self.sock.getsockname()[1]
         self.seen = []
+        self.headers = []
         threading.Thread(target=self._serve, daemon=True).start()
 
     def _serve(self):
@@ -80,6 +81,7 @@ class TunnelProxy:
         head, rest = buf.split(b"\r\n\r\n", 1)
         line = head.split(b"\r\n")[0].decode()
         self.seen.append(line)
+        self.headers.append([h.decode("latin-1") for h in head.split(b"\r\n")[1:]])
         if line.startswith("CONNECT "):
             target = line.split()[1]
         elif line.split(" ")[1:2] and line.split(" ")[1].startswith("http://"):
@@ -134,7 +136,11 @@ class NormalizeTest(unittest.TestCase):
     def test_accepts_the_forms_a_human_types(self):
         self.assertEqual(proxy.normalize("127.0.0.1:7897"), "http://127.0.0.1:7897")
         self.assertEqual(proxy.normalize(" http://127.0.0.1:7897 "), "http://127.0.0.1:7897")
-        self.assertEqual(proxy.normalize("http://u:p@127.0.0.1:7897"), "http://127.0.0.1:7897")
+        # 带账号密码要保留（有些本机代理面板要求认证），否则 _auth_header 是死代码
+        self.assertEqual(proxy.normalize("http://u:p@127.0.0.1:7897"),
+                         "http://u:p@127.0.0.1:7897")
+        self.assertEqual(proxy.normalize("u:p@127.0.0.1:7897"),
+                         "http://u:p@127.0.0.1:7897")
 
     def test_empty_or_off_means_direct(self):
         for v in (None, "", "  ", "off", "none", "0"):
@@ -145,6 +151,62 @@ class NormalizeTest(unittest.TestCase):
             proxy.normalize("socks5://127.0.0.1:7897")
         with self.assertRaises(ValueError):
             proxy.normalize("http://127.0.0.1")          # 没端口
+
+
+class CredentialTest(unittest.TestCase):
+    def test_credentials_are_kept_but_never_described(self):
+        url = proxy.normalize("http://alice:s3cret@127.0.0.1:7897")
+        self.assertEqual(url, "http://alice:s3cret@127.0.0.1:7897")
+        # 对外文案只有 host:port，页脚 / 日志 / /api/status 都走 describe
+        self.assertEqual(proxy.describe(url), "127.0.0.1:7897")
+        self.assertNotIn("s3cret", proxy.describe(url))
+
+    def test_auth_header_only_when_credentials(self):
+        self.assertEqual(proxy._auth_header("http://127.0.0.1:7897"), {})
+        hdr = proxy._auth_header("http://alice:s3cret@127.0.0.1:7897")
+        self.assertEqual(hdr["Proxy-Authorization"], "Basic YWxpY2U6czNjcmV0")
+
+    def test_tunnel_carries_proxy_authorization(self):
+        """CONNECT 隧道要把 Proxy-Authorization 发给代理，否则认证代理会 407。"""
+        srv = socket.socket()
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        got = {}
+
+        def serve():
+            conn, _ = srv.accept()
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                buf += conn.recv(4096)
+            got["head"] = buf.decode("latin-1")
+            conn.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            conn.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        sock = proxy.connect_tunnel("data-stream.binance.vision", 443, timeout=5,
+                                    url="http://alice:s3cret@127.0.0.1:%d" % port)
+        sock.close()
+        self.assertIn("CONNECT data-stream.binance.vision:443", got["head"])
+        self.assertIn("Proxy-Authorization: Basic YWxpY2U6czNjcmV0", got["head"])
+
+    def test_ambient_env_reports_names_not_values(self):
+        with clean_proxy_env() as env:
+            os.environ["HTTPS_PROXY"] = "http://alice:s3cret@127.0.0.1:7897"
+            os.environ["ALL_PROXY"] = "socks5://127.0.0.1:7897"
+            names = proxy.ambient_env()
+        self.assertIn("HTTPS_PROXY", names)
+        self.assertIn("ALL_PROXY", names)
+        self.assertNotIn("TL_PROXY", names)
+        self.assertFalse([n for n in names if "s3cret" in n])
+
+    def test_ambient_env_is_quiet_when_tl_proxy_is_used(self):
+        with clean_proxy_env():
+            os.environ["TL_PROXY"] = "127.0.0.1:7897"
+            self.assertIsNone(proxy.from_env() and None)   # 只是确认能读出来
+            self.assertEqual(proxy.from_env(), "http://127.0.0.1:7897")
+            self.assertEqual(proxy.ambient_env(), [])
 
 
 class ResolveTest(unittest.TestCase):

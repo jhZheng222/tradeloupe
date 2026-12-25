@@ -1209,7 +1209,8 @@ def main(argv=None):
     ap.add_argument("--offline", action="store_true", help="不联网，只看已缓存的数据")
     ap.add_argument("--proxy", default=None,
                     help="本机代理，例如 http://127.0.0.1:7897（也可以写 127.0.0.1:7897）。"
-                         "不填就看环境变量 TL_PROXY/HTTPS_PROXY 或 data/proxy.json")
+                         "不填就看环境变量 TL_PROXY，再没有就看 data/proxy.json；"
+                         "写 off 强制直连。系统里的 HTTPS_PROXY/ALL_PROXY 故意不读")
     ap.add_argument("--brain-cmd", default=None,
                     help="把判断交给外部命令：每根新 K 线把 context 写它的 stdin，"
                          "读它的 stdout 当判断。例：--brain-cmd 'python3 examples/brain_echo.py'")
@@ -1292,6 +1293,10 @@ def main(argv=None):
         print(f"  代理  ：{proxy.describe(px)}（行情请求与实时流都走它；不打印账号密码）")
     elif not args.offline:
         print("  代理  ：不用（直连）。若这台机器被 Binance 判为受限地区，用 --proxy 指到本机 Clash")
+        ambient = proxy.ambient_env()
+        if ambient:
+            print(f"  提示  ：系统里有 {('/'.join(ambient))} 这类代理变量，本程序故意不采用；"
+                  "要拿它取行情请显式加 --proxy")
     if args.offline:
         print("  实时价：关（--offline 不连网，数字都按已缓存的 K 线算）")
     else:

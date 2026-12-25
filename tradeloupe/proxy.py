@@ -34,7 +34,12 @@ _proxy = None          # 当前生效的代理 URL（字符串）或 None
 
 
 def normalize(value):
-    """把用户写的各种形式收敛成 `scheme://host:port`；空/关闭返回 None。"""
+    """把用户写的各种形式收敛成 `scheme://[user:pw@]host:port`；空/关闭返回 None。
+
+    带 `user:pw@` 的会**保留**（有些本机代理面板会要求认证）：REST 交给 urllib 的
+    ProxyHandler，WebSocket 隧道用 `_auth_header` 自己加 Proxy-Authorization。
+    但对外只有 `describe()`，永远只吐 host:port，凭证不出函数。
+    """
     if value is None:
         return None
     v = str(value).strip()
@@ -49,6 +54,10 @@ def normalize(value):
         raise ValueError("只支持 http/https 代理，收到 %r" % value)
     if not parts.hostname or not parts.port:
         raise ValueError("代理要带端口，例如 http://127.0.0.1:7897，收到 %r" % value)
+    if parts.username:
+        userinfo = parts.username if parts.password is None else \
+            "%s:%s" % (parts.username, parts.password)
+        return "%s://%s@%s:%d" % (parts.scheme, userinfo, parts.hostname, parts.port)
     return "%s://%s:%d" % (parts.scheme, parts.hostname, parts.port)
 
 
@@ -58,6 +67,16 @@ def describe(url):
         return None
     parts = urllib.parse.urlsplit(url)
     return "%s:%d" % (parts.hostname, parts.port or 0)
+
+
+# 系统里那些"别人的"代理变量：我们不读，但启动时提醒一句，省得再猜。
+AMBIENT_KEYS = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
+                "ALL_PROXY", "all_proxy")
+
+
+def ambient_env():
+    """返回当前存在但**没有**被采用的系统代理变量名（只出变量名，绝不出值）。"""
+    return [k for k in AMBIENT_KEYS if os.environ.get(k)]
 
 
 def from_env():
