@@ -248,10 +248,12 @@ def cycle_view(book, bar_ts=None, symbol=None, raw_path=None):
     else:
         rc = latest_raw(raw_path, out.get("bar_ts"))
         if rc is not None:
-            b["answer"] = (rc.get("answer_raw") or "")[:ANSWER_MAX] or None
+            text = (rc.get("answer_raw") or "")[:ANSWER_MAX] or None
+            b["answer"] = text
             b["answer_truncated"] = bool(rc.get("answer_truncated"))
-            b["answer_source"] = "brain_raw.jsonl"
             b["answer_at"] = rc.get("ts")
+            # 没有原文就别写"取自哪里"：否则页面上会出现"取自 brain_raw.jsonl"+空白
+            b["answer_source"] = "brain_raw.jsonl" if text else None
         if not b.get("asked_this_beat"):
             out.setdefault("notes", []).append(
                 "这一拍没问大脑（请求号属于另一拍），下面各标的的判断不是这一拍问出来的")
