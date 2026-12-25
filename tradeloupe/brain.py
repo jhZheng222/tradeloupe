@@ -32,6 +32,7 @@ import os
 import shlex
 import signal
 import subprocess
+import re
 import threading
 import time
 
@@ -101,6 +102,29 @@ def _clean_diag(diag):
     out = dict(diag)
     out.pop(REJECT_KEY, None)
     return out
+
+
+# 落盘/落库前要摘掉的键：key、token、secret、密码这类。
+# 判断本身（enter / stop_distance / reason）不动 —— 用户要看的就是它。
+_SECRET_KEY = re.compile(r"(api[_-]?key|apikey|secret|token|password|passwd|"
+                         r"authorization|cookie|credential)", re.I)
+
+
+def _redact(obj, depth=0):
+    """递归把敏感键的值换成 "***"。只用于"给人看的留痕"，不参与任何判断。"""
+    if depth > 8:
+        return obj
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if isinstance(k, str) and _SECRET_KEY.search(k):
+                out[k] = "***"
+            else:
+                out[k] = _redact(v, depth + 1)
+        return out
+    if isinstance(obj, (list, tuple)):
+        return [_redact(v, depth + 1) for v in obj]
+    return obj
 
 
 def _with_add(diag, add):
@@ -739,7 +763,9 @@ class Brain:
             # push 模式的"回答原文"就是交上来的这份 body（cmd 模式是子进程的 stdout）。
             # 页面"这一拍"要能给人看原文，靠的就是这一句 + brain_raw.jsonl。
             try:
-                p["submitted_raw"] = json.dumps(payload, ensure_ascii=False)
+                # 交上来的 body 原样落盘会带 api_key 明文（ZCode 复检 P1）：
+                # 先脱敏再序列化，落盘的只有"规范化后的判断"。
+                p["submitted_raw"] = json.dumps(_redact(payload), ensure_ascii=False)
             except (TypeError, ValueError):
                 p["submitted_raw"] = ""
             p["fingerprint"] = json.dumps(payload, sort_keys=True, ensure_ascii=False)

@@ -491,6 +491,7 @@ class PortfolioPipeline:
         if plan_block:
             # 这单按当前额度本来就下不了（可能被缩到 0、或低于最小下单额）：
             # 直接把计划层的理由报上去，比"预占 0 就放行"诚实。
+            # 计划层如果带了金额算式就一起带上去（页面第 5b 段要念"本来能买多少"）。
             return plan_block
         cap_open = self._last_eq * self.pol.get("max_open_risk", 0.05)
         parts = self.open_risk_parts()
@@ -671,24 +672,35 @@ class PortfolioPipeline:
                             "spend": round(spend, 2),
                             "binding": next((k for k, v in _cands if v == spend), "want")}
         floor = eq * pol["min_order"]
+        # 被拦单也要能回答"本来能买多少、规则只允许多少"（v1.19 patch）：
+        # 六项数值已经在 self._last_spend 里了，原样挂到拦截码上，页面第 5b 段照念。
+        def _blocked(code, text):
+            return {"code": code, "text": text,
+                    "spend_breakdown": dict(self._last_spend) if self._last_spend else None,
+                    "wanted": round(want, 2), "allowed": round(spend, 2),
+                    "floor": round(floor, 2)}
+
         if spend <= 0 and floor <= 0:
             # min_order_pct=0 时 floor 也是 0，"0 < 0" 不成立 → 会拿 0 元去排单，
             # 生成一个 qty=0 的空仓位。零金额根本不是一笔订单。
             # 只在 floor 也是 0 时走这条：floor>0 时让下面的分支去说
             # "到了单仓/总敞口上限"，那句才是有用的原因。
-            return 0.0, note, {"code": "too_small",
-                               "text": PIPELINE_BLOCK_TEXT["too_small"].format(
-                                   x=spend, y=pol["min_order"] * 100)}, stop_dist
+            return 0.0, note, _blocked(
+                "too_small",
+                PIPELINE_BLOCK_TEXT["too_small"].format(
+                    x=spend, y=pol["min_order"] * 100)), stop_dist
         if spend < floor:
             if (room_open is not None and room_open <= floor and want >= floor
                     and (room_open <= room_pos or room_open <= room_total
                          or room_risk is None or room_open <= room_risk)):
                 # 组合级额度是这一单的瓶颈：说清"已经用掉多少、还剩多少"，
                 # 而不是笼统说"太小了"—— 用户会以为是自己参数设小了。
-                return 0.0, note, {"code": "open_risk_full",
-                                   "text": OPEN_RISK_FULL_ORDER_TEXT.format(
-                                       held=parts["held"], pending=parts["pending"],
-                                       cap=cap_open, room=room_open)}, stop_dist
+                return 0.0, note, _blocked(
+                    "open_risk_full",
+                    OPEN_RISK_FULL_ORDER_TEXT.format(
+                        held=parts["held"], pending=parts["pending"],
+                        cap=cap_open, room=room_open)
+                    + "（按预算本来能买 %.2f 元，规则只允许 %.2f 元）" % (want, spend)), stop_dist
             if room_risk is not None and room_risk <= floor and want >= floor:
                 text = ("加这笔会让止损总亏超过预算（限额 %.2f 元，这个标的已经用掉 %.2f 元），"
                         "只能加到 %.2f 元的仓位" % (eq * pol["risk"], used_risk, room_risk))
@@ -700,7 +712,10 @@ class PortfolioPipeline:
             else:
                 text = PIPELINE_BLOCK_TEXT["too_small"].format(
                     x=spend, y=pol["min_order"] * 100)
-            return 0.0, note, {"code": "too_small", "text": text}, stop_dist
+            # 加仓/单仓/碎单三种拦截都补一句"本来能买多少、只允许多少"，
+            # 否则用户只看到"太小了"，以为是参数设小了（其实是被上限压的）。
+            text = text + "（按预算本来能买 %.2f 元，规则只允许 %.2f 元）" % (want, spend)
+            return 0.0, note, _blocked("too_small", text), stop_dist
         # 走到这里说明 stop_dist 是合法距离（0 < stop_dist < px）；
         # "没给/给了个荒谬距离"那两种都在上面用 implied 换掉了 ——
         # 曾经这里写 stop_dist if stop_dist > 0 else implied，
@@ -970,6 +985,8 @@ class PortfolioPipeline:
                     if blk:
                         addable = False
                         block_code, block_text = blk["code"], blk["text"]
+                        if blk.get("spend_breakdown"):
+                            add_bd = dict(blk["spend_breakdown"])
                 if addable:
                     # 加仓单排进下一拍开盘；信号同样落库（成交后由 fills 标 filled）
                     self.pending_add[s] = {"stop_distance": d.stop_distance, "diag": d.diag,
@@ -1053,8 +1070,9 @@ class PortfolioPipeline:
             _bd = dict(self._last_spend) if self._last_spend else None
             if blk:
                 self._mark_eval(w["symbol"], "blocked", blk["code"], blk["text"])
-                if _bd:
-                    self.last_eval[w["symbol"]]["spend_breakdown"] = _bd
+                _bd_blk = blk.get("spend_breakdown") or _bd
+                if _bd_blk:
+                    self.last_eval[w["symbol"]]["spend_breakdown"] = _bd_blk
                 blk = dict(blk, signal_id=w["signal_id"], signal_ts=w["signal_ts"],
                            symbol=w["symbol"])
                 self.blocks.append(blk)

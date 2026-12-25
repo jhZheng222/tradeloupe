@@ -36,3 +36,7 @@ data/proxy.json
 
 # 账户级风控参数（改了就换一本账，旧账保留）
 data/system_settings.json
+
+# 原始往返轮转用的临时文件（append_raw 先写 .tmp 再换名）：一次 Ctrl-C 也可能留在盘上
+data/*.jsonl.tmp
+*.jsonl.tmp

@@ -41,39 +41,48 @@ class CycleBook:
     def __init__(self, keep=CYCLE_KEEP):
         self.keep = int(keep)
         self._items = []          # 按写入顺序，旧的在前
-        self._lock = None
+        # 写的人在跑批线程（_record_beat），读的人在 HTTP 线程（/api/cycle）。
+        # list 本身不是线程安全的：一边重建列表、一边遍历，轻则读到半份，重则
+        # "list changed size during iteration"。这里加锁，读者拿到的是快照。
+        import threading as _threading
+        self._lock = _threading.Lock()
 
     def put(self, entry):
         """写一拍。同一 bar_ts 覆盖（心跳多次，拍只有一次）。"""
         bar_ts = entry.get("bar_ts")
         if bar_ts is None:
             return entry
-        self._items = [e for e in self._items if e.get("bar_ts") != bar_ts]
-        self._items.append(entry)
-        if len(self._items) > self.keep:
-            self._items = self._items[-self.keep:]
+        with self._lock:
+            self._items = [e for e in self._items if e.get("bar_ts") != bar_ts]
+            self._items.append(entry)
+            if len(self._items) > self.keep:
+                self._items = self._items[-self.keep:]
         return entry
 
     def bar_ts_list(self):
-        return [e.get("bar_ts") for e in self._items]
+        with self._lock:
+            return [e.get("bar_ts") for e in self._items]
 
     def get(self, bar_ts=None):
         """不给 bar_ts 就是最新一拍；给了就精确定位，找不到返回 None。"""
-        if not self._items:
+        with self._lock:
+            items = list(self._items)
+        if not items:
             return None
         if bar_ts is None:
-            return self._items[-1]
+            return items[-1]
         try:
             want = int(bar_ts)
         except (TypeError, ValueError):
             return None
-        for e in reversed(self._items):
+        for e in reversed(items):
             if e.get("bar_ts") == want:
                 return e
         return None
 
     def __len__(self):
-        return len(self._items)
+        with self._lock:
+            return len(self._items)
 
 
 # ---------- brain_raw.jsonl ----------
@@ -107,7 +116,10 @@ def append_raw(path, rec, keep=RAW_KEEP_LINES):
         old = [x for x in old if x.strip()]
         old = old[-(keep - 1):] if keep > 0 else []
         tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
+        # 临时文件从创建那一刻就是 0600：先 open 再 chmod 的那一瞬间，
+        # 里面的回答原文是全机器可读的（哪怕只有毫秒）。
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             for x in old:
                 fh.write(x + "\n")
             fh.write(line + "\n")
@@ -150,9 +162,27 @@ def read_raw(path, bar_ts=None, limit=200):
     return out[-limit:]
 
 
-def latest_raw(path, bar_ts):
+def latest_raw(path, bar_ts, request_id=None):
+    """同一拍可能有多条原始往返（启动补问、重试、回放）。挑哪一条：
+
+    1. 先按 `request_id` 认（同一拍的补问/重试 request_id 相同，回放的不一定）；
+    2. 同样匹配时**优先 live**（真心跳那一拍问的），再 warmup，最后 replay；
+    3. 还是没有就取最后一条。
+    """
     got = read_raw(path, bar_ts=bar_ts)
-    return got[-1] if got else None
+    if not got:
+        return None
+    if request_id:
+        same = [r for r in got if r.get("request_id") == request_id]
+        if same:
+            got = same
+    rank = {"live": 0, "warmup": 1, "replay": 2}
+    best = min(got, key=lambda r: rank.get(r.get("source"), 3))
+    if rank.get(best.get("source"), 3) < 3:
+        # 同级里取最新的那条
+        same_rank = [r for r in got if r.get("source") == best.get("source")]
+        return same_rank[-1]
+    return got[-1]
 
 
 # ---------- 组装 ----------
@@ -249,7 +279,8 @@ def cycle_view(book, bar_ts=None, symbol=None, raw_path=None):
     if b is None:
         out.setdefault("notes", []).append("这一拍由内置策略判断，没有问外部大脑")
     else:
-        rc = latest_raw(raw_path, out.get("bar_ts"))
+        rc = latest_raw(raw_path, out.get("bar_ts"),
+                        request_id=(b.get("request") or {}).get("request_id"))
         if rc is not None:
             text = (rc.get("answer_raw") or "")[:ANSWER_MAX] or None
             b["answer"] = text
@@ -264,7 +295,14 @@ def cycle_view(book, bar_ts=None, symbol=None, raw_path=None):
         if not b.get("asked_this_beat"):
             out.setdefault("notes", []).append(
                 "这一拍没问大脑（请求号属于另一拍），下面各标的的判断不是这一拍问出来的")
-            b["answer"] = b.get("answer") if b.get("asked_this_beat") else None
+            if not b.get("asked_this_beat"):
+                # 原文是有，但不是给这一拍问的：连"取自哪里/截没截断"一起清掉，
+                # 否则页面会同时写"这一拍没问大脑"和"答案取自 brain_raw.jsonl"。
+                b["answer"] = None
+                b["answer_source"] = None
+                b["answer_truncated"] = False
+                b["answer_at"] = None
+                b.pop("answer_call", None)
         if b.get("state") == "superseded":
             out.setdefault("notes", []).append("这一拍被下一拍顶掉了：没等到回答，按不动手处理")
         if b.get("state") == "replay":
@@ -334,7 +372,9 @@ def light_view(*, now, cycles, new_bars, poll_seconds, next_cycle_in_s, beat,
                   "open_risk": _num((acc.get("open_risk_parts") or {}).get("total")),
                   "open_risk_held": _num((acc.get("open_risk_parts") or {}).get("held")),
                   "open_risk_pending": _num((acc.get("open_risk_parts") or {}).get("pending")),
-                  "open_risk_cap": _num(acc.get("open_risk_cap"))},
+                  "open_risk_cap": _num(acc.get("open_risk_cap")),
+                  # 上限是怎么算的（"持仓 X + 排队 Y · 上限按最近净值算"）：页面照念
+                  "open_risk_cap_note": acc.get("open_risk_cap_note")},
         "scan": {"text": (scan or {}).get("text"), "bars": (scan or {}).get("bars")},
     }
 

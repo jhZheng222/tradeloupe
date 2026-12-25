@@ -51,8 +51,9 @@ from tradeloupe import rules as rules_mod  # noqa: E402
 from tradeloupe import strategies  # noqa: E402
 
 # 「这一拍」的原始往返日志：0600、约 200 行轮转、不进 SQLite（见 tradeloupe/cycle.py）。
-# 放模块级是因为 Brain 在 Runner 里比 _cycle_book 更早建出来 —— 路径必须先生成。
-RAW_PATH = cycle_mod.raw_path_for(os.path.join(ROOT, "data"))
+# 路径**跟着数据库走**（默认 data/tradeloupe.db → data/brain_raw.jsonl；`--db /tmp/x.db`
+# → /tmp/brain_raw.jsonl）。以前写死仓库 data/：每次跑测试都往仓库里写一份，19:42 已经
+# 118 KB 还在长（ZCode 复检 P2）。函数在 main 里按 --db 算，Runner 也可以直接传。
 
 def _code_fingerprint():
     """撮合、账本、策略的源码指纹。只算会改变成交的那几个目录。"""
@@ -112,7 +113,8 @@ class Runner:
                  offline=False, log=print, get_json=None,
                  brain_cmd=None, brain_timeout=60_000, brain_name=None, brain_warmup=0,
                  brain_push=False, brain_env=None, brain_fp=None,
-                 quote_stream=False, quotes=None, policy=None, kline_stream=False):
+                 quote_stream=False, quotes=None, policy=None, kline_stream=False,
+                 raw_path=None):
         self.log = log
         self.strategy = strategy
         if brain_cmd and brain_push:
@@ -132,14 +134,16 @@ class Runner:
         self._brain_stop = threading.Event()   # 进程要退时置位：让大脑的等待立刻放行
         self._brain_warmup = int(brain_warmup or 0)
         if brain_cmd or brain_push:
-            data_dir = os.path.join(ROOT, "data")
+            # 大脑的日志与原始往返跟数据库同目录：临时实例不该往仓库 data/ 里写东西
+            data_dir = os.path.dirname(os.path.abspath(db_path)) or os.path.join(ROOT, "data")
+            os.makedirs(data_dir, exist_ok=True)
             self.brain = brain.Brain(
                 mode="push" if brain_push else "cmd", cmd=brain_cmd,
                 timeout_ms=brain_timeout,
                 name=brain_name or brain_cmd or "外部大脑（推送式）",
                 log_path=os.path.join(data_dir, "brain_decisions.jsonl"),
                 # 每次真问一次的原始往返：页面「这一拍」的回答原文从这里取
-                raw_path=RAW_PATH,
+                raw_path=raw_path or cycle_mod.raw_path_for(data_dir),
                 store=self.store, run_id_fn=self._config_run_id,
                 # POST 到达时按**此刻**的 watchlist 重校验：建请求时那份可能已经变了
                 watchlist_fn=lambda: list(self.watchlist),
@@ -229,7 +233,13 @@ class Runner:
         # 最近 12 拍"这一拍到底发生了什么"：内存环形缓冲，不落库（见 tradeloupe/cycle.py）。
         # 页面「这一拍」只读 /api/cycle，不再从 /api/state 的最后一拍拼。
         self._cycle_book = cycle_mod.CycleBook()
-        self._raw_path = RAW_PATH
+        # 这一拍的成交/平仓：成交事件推出来时就按拍收进来，_record_beat 用完清空。
+        # 以前 _record_beat 去 events[-40:] 里捞 —— 一次心跳里成交多、日志杂
+        # （启动重放、连跑多拍）就会串拍或漏报（ZCode 复检 P1）。
+        self._beat_executed = {}
+        # 原始往返路径：优先用调用方给的（main 按 --db 算），否则跟数据库同目录
+        self._raw_path = raw_path or cycle_mod.raw_path_for(
+            os.path.dirname(os.path.abspath(db_path)) or os.path.join(ROOT, "data"))
 
         # K 线推流线程**最后**才起：它一跑就会调 _on_kline_closed，
         # 那条路径要用 _lock / _bar_event / store —— 上面任何一个字段没就绪，
@@ -342,6 +352,17 @@ class Runner:
               "symbol": symbol or "", "text": text, "data": data or {}}
         with self._lock:
             self._events.append(ev)
+            # 成交/平仓顺手收进"这一拍"：按推出来的顺序攒，_record_beat 用完清空。
+            # 这样不依赖 events 的长度窗口，也不会把拍外的事件算进来。
+            if kind in ("fill", "exit") and symbol:
+                # 测试里用 Runner.__new__ 只摆几个属性，桶可能还没有：现用现建
+                bucket = getattr(self, "_beat_executed", None)
+                if bucket is None:
+                    bucket = self._beat_executed = {}
+                lst = bucket.setdefault(symbol, [])
+                lst.append({"kind": kind, "text": text, "ts": ev["ts"],
+                            "data": ev.get("data") or {}})
+                del lst[:-8]          # 同一标的同一拍最多留 8 条
         return ev
 
     @staticmethod
@@ -539,6 +560,28 @@ class Runner:
         }
 
     # ---- 一拍一档（/api/cycle）----
+    def _drain_executed(self):
+        """把"这一拍"收到的成交/平仓取走并清空桶。
+
+        `_push_event` 边推边收（按标的、按推出顺序），这里一次取完：
+        同一标的同一拍先买后卖两条都留着（末条当"最新"，`all` 留最近 4 条）。
+        以前是去 `events[-40:]` 里捞 —— 一次心跳里事件多（启动重放、连跑多拍、
+        多标的同拍成交）就会串到上一拍、或者被挤出窗口漏报（ZCode 复检 P1）。
+        """
+        with self._lock:
+            bucket = getattr(self, "_beat_executed", None) or {}
+            taken = {k: list(v) for k, v in bucket.items()}
+            self._beat_executed = {}
+        executed = {}
+        for sym, items in taken.items():
+            if not items:
+                continue
+            last = items[-1]
+            executed[sym] = {"kind": last["kind"], "text": last.get("text"),
+                             "ts": last.get("ts"), "data": last.get("data") or {},
+                             "all": [dict(x) for x in items[-4:]]}
+        return executed
+
     def _record_beat(self, inserted):
         """把这一拍装进内存档（最近 12 拍）。显示用，不参与任何账。
 
@@ -549,19 +592,7 @@ class Runner:
         if bar_ts is None:
             return None
         defs = self._decisions()
-        # 本拍真成交/真平仓：只从事件流里拿（那是唯一记"真发生了"的地方）
-        executed = {}
-        for ev in list(self._events)[-40:]:
-            if ev.get("kind") in ("fill", "exit") and ev.get("symbol"):
-                # 同一标的同一拍可能先买入又止损出场：两条都留着（末条当"最新"），
-                # 页面第 6 段能按顺序念完，不会只剩最后一条把买入抹掉。
-                prev = executed.get(ev["symbol"]) or {}
-                all_ev = list(prev.get("all") or [])
-                all_ev.append({"kind": ev["kind"], "text": ev.get("text"),
-                               "ts": ev.get("ts"), "data": ev.get("data")})
-                executed[ev["symbol"]] = {"kind": ev["kind"], "text": ev.get("text"),
-                                          "ts": ev.get("ts"), "data": ev.get("data"),
-                                          "all": all_ev[-4:]}
+        executed = self._drain_executed()
         acct = self._account() or {}
         money = {"final": acct.get("final"), "equity_now": acct.get("equity_now"),
                  "cash": acct.get("cash"),
@@ -1611,6 +1642,9 @@ def main(argv=None):
                         # 实时报价只在真跑时开：离线 / 测试不连网，也不起后台线程
                         quote_stream=not args.offline,
                         kline_stream=not args.offline and not args.no_kline_stream,
+                        # 原始往返跟数据库同目录：临时库不往仓库 data/ 里写（ZCode P2）
+                        raw_path=cycle_mod.raw_path_for(
+                            os.path.dirname(os.path.abspath(args.db)) or os.path.join(ROOT, "data")),
                         policy=pol)
     except watchlist.WatchlistError as exc:
         print(f"  标的列表有问题：{exc}")

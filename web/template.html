@@ -3416,12 +3416,15 @@ function beatViewOffline(){
              decisions_n: b0.decisions_n, rejects: b0.rejects || [], error: b0.error,
              request: rq, answer: b0.answer || null, answer_truncated: false,
              answer_source: null,
-             asked_this_beat: (rq.as_of != null && syms.length)
-               ? Number(rq.as_of) === Math.max.apply(null, syms.map(r => Number(r.close_ts || r.bar_ts) || 0).filter(Boolean).concat([Number(rq.as_of)]))
-               : true};
+             // 离线快照里的"最后一拍"就是当时真问过的那一拍：有请求号有标的才算问过。
+             // （以前这里拿 as_of 跟 close_ts 硬比，两边不是同一个时间轴，永远对不上，
+             //   页面就会出现"这一拍没问大脑"却又有回答原文的自相矛盾。）
+             asked_this_beat: !!(rq.as_of != null && syms.length)};
   }
+  const notes = ['离线快照：这是快照里装进去的最后一拍；原始往返（brain_raw.jsonl）'
+               + '只在实时实例里有，不会随快照发布'];
   return {found: syms.length > 0 || !!brain, bar_ts: null, cycle: null, new_bars: null,
-          brain: brain, symbols: syms, account: a, notes: [], recent_bar_ts: []};
+          brain: brain, symbols: syms, account: a, notes: notes, recent_bar_ts: []};
 }
 
 function beatQs(){
