@@ -278,5 +278,59 @@ class LedgerTest(unittest.TestCase):
                          sum(1 for t in a["trades"] if t.get("reason") != "open_at_end"))
 
 
+class _BuyOnLast:
+    """只在最后一根出买信号 —— 逼出"还挂着没成交"的那张单。"""
+    name = "buy_on_last"
+    label = "测试用"
+
+    def __init__(self, n):
+        self.n = n
+
+    def prepare(self, bars):
+        return {}
+
+    def warmup(self):
+        return 0
+
+    def on_bar(self, bars, i, has_position, cache):
+        from tradeloupe.strategies.base import Decision
+        if not has_position and i == self.n - 1:
+            return Decision(enter=True, stop_distance=5.0, reason="最后一根买",
+                            diag={"upper": bars[i]["close"], "atr": 0.1})
+        return Decision(reason="等", diag={"upper": None, "atr": 0.1})
+
+
+class PendingAtEndTest(unittest.TestCase):
+    """ZCode 指出的边界：最后一根出信号 → 这单等不到下一根开盘，必须有结局。
+
+    不补的话 signals 里会留一条 state='new'，
+    "filled + rejected + lost_slot + cancelled" 比信号数少 1，守恒和分类同时错。
+    """
+
+    def test_last_bar_signal_gets_pending_at_end(self):
+        bars = [{"ts": i * 1000, "open": 100.0 + i, "high": 101.0 + i,
+                 "low": 99.0 + i, "close": 100.5 + i} for i in range(5)]
+        res = engine.run_portfolio({"AAAUSDT": bars},
+                                   lambda: _BuyOnLast(5), sizing="equal")
+        a = res["account"]
+        self.assertEqual(len(a["signals"]), 1)
+        self.assertEqual(len(a["trades"]), 0)
+        codes = [b["code"] for b in a["blocks"]]
+        self.assertEqual(codes, ["pending_at_end"])
+        self.assertEqual(a["blocks"][0]["signal_id"], a["signals"][0]["id"])
+
+    def test_pending_at_end_lands_as_cancelled(self):
+        bars = [{"ts": i * 1000, "open": 100.0 + i, "high": 101.0 + i,
+                 "low": 99.0 + i, "close": 100.5 + i} for i in range(5)]
+        a = engine.run_portfolio({"AAAUSDT": bars},
+                                 lambda: _BuyOnLast(5), sizing="equal")["account"]
+        st = store.Store(tempfile.mktemp(suffix=".db"))
+        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                         run_id="r1")
+        cnt = st.ledger_summary("r1")["signals"]
+        st.close()
+        self.assertEqual(cnt, {"cancelled": 1})     # 不留 new
+
+
 if __name__ == "__main__":
     unittest.main()

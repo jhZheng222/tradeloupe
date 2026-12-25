@@ -177,7 +177,7 @@ def count_trades(conn, symbol=None):
 
 _REJECTED = ("already_in_position", "no_stop_distance")   # 规则不允许
 _LOST = ("slot_taken",)                                    # 允许，但仓位/现金没抢到
-_CANCELLED = ("unfilled", "no_bar", "duplicate")           # 订单没成立：过期、没K线、去重
+_CANCELLED = ("unfilled", "no_bar", "duplicate", "pending_at_end")   # 订单没成立
 
 
 def append_ledger(conn, trades, snap, signals=None, blocks=None, strategy=None,

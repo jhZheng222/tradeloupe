@@ -230,6 +230,7 @@ PIPELINE_BLOCK_TEXT = {
     "slot_taken": SLOT_BLOCK_TEXT,
     "duplicate": "这个标的已经有一张待成交的单，这一拍的同向信号不再重复下单",
     "no_bar": "排了单，但下一拍这个标的没有 K 线，单子作废",
+    "pending_at_end": "样本结束时这张单还挂着，等不到下一根开盘，没法成交",
 }
 
 
@@ -457,6 +458,15 @@ class PortfolioPipeline:
     def finish(self):
         # 末尾还拿着的仓位：账本里必须有它们的"买入"，否则重放现金会凭空多出持仓成本。
         # 但它们没有卖出 —— open_at_end 那笔"按收盘价估值"不是成交，不写进账本。
+        # 末尾还挂着的买单：这份数据到这儿就完了，它等不到下一根开盘。
+        # 不补这条，signals 里会留一条 state='new'，
+        # "filled + rejected + lost_slot + cancelled" 就比信号数少 1。
+        for sym, pb in list(self.pending_buy.items()):
+            self.blocks.append({"signal_id": pb.get("signal_id"),
+                                "signal_ts": pb.get("signal_ts"), "symbol": sym,
+                                "code": "pending_at_end",
+                                "text": PIPELINE_BLOCK_TEXT["pending_at_end"]})
+        self.pending_buy.clear()
         open_positions = [{k: p.get(k) for k in
                            ("symbol", "strategy", "qty", "entry_px", "entry_raw",
                             "entry_ts", "entry_fee", "stop", "signal_id")}
