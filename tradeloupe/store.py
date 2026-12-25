@@ -637,15 +637,23 @@ def brain_decision_map(conn, run_id):
 
 
 def brain_decision_at(conn, run_id, bar_ts):
-    """这一拍在这本 run 里有没有已经落库的判断。只要一条就够（`LIMIT 1`）。
+    """这一拍在这本 run 里有没有**可用**的判断。只要一条就够（`LIMIT 1`）。
 
     为什么单独一个函数：跑批每 60 秒心跳都要问一次"这一拍是不是启动前就问过了"，
     以前为了这个布尔值把整张 `brain_decisions` 读成字典（几千行 × 每条 diag 解 JSON）。
+
+    被拒的条目也会落库（重放要看拒因），但那不是决策 —— 和 `brain_decision_map`
+    同一个口径跳过，免得"被拒的一拍"被页面说成"沿用启动前已落库的判断"。
     """
-    row = conn.execute(
-        "SELECT 1 FROM brain_decisions WHERE run_id=? AND bar_ts=? LIMIT 1",
-        (run_id, int(bar_ts))).fetchone()
-    return bool(row)
+    rows = conn.execute(
+        "SELECT diag FROM brain_decisions WHERE run_id=? AND bar_ts=? LIMIT 32",
+        (run_id, int(bar_ts))).fetchall()
+    for r in rows:
+        diag = _loads(r["diag"]) if r["diag"] else {}
+        if isinstance(diag, dict) and diag.get("__tl_reject__"):
+            continue
+        return True
+    return False
 
 
 def _loads(raw):

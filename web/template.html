@@ -1495,6 +1495,9 @@ function renderTop(){
   moneyTone(document.getElementById('topReal'), real);
   moneyTone(document.getElementById('topBalance'), (a && a.initial) ? Number(net||0) - Number(a.initial) : null);
 
+  // 5 秒轻量态更新过钱，就用它收尾：这里再用旧 DATA 重写一遍就是那个 bug。
+  if(LIGHT_MONEY) paintMoney(LIGHT_MONEY);
+
   // 有实时价就用实时价盖掉这一屏的"上一根收盘"口径。
   // 放在这里而不是只放在调用处：任何一次重渲染最后都会落到 live，
   // 不用去猜"哪个回调先跑"，也不会出现"实时块拿了、屏幕还是收盘价"。
@@ -3143,6 +3146,12 @@ async function pollStatus(){
    大脑状态刷新一遍。全量 /api/state 两个标的就 1 MB 以上，只能在这一拍真的
    动了账本时拉 —— 以前没有中间档，用户盯着"第 N 拍"要等账本变化才动。 */
 let LIGHT_NOW = null, _lightFail = 0;
+// 轻量态（5 秒）给的那份"钱"：比 /api/state 新，renderTop 不能拿旧账本盖回去
+let LIGHT_MONEY = null;
+// "上一拍是第几次心跳"只由 pollActivity 自己维护：以前从 ACT.cycles 读，
+// 而 paintLight 会把 ACT.cycles 改成更新的拍数 → 比较永远为假 → refreshState 不触发，
+// 页面就停在旧账本上（成交有、日志有、钱不变）。
+let _lastCyclesSeen = null;
 async function pollLight(){
   if(!LIVE) return;
   try{
@@ -3159,6 +3168,28 @@ async function pollLight(){
 function paintLight(j){
   try{
     const m = (j && j.money) || {};
+    // 5 秒轻量拉到的钱是"此刻"的；/api/state 可能是上一拍的。记住它，
+    // 下一次 renderTop()（状态/行情回调都会走到）别拿旧账本把这几个数盖回去。
+    LIGHT_MONEY = m;
+    paintMoney(m);
+    // 拍数：轻量态比账本新，六器官里的"第 N 拍"跟着它走
+    const bc = (j && j.beat && j.beat.cycle != null) ? Number(j.beat.cycle) : null;
+    if(bc != null && typeof ACT !== "undefined"){
+      ACT = Object.assign({}, ACT || {}, {cycles: (j.cycles != null ? j.cycles : ACT && ACT.cycles),
+        beat: Object.assign({}, (ACT && ACT.beat) || {},
+                            {cycle: bc, new_bars: (j.beat.new_bars != null ? j.beat.new_bars : null),
+                             bars: (ACT && ACT.beat && ACT.beat.bars)})});
+      if(typeof updateOrgans === "function") updateOrgans();
+    }
+  }catch(e){ /* 画不上就等下一次，不抛错、不打断页面 */ }
+}
+
+/* 顶栏那几个"钱"的格子：一处写，paintLight 与 renderTop 共用。
+   以前这段只活在 paintLight 里，renderTop 每 5 秒用旧快照重写一遍 ——
+   于是"成交了、日志滚了，可用现金和持仓市值却纹丝不动"。 */
+function paintMoney(m){
+  m = m || {};
+  try{
     if(m.equity != null){
       setText('topBalance', px2(m.equity));
       moneyTone(document.getElementById('topBalance'),
@@ -3190,15 +3221,6 @@ function paintLight(j){
     if(m.realized_count != null) setText('topTrades', String(m.realized_count));
     if(m.realized_wins != null) setText('topWins', String(m.realized_wins));
     if(m.realized_losses != null) setText('topLosses', String(m.realized_losses));
-    // 拍数：轻量态比账本新，六器官里的"第 N 拍"跟着它走
-    const bc = (j && j.beat && j.beat.cycle != null) ? Number(j.beat.cycle) : null;
-    if(bc != null && typeof ACT !== "undefined"){
-      ACT = Object.assign({}, ACT || {}, {cycles: (j.cycles != null ? j.cycles : ACT && ACT.cycles),
-        beat: Object.assign({}, (ACT && ACT.beat) || {},
-                            {cycle: bc, new_bars: (j.beat.new_bars != null ? j.beat.new_bars : null),
-                             bars: (ACT && ACT.beat && ACT.beat.bars)})});
-      if(typeof updateOrgans === "function") updateOrgans();
-    }
   }catch(e){ /* 画不上就等下一次，不抛错、不打断页面 */ }
 }
 
@@ -3238,7 +3260,9 @@ async function pollActivity(){
   try{
     const a = await getJson('/api/activity?since=' + logSeen + '&limit=80');
     actMiss = 0;
-    const prevCycles = ACT ? ACT.cycles : null;
+    // 上一拍只看自己记的数（ACT.cycles 会被 paintLight 改写成更新的拍数）
+    const prevCycles = _lastCyclesSeen;
+    if(a.cycles != null) _lastCyclesSeen = a.cycles;
     ACT = a;
     renderScanLine();
     appendEvents(a.events);
@@ -3246,13 +3270,14 @@ async function pollActivity(){
     updateOrgans();
     renderFlowStats();
     refreshBeat();
-    if(prevCycles !== null && a.cycles > prevCycles){
-      runPulse(a.events);
-      const kinds = new Set((a.events || []).map(e => e.kind));
-      const moved = STATE_KINDS.some(k => kinds.has(k));
-      const newBars = a.scan && a.scan.new_bars > 0;
-      if(moved || newBars) refreshState();
-    }
+    const kinds = new Set((a.events || []).map(e => e.kind));
+    const moved = STATE_KINDS.some(k => kinds.has(k));
+    const newBars = a.scan && a.scan.new_bars > 0;
+    const advanced = prevCycles !== null && a.cycles > prevCycles;
+    if(advanced) runPulse(a.events);
+    // 只要这一轮真有新事件（或多了新 K 线）就拉一次 —— 不靠"拍数比上次大"这一个条件：
+    // 那一拍的钱可能正是拍数没变、但成交已经记账了（补问历史、重算）。
+    if(moved || newBars || advanced) refreshState();
     tickClock();
   }catch(e){
     actMiss++;
@@ -3284,6 +3309,7 @@ async function loadState(){
   WAITING_BACKEND = false;
   const keep = (current && payload.symbols[current]) ? current : null;
   DATA = payload; LIVE = true; current = keep;
+  LIGHT_MONEY = null;          // 整份 /api/state 刚到，比任何轻量态都新
   render();
 }
 
