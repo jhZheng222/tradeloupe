@@ -274,7 +274,11 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
         "initial": m["initial"], "final": m["final"],
         "total_return": m["total_return"], "max_dd": m["max_dd"],
         "trades": m["trades"], "win_rate": m["win_rate"],
-        "profit_factor": m["profit_factor"], "exposure": m["exposure"],
+        # 没有亏损交易时盈亏比是"无穷大"，那不是合法 JSON —— 浏览器 JSON.parse 会
+        # 直接失败、整页空白。和单标的那里同一个口径：无穷大记 99。
+        "profit_factor": (m["profit_factor"]
+                          if m["profit_factor"] != float("inf") else 99),
+        "exposure": m["exposure"],
         "fees_total": m["fees_total"], "avg_hold_bars": m["avg_hold_bars"],
         "buy_hold": m["buy_hold"], "alpha": m["alpha"],
         "sizing": acc["sizing"], "budget": acc["budget"],
@@ -288,6 +292,24 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
         "blocks": len(acc["blocks"]), "signals": len(acc["signals"]),
         "scanned": acc["scanned"],
     }
+
+
+def jsonable(obj):
+    """把任何非有限浮点换成 None —— 保证 payload 一定是合法 JSON。
+
+    单个字段写 float("inf") 是个很好犯的错（盈亏比、收益率、夏普都会碰上 0 分母），
+    而 JSON 标准里没有 Infinity：浏览器 JSON.parse 一失败，整页就没有数据了。
+    在出账这一层统一兜住，比在几十个字段上各写一遍 if 更可靠。
+    """
+    if isinstance(obj, float):
+        if obj != obj or obj in (float("inf"), float("-inf")):
+            return None
+        return obj
+    if isinstance(obj, dict):
+        return {k: jsonable(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [jsonable(v) for v in obj]
+    return obj
 
 
 def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",

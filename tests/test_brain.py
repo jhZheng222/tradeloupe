@@ -646,6 +646,23 @@ class BrainInPipelineTest(unittest.TestCase):
         p.run()
         self.assertEqual(b.calls, 0)
 
+    def test_new_bar_after_restart_asks_exactly_once(self):
+        """重启后第一拍正好有一根新收盘 K 线：要问，而且只问一次（§8.6 的原始动机）。"""
+        b, ses = self._session(ECHO_ALL)
+        data = {"AAAUSDT": _bars(7)}              # ts 0..6000
+        ses.decisions = {(t, "AAAUSDT"): {"bar_ts": t, "symbol": "AAAUSDT",
+                                          "enter": False, "exit": False,
+                                          "stop_distance": None, "trailing_stop": None,
+                                          "reason": "以前问过", "diag": {}}
+                         for t in range(0, 6000, 1000)}
+        ses.asked_before = 5000                   # 上次问到 5000，库里还没有 6000
+        ses.bind(data, account={"cash": 10000.0, "equity": 10000.0})
+        p = engine.PortfolioPipeline(data, lambda: strategies.load("brain"),
+                                     sizing="equal")
+        p.run()
+        self.assertEqual(b.calls, 1)
+        self.assertEqual(ses.asked_as_of, {6000})
+
     def test_timeout_means_no_trade(self):
         """大脑超时 → 一笔都不下，账户还是起点。"""
         path = _write(self.tmp, "slow.py", "import time\ntime.sleep(2)\n")

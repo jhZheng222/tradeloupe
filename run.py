@@ -544,7 +544,7 @@ class Runner:
             payload["live"] = self.live_block()
             payload["brain"] = self.brain_block()
             payload["meta"]["generated_at"] = now_ms()
-            blob = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            blob = _dump(payload)
             with self._lock:
                 self._state_json = blob
             return True
@@ -580,7 +580,7 @@ class Runner:
                                          generated_at=now_ms(), live=self.live_block(),
                                          books=BOOKS, ledger=led)
         payload["brain"] = self.brain_block()
-        blob = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        blob = _dump(payload)
         with self._lock:
             self._state_json = blob
             self._payload_cache = (sig, payload)
@@ -593,8 +593,28 @@ class Runner:
                 self.store.set_meta("brain_asked:" + self._config_run_id(), asked)
             except Exception:
                 pass          # meta 写不进去最多多问一次，不影响账
-            self._push_event("brain", None, "问过大脑：%d 拍（最近 as_of=%d）"
-                             % (len(self.brain_session.asked_as_of), asked), {})
+            n_asked = len(self.brain_session.asked_as_of)
+            last = self.brain._last or {}
+            state = last.get("status") or "?"
+            ms = last.get("latency_ms")
+            got = len(last.get("decisions") or {})
+            if state in ("ok", "partial"):
+                text = "问大脑：%s · %d 条可用 · %s%s" % (
+                    state, got, ("%.1fs" % (ms / 1000.0)) if ms else "—",
+                    ("（这 %d 拍是补问的历史）" % n_asked) if n_asked > 1 else "")
+            elif state == "timeout":
+                text = "大脑没回话：超时（%s），这一拍不动手" % (last.get("error") or "")
+            elif state == "superseded":
+                text = "大脑这一拍被下一拍顶掉了：不动手"
+            else:
+                text = "大脑回话没法用（%s）：这一拍不动手" % (last.get("error") or state)
+            self._push_event("brain", None, text, {"as_of": asked, "state": state})
+            if last.get("rejects"):
+                first = last["rejects"][0]
+                self._push_event("brain", first.get("symbol") or None,
+                                 "大脑有 %d 条被判不合法：%s — %s"
+                                 % (len(last["rejects"]), first.get("code"),
+                                    first.get("text")), {"rejects": last["rejects"]})
         return True
 
     def _read_ledger_from_db(self, payload):
@@ -901,6 +921,16 @@ class Runner:
             self.store.close()
         except Exception:
             pass
+
+
+def _dump(payload):
+    """出账统一在这里序列化：非有限数先变成 null，再确保是合法 JSON。
+
+    allow_nan=False 是最后一道闸：万一哪天有人绕过 jsonable 塞了个 inf 进来，
+    这里会当场报错，而不是把一个浏览器解析不了的 payload 发出去。
+    """
+    return json.dumps(snapshot.jsonable(payload), ensure_ascii=False,
+                      separators=(",", ":"), allow_nan=False)
 
 
 def load_page_template(path):
