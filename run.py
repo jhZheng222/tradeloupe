@@ -637,7 +637,9 @@ class Runner:
                  "unrealized": acct.get("unrealized_pnl"),
                  "positions": len(acct.get("open_positions") or []),
                  "open_risk_parts": acct.get("open_risk_parts"),
-                 "open_risk_cap": acct.get("open_risk_cap")}
+                 "open_risk_cap": acct.get("open_risk_cap"),
+                 # 第 5 段"上限是怎么算的"要念这句；以前只有 light_view 带，实时 /api/cycle 缺
+                 "open_risk_cap_note": acct.get("open_risk_cap_note")}
         entry = cycle_mod.build_entry(
             bar_ts, self.cycles, now_ms(), inserted,
             self.brain_block(), defs, executed, money)

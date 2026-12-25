@@ -3151,6 +3151,16 @@ function paintLight(j){
       moneyTone(document.getElementById('topRisk'),
                 (m.open_risk_cap != null && Number(m.open_risk) > Number(m.open_risk_cap)) ? 1 : null);
     }
+    // 说明文也要跟着这五秒的数字走：只刷数字不刷说明，会出现"数字是新的、
+    // 说明还写着上一份快照的'按中间价/60 秒前'"。这里只写不依赖算账的实话，
+    // 等 /api/state 回来再换成更细的那一版。
+    setText('topNetNote', '现金 + 持仓（这五秒轮询刷的）');
+    setText('topCashNote', '还没买成仓位的钱（这五秒轮询刷的）');
+    if(m.positions != null)
+      setText('topPosNote', m.positions ? (m.positions + ' 个标的在手上') : '此刻空仓，钱全在现金里');
+    setText('topFloatNote', m.positions ? '没卖，不算已落袋' : '空仓，没有浮动盈亏');
+    if(m.realized_count != null)
+      setText('topRealNote', '已平 ' + m.realized_count + ' 笔（胜负见下）');
     if(m.realized_count != null) setText('topTrades', String(m.realized_count));
     if(m.realized_wins != null) setText('topWins', String(m.realized_wins));
     if(m.realized_losses != null) setText('topLosses', String(m.realized_losses));

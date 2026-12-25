@@ -221,5 +221,35 @@ class RulesPacing(unittest.TestCase):
                       "改完参数规则手册里的参数表就旧了，缓存必须作废")
 
 
+class BeatMoneyAndLightNotes(unittest.TestCase):
+    """P3：第 5 段的"上限按最近净值算"实时也要有；5 秒轮询的说明文不许停在旧值。"""
+
+    def test_record_beat_money_carries_cap_note(self):
+        with open(os.path.join(ROOT, "run.py"), encoding="utf-8") as fh:
+            src = fh.read()
+        i = src.index("def _record_beat")
+        body = src[i:i + 2000]
+        self.assertIn('"open_risk_cap_note"', body,
+                      "实时 /api/cycle 的第 5 段靠这句，以前只有 light_view 带")
+
+    def test_light_view_money_has_the_note(self):
+        v = cycle.light_view(now=T0, cycles=3, new_bars=None, poll_seconds=30,
+                             next_cycle_in_s=10, beat=None, brain_block=None,
+                             account={"open_risk_cap": 500.0,
+                                      "open_risk_cap_note": "上限按最近一拍净值算"},
+                             scan=None, seq=1)
+        self.assertEqual(v["money"]["open_risk_cap_note"], "上限按最近一拍净值算")
+
+    def test_paint_light_updates_notes_too(self):
+        with open(os.path.join(ROOT, "web", "template.html"), encoding="utf-8") as fh:
+            src = fh.read()
+        i = src.index("function paintLight(")
+        body = src[i:src.index("function ", i + 10)]
+        for note in ("topNetNote", "topCashNote", "topPosNote", "topFloatNote",
+                     "topRealNote"):
+            self.assertIn("'%s'" % note, body,
+                          "5 秒轮询只刷数字不刷说明，会出现'数字新、说明旧'")
+
+
 if __name__ == "__main__":
     unittest.main()
