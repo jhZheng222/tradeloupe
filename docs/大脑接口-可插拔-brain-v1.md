@@ -295,3 +295,53 @@ ZCode 复核指出 7 处漏掉的契约，**全部采纳**。本节优先级高�
   `livefeed.parse_kline_message` 取 `k.v/k.q`。
 - 老表 `klines` 不动（仍只存 6 列）；迁移脚本把历史行的量写 `NULL`（不是 0）。
 - 回补：`scripts/backfill_volume.py --dst <副本>`（只写副本；只 UPDATE `volume IS NULL` 的行）。
+
+## 10. 一拍一档：`/api/cycle` + `/api/light` + `brain_raw.jsonl`（v1.18 第 5 步）
+
+页面「这一拍」以前是从 `/api/state` 的 `account.last_eval + brain` 拼的 —— 那是**账户视角的
+最后一拍**：问不了"上一拍"，也分不清"这一拍没问过大脑"和"这一拍没记录原文"。
+`brain_decisions` 是账本（12-31 后还要做空表对账），不该拿来当展示缓存。所以分两层：
+
+### 10.1 内存环（最近 12 拍，不落库）
+
+`tradeloupe/cycle.py` 的 `CycleBook`：`bar_ts` 为键，同一根 4h K 线的多次心跳**覆盖**同一条
+（拍是 K 线，不是心跳）。一条档案件：
+
+| 字段 | 含义 |
+|---|---|
+| `bar_ts` / `cycle` / `at` / `new_bars` | 这一拍是哪根 K 线、第几次心跳记的、记的时刻、这拍新增几根 |
+| `brain` | 问大脑的形状：`state`、`request{symbols,chars,version,bytes,truncated,request_id,as_of}`、`decisions_n`、`rejects`、`answer`、`asked_this_beat` |
+| `symbols[]` | 每个标的：`action`、`reason`、`close`、`signal`、`has_position`、`risk_state/code/note`、`executed`（本拍真成交/真平仓，来自事件流） |
+| `account` | 净值/现金/已实现/浮盈、`open_positions` 数、`open_risk_parts`、`open_risk_cap` |
+| `notes[]` | 缺口原样写：`这一拍没发生（不在最近 12 拍里…）`、`这一拍没问大脑…`、`这一拍没记录原文`、`被下一拍顶掉` |
+
+`GET /api/cycle[?bar_ts=<ms>][&symbol=BTCUSDT]`：默认最新一拍；`bar_ts` 乱给当没给；
+找不到就是 `found=false` + `notes`，**绝不用别的拍填**。最多回 24 个标的（多于此写进 `notes`）。
+
+### 10.2 `data/brain_raw.jsonl`（旁路，不进 SQLite）
+
+每次**真问**一次大脑一行：`{bar_ts, request_id, ts, status, latency_ms, source,
+request:{symbols, n_symbols, chars, context_version, intervals, prompt_source},
+answer_raw（截 2000）, answer_truncated, rejects, error}`。
+
+- 0600、约 200 行轮转（读-写临时文件-换名），**永不长大**；
+- `source`：`live` 实时心跳 / `replay` 预热重放（回放问的题不许冒充"这一拍真问过"）；
+- 绝不落 key、base_url、prompt 原文；`prompt_source` 只记 `custom|default`；
+- push 模式的"原文"是 `submit` 收到的那份 body（`submitted_raw`），所以
+  `Brain.block()["answer"]` 在 push 模式不再恒为空；
+- 试问（试问不写账本）仍只写 `brain_dryrun.jsonl`，不进这里。
+
+### 10.3 `/api/light`
+
+5 秒轮询用的轻量形状：`{now, cycles, new_bars, poll_seconds, next_cycle_in_s, seq,
+beat{bar_ts,cycle,new_bars}, brain{enabled,state,request_bytes,request_version,latency_ms,
+decisions_n,error}, money{equity,cash,positions,unrealized,realized,open_risk}, scan{text,bars}}`。
+**不带**标的明细、不带原文（24 标的也在几 KB，红线 200 KB 写在 `cycle.LIGHT_MAX_BYTES`）。
+`/api/state` 的默认形状不变。
+
+### 10.4 页面怎么用
+
+「这一拍」只读 `/api/cycle`（一套渲染）：实时读服务端；离线快照把 `last_eval + brain`
+拼成同一形状再渲染，不保留两份代码。第 1 段按**收盘时刻**（`bar_ts + 4h`）说"哪一根"；
+第 6 段把 `notes` 原样念出来；「翻看」列出环里那几拍，点一下换 `bar_ts` 重取。
+`superseded` / `replay` 已翻成中文，`request.as_of` 对不上这一拍时写"这一拍没问大脑"。

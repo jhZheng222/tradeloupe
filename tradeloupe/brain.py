@@ -429,7 +429,8 @@ class Brain:
 
     def __init__(self, mode="cmd", cmd=None, timeout_ms=DEFAULT_TIMEOUT_MS,
                  name=None, log_path=None, store=None, run_id_fn=None,
-                 watchlist_fn=None, stop_event=None, extra_env=None, fp_suffix=None):
+                 watchlist_fn=None, stop_event=None, extra_env=None, fp_suffix=None,
+                 raw_path=None, prompt_source=None):
         self.mode = mode
         self.cmd = cmd
         # 只给这个子进程的环境变量（LLM 的 key / base_url / model 从这里进去）。
@@ -440,6 +441,11 @@ class Brain:
         self.timeout_ms = int(timeout_ms)
         self.name = name or (cmd if cmd else "外部大脑（推送式）")
         self.log_path = log_path
+        # 每次真问一次的原始往返（0600、约 200 行轮转、不进 SQLite）。
+        # 页面「这一拍」的回答原文从这里取 —— push 模式原来恒为空就是因为没有这一层。
+        self.raw_path = raw_path
+        # prompt 是人写的还是默认的：只记来源，绝不记 prompt 原文
+        self.prompt_source = prompt_source
         self.store = store                 # 判断落库（SQLite）
         self.run_id_fn = run_id_fn         # 写进哪一本账
         # 此刻的扫描清单。POST 到达时按它重校验 —— 建请求时的那份可能已经变了。
@@ -451,6 +457,7 @@ class Brain:
         self._pending = None               # push：当前这一拍
         self._known = {}                   # request_id -> 结局（给 404/410 用）
         self._last = None
+        self._source_hint = "live"   # live / replay：只决定原始往返日志怎么标来源
         self._procs = set()
         self.calls = 0
 
@@ -729,6 +736,12 @@ class Brain:
                 watchlist=self._watchlist())
             p["status"] = "applied"
             p["decisions"], p["rejects"], p["result"] = decisions, rejects, status
+            # push 模式的"回答原文"就是交上来的这份 body（cmd 模式是子进程的 stdout）。
+            # 页面"这一拍"要能给人看原文，靠的就是这一句 + brain_raw.jsonl。
+            try:
+                p["submitted_raw"] = json.dumps(payload, ensure_ascii=False)
+            except (TypeError, ValueError):
+                p["submitted_raw"] = ""
             p["fingerprint"] = json.dumps(payload, sort_keys=True, ensure_ascii=False)
             p["latency_ms"] = int(time.time() * 1000 - p["created_ms"])
             self._known[rid] = status
@@ -792,7 +805,8 @@ class Brain:
         if status == "applied":
             out = dict(base, status=req["result"], latency_ms=ms,
                        decisions=req["decisions"], rejects=req["rejects"],
-                       error=req.get("error"))
+                       error=req.get("error"),
+                       submitted_raw=req.get("submitted_raw") or "")
             return out
         if status == "superseded":
             return dict(base, status="superseded", latency_ms=ms,
@@ -805,7 +819,12 @@ class Brain:
 
     # ---------- 对外 ----------
     def ask(self, context, positions=None):
-        """问一次。永远返回一个结果字典，不抛异常 —— 判断失败不能拖垮系统。"""
+        """问一次。永远返回一个结果字典，不抛异常 —— 判断失败不能拖垮系统。
+
+        原始往返日志里的来源标记来自 `self._source_hint`（`live` 实时心跳 /
+        `replay` 预热重放），由 BrainSession 在调用前写好 —— 回放问的问题不该
+        冒充"今晚那一拍真问过"。签名不改，第三方实现的 Brain 形状不用跟着动。
+        """
         self.calls += 1
         if self.mode == "push":
             res = self._ask_push(context, positions)   # 校验/落库在 submit 里做完了
@@ -852,7 +871,50 @@ class Brain:
         res["req_bytes"] = context.get("ctx_bytes")
         res["req_truncated"] = context.get("ctx_truncated")
         self._last = res
+        self._append_raw(res, context, source=getattr(self, "_source_hint", "live"))
         return res
+
+    def _append_raw(self, res, context, source="live"):
+        """每次真问一次，落一行原始往返（`data/brain_raw.jsonl`）。
+
+        只记"问的是什么形状、答的是什么原文、结局是什么"：
+        - 不记 key、不记 base_url、不记 prompt 原文（只记 prompt 是自定义还是默认）；
+        - `answer_raw` 截 2000 字符，页面够看；
+        - push 模式下 `raw` 本来为空，`submit` 收到的那份 body 就是"原文"（见 submit）。
+        写失败只吞掉自己 —— 留痕不能拖垮交易。
+        """
+        if not self.raw_path:
+            return
+        from . import cycle as cycle_mod
+        try:
+            bar_ts = int(context.get("as_of"))
+        except (TypeError, ValueError):
+            return
+        answer = res.get("raw") or res.get("submitted_raw") or ""
+        answer = str(answer)
+        try:
+            cycle_mod.append_raw(self.raw_path, {
+                "bar_ts": bar_ts,
+                "request_id": res.get("request_id") or context.get("request_id"),
+                "ts": int(time.time() * 1000),
+                "status": res.get("status"),
+                "latency_ms": res.get("latency_ms"),
+                "source": source,
+                "request": {
+                    "symbols": len(context.get("symbols") or []),
+                    "n_symbols": len(context.get("symbols") or []),
+                    "chars": res.get("req_chars"),
+                    "context_version": context.get("context_version"),
+                    "intervals": list(context.get("context_tfs") or []),
+                    "prompt_source": self.prompt_source or "default",
+                },
+                "answer_raw": answer[:cycle_mod.ANSWER_MAX],
+                "answer_truncated": len(answer) > cycle_mod.ANSWER_MAX,
+                "rejects": res.get("rejects") or [],
+                "error": res.get("error"),
+            })
+        except Exception:            # 留痕是旁路，任何异常都不能冒到判断链上
+            pass
 
     def _persist(self, as_of, decisions, rejects, status, latency_ms, error):
         """判断按 (bar_ts, symbol) 落库 —— 重算时只读这里。留痕写 jsonl。
@@ -961,7 +1023,8 @@ class Brain:
                         "truncated": last.get("req_truncated"),
                         "request_id": last.get("request_id"),
                         "as_of": last.get("as_of")},
-            "answer": (last.get("raw") or "")[:2000],
+            # push 模式的"原文"是交上来的 body（`submitted_raw`），cmd 模式是 stdout（`raw`）
+            "answer": (last.get("raw") or last.get("submitted_raw") or "")[:2000],
             "error": last.get("error") or (
                 "进程要退，这一拍不等了" if last.get("status") == "stopped" else None),
             "calls": self.calls,
@@ -1133,8 +1196,23 @@ class BrainSession:
                                    "risk": self.risk,
                                    "recent_trades": self.recent_trades,
                                    "my_last": self._my_last(ts)})
+        hint = getattr(self.brain, "_source_hint", None)
+        if hint is not None:                 # 第三方 Brain 形状没有这个字段，就不写
+            self.brain._source_hint = self.source_for(ts)
         res = self.brain.ask(ctx, positions=self.positions)
         return res.get("decisions") or {}
+
+    def source_for(self, ts):
+        """这一问是实时心跳还是回放/预热。
+
+        实时心跳问的一定是"最新那根"（`ask_from_ts` 为 None 或等于最新根）；
+        往前翻历史都是回放 —— 原始往返日志里要分开写，不能让人以为
+        "今晚那一拍真问过"。
+        """
+        newest = max((b[-1]["ts"] for b in self.bars.values() if b), default=None)
+        if newest is None or ts == newest:
+            return "live"
+        return "replay"
 
 
 class BrainStrategy(Strategy):

@@ -12,6 +12,7 @@ import errno
 import json
 import socket
 import threading
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 INTERVAL_MS = 4 * 60 * 60 * 1000          # 4h
@@ -122,7 +123,8 @@ class LiveServer:
     def __init__(self, host="127.0.0.1", port=8080, status_fn=None, state_fn=None,
                  page_fn=None, symbols_fn=None, set_symbols_fn=None,
                  activity_fn=None, brain_context_fn=None, brain_decision_fn=None,
-                 settings_fn=None, set_settings_fn=None, log=print):
+                 settings_fn=None, set_settings_fn=None, cycle_fn=None,
+                 light_fn=None, log=print):
         self.host = host
         self.port = port
         self.status_fn = status_fn or (lambda: {})
@@ -140,6 +142,12 @@ class LiveServer:
         self.brain_decision_fn = brain_decision_fn or (lambda body: (
             400, {"error": "这个版本没接外部大脑", "hint": "用 --brain-cmd 启动后再试"}))
         # 大脑设置：页面里配供应商 / 模型 / key。响应永远不含 key 原文（见 settings.public）
+        # /api/cycle：一拍一档（最近 12 拍，内存）。页面「这一拍」只读这个。
+        self.cycle_fn = cycle_fn or (lambda bar_ts=None, symbol=None: {
+            "found": False, "symbols": [],
+            "notes": ["这个版本没有一拍一档（用 python3 run.py 启动后再试）"]})
+        # /api/light：5 秒轮询的轻量形状（不带标的明细、不带原文）
+        self.light_fn = light_fn or (lambda: {"hint": "这个版本没有轻量轮询"})
         self.settings_fn = settings_fn or (lambda: (
             200, {"brain": {"kind": "builtin"}, "effective": None,
                   "restart_required": False,
@@ -204,6 +212,25 @@ class LiveServer:
                             except ValueError:
                                 pass
                         self._json(200, server.activity_fn(limit=limit, since=since))
+                    elif path == "/api/cycle":
+                        q = self.path.split("?", 1)[1] if "?" in self.path else ""
+                        bar_ts, symbol = None, None
+                        for part in q.split("&"):
+                            if "=" not in part:
+                                continue
+                            k, v = part.split("=", 1)
+                            k = k.strip()
+                            v = urllib.parse.unquote(v.strip())
+                            if k == "bar_ts":
+                                try:
+                                    bar_ts = int(v)
+                                except ValueError:
+                                    bar_ts = None       # 乱给就当没给（回最新一拍）
+                            elif k == "symbol" and v:
+                                symbol = v
+                        self._json(200, server.cycle_fn(bar_ts=bar_ts, symbol=symbol))
+                    elif path == "/api/light":
+                        self._json(200, server.light_fn())
                     elif path == "/api/brain/context":
                         self._json(200, server.brain_context_fn())
                     elif path == "/api/settings":
@@ -214,7 +241,8 @@ class LiveServer:
                     else:
                         self._json(404, {"error": "没有这个地址",
                                          "hint": ("首页是 /，接口是 /api/status、/api/state、"
-                                     "/api/activity、/api/symbols、/api/brain/context")})
+                                     "/api/cycle、/api/light、/api/activity、/api/symbols、"
+                                     "/api/brain/context")})
                 except Exception as exc:  # 任何内部错误都翻译成人话，绝不给白页
                     self._json(500, {"error": "页面这里出了点问题", "detail": f"{type(exc).__name__}",
                                      "hint": "数据没丢，重启 python3 run.py 通常就好"})

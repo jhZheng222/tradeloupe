@@ -1,0 +1,318 @@
+"""一拍一档：`/api/cycle` 与 `/api/light` 的数据层（v1.18 第 5 步）。
+
+为什么要在内存里留一份"最近 12 拍"：
+页面的「这一拍」原来是从 `/api/state` 的 `account.last_eval + brain` 拼出来的 ——
+那是**账户视角的最后一拍**，问不了"上一拍"、"前三拍"，也没法区分"这一拍没问过大脑"
+和"这一拍没记录原文"。而 `brain_decisions` 表是账本，读取它的时刻是"重算/对账"，
+不该拿来当展示缓存（12-31 后还要对它做空表对账）。所以：
+
+- 最近 12 拍放 **Runner 内存环形缓冲**（不落库、不占磁盘）；
+- 每一拍一行：`bar_ts` 为键，同一根 K 线上的多次心跳**覆盖**同一条（拍是 K 线，不是心跳）；
+- 缺什么就如实说缺什么：`found=false` / `brain.asked=false` / `answer=null`，
+  绝不用别的拍的数字填这一拍，也绝不冒充 `brain_decisions` 表。
+
+`brain_raw.jsonl` 是另一件事：每次**真问**大脑（cmd / push 收到判断）一行原始往返，
+0600、约 200 行轮转、不进 SQLite。`/api/cycle` 的回答原文取自这里，
+所以"回答原文"这一栏的生命周期跟内存环解耦（重启后内存空了，原文还在）。
+"""
+from __future__ import annotations
+
+import json
+import os
+
+CYCLE_KEEP = 12                # 内存里留几拍
+RAW_KEEP_LINES = 200           # brain_raw.jsonl 留多少行
+ANSWER_MAX = 2000              # 页面能看到的回答原文上限（字符）
+SYMBOLS_MAX = 24               # 一拍最多回多少个标的（观察池上限就是 24）
+LIGHT_MAX_BYTES = 200 * 1024   # /api/light 的体积红线（24 标的也要远低于它）
+
+MISSING_DOC = "这一拍没记录原文"
+MISSING_BEAT = "这一拍没发生（不在最近 12 拍里，或者那时系统没在跑）"
+
+
+def _now_ms():
+    import time
+    return int(time.time() * 1000)
+
+
+class CycleBook:
+    """最近 N 拍的只读档：按 bar_ts 去重，满了挤掉最旧的一条。"""
+
+    def __init__(self, keep=CYCLE_KEEP):
+        self.keep = int(keep)
+        self._items = []          # 按写入顺序，旧的在前
+        self._lock = None
+
+    def put(self, entry):
+        """写一拍。同一 bar_ts 覆盖（心跳多次，拍只有一次）。"""
+        bar_ts = entry.get("bar_ts")
+        if bar_ts is None:
+            return entry
+        self._items = [e for e in self._items if e.get("bar_ts") != bar_ts]
+        self._items.append(entry)
+        if len(self._items) > self.keep:
+            self._items = self._items[-self.keep:]
+        return entry
+
+    def bar_ts_list(self):
+        return [e.get("bar_ts") for e in self._items]
+
+    def get(self, bar_ts=None):
+        """不给 bar_ts 就是最新一拍；给了就精确定位，找不到返回 None。"""
+        if not self._items:
+            return None
+        if bar_ts is None:
+            return self._items[-1]
+        try:
+            want = int(bar_ts)
+        except (TypeError, ValueError):
+            return None
+        for e in reversed(self._items):
+            if e.get("bar_ts") == want:
+                return e
+        return None
+
+    def __len__(self):
+        return len(self._items)
+
+
+# ---------- brain_raw.jsonl ----------
+
+def raw_path_for(data_dir):
+    return os.path.join(data_dir, "brain_raw.jsonl")
+
+
+def append_raw(path, rec, keep=RAW_KEEP_LINES):
+    """写一行原始往返，0600，超过 keep 行就把老的挤掉。
+
+    轮转用"读-写临时文件-换名"：一次最多 200 行、几十 KB，代价可以忽略，
+    换来的是这个文件永远不会长大（用户不需要关心日志清理）。
+    """
+    if not path:
+        return False
+    # 回答原文一律截到 ANSWER_MAX：页面只显示这么多，留全份没有意义（还会把文件撑大）
+    rec = dict(rec)
+    raw = rec.get("answer_raw") or ""
+    if len(raw) > ANSWER_MAX:
+        rec["answer_raw"] = raw[:ANSWER_MAX]
+        rec["answer_truncated"] = True
+    line = json.dumps(rec, ensure_ascii=False, separators=(",", ":"))
+    try:
+        d = os.path.dirname(path) or "."
+        os.makedirs(d, exist_ok=True)
+        old = []
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as fh:
+                old = fh.read().splitlines()
+        old = [x for x in old if x.strip()]
+        old = old[-(keep - 1):] if keep > 0 else []
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            for x in old:
+                fh.write(x + "\n")
+            fh.write(line + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        return True
+    except OSError:
+        return False
+
+
+def read_raw(path, bar_ts=None, limit=200):
+    """读回原始往返（新的在后）。给了 bar_ts 就只留同一拍的。"""
+    if not path or not os.path.exists(path):
+        return []
+    out = []
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if bar_ts is not None:
+                    try:
+                        if int(rec.get("bar_ts")) != int(bar_ts):
+                            continue
+                    except (TypeError, ValueError):
+                        continue
+                out.append(rec)
+    except OSError:
+        return []
+    return out[-limit:]
+
+
+def latest_raw(path, bar_ts):
+    got = read_raw(path, bar_ts=bar_ts)
+    return got[-1] if got else None
+
+
+# ---------- 组装 ----------
+
+def _num(v, n=2):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if f != f or f in (float("inf"), float("-inf")):
+        return None
+    return round(f, n)
+
+
+def build_entry(bar_ts, cycle, at, new_bars, brain_block, decisions, executed,
+                account=None, notes=None):
+    """把一拍装成一条档案件。
+
+    `brain_block`：`runner.brain_block()` 的形状（enabled/state/request/rejects/answer）。
+    `decisions`：{symbol: last_decision}（snapshot 里那块，含 action/risk_state/reason）。
+    `executed`：{symbol: {"kind": "fill"/"exit", "text": ...}} 本拍真成交/真平仓。
+    """
+    brain = None
+    if brain_block and brain_block.get("enabled") is not False:
+        req = brain_block.get("request") or {}
+        brain = {
+            "name": brain_block.get("name"),
+            "kind": brain_block.get("kind"),
+            "state": brain_block.get("state") or brain_block.get("status") or "idle",
+            "status": brain_block.get("status") or brain_block.get("state") or "idle",
+            "request_id": brain_block.get("request_id"),
+            "latency_ms": brain_block.get("latency_ms"),
+            "decisions_n": brain_block.get("decisions_n"),
+            "rejects": brain_block.get("rejects") or [],
+            "error": brain_block.get("error"),
+            "request": {"symbols": req.get("symbols"), "chars": req.get("chars"),
+                        "version": req.get("version"), "bytes": req.get("bytes"),
+                        "truncated": req.get("truncated"),
+                        "request_id": req.get("request_id"),
+                        "as_of": req.get("as_of")},
+            "answer": (brain_block.get("answer") or "")[:ANSWER_MAX] or None,
+            "answer_truncated": bool(brain_block.get("answer_truncated")),
+        }
+        # 请求的 as_of 跟这一拍对不上 = 这份上下文不是给这一拍问的。
+        # 那种时候宁可说"没问过"，也不能把上一拍的判断挂到这一拍上。
+        if brain["request"].get("as_of") is not None:
+            try:
+                if int(brain["request"]["as_of"]) != int(bar_ts):
+                    brain["asked_this_beat"] = False
+                else:
+                    brain["asked_this_beat"] = True
+            except (TypeError, ValueError):
+                brain["asked_this_beat"] = False
+        else:
+            brain["asked_this_beat"] = brain["state"] not in ("idle", "replay")
+
+    syms = {}
+    for sym in sorted(decisions):
+        d = decisions.get(sym) or {}
+        ex = executed.get(sym) if executed else None
+        syms[sym] = {
+            "action": d.get("action"),
+            "reason": d.get("reason"),
+            "stop": d.get("stop"),
+            "close": _num(d.get("close"), 8),
+            "signal": bool(d.get("signal")),
+            "has_position": bool(d.get("has_position")),
+            "risk_state": d.get("risk_state"),
+            "risk_code": d.get("risk_code"),
+            "risk_note": d.get("risk_note"),
+            "executed": ex,
+        }
+    return {"bar_ts": int(bar_ts) if bar_ts is not None else None,
+            "cycle": cycle, "at": at, "new_bars": new_bars,
+            "brain": brain, "symbols": syms,
+            "account": account or {},
+            "notes": list(notes or [])}
+
+
+def cycle_view(book, bar_ts=None, symbol=None, raw_path=None):
+    """`/api/cycle` 的响应体。缺什么就写缺什么，不拿别的拍凑。"""
+    entry = book.get(bar_ts)
+    if entry is None:
+        return {"found": False, "bar_ts": bar_ts, "notes": [MISSING_BEAT],
+                "recent_bar_ts": book.bar_ts_list(), "symbols": []}
+    out = json.loads(json.dumps(entry))       # 深拷贝：调用方随便改，不污染内存档
+    out["found"] = True
+    out["recent_bar_ts"] = book.bar_ts_list()
+
+    b = out.get("brain")
+    if b is None:
+        out.setdefault("notes", []).append("这一拍由内置策略判断，没有问外部大脑")
+    else:
+        rc = latest_raw(raw_path, out.get("bar_ts"))
+        if rc is not None:
+            b["answer"] = (rc.get("answer_raw") or "")[:ANSWER_MAX] or None
+            b["answer_truncated"] = bool(rc.get("answer_truncated"))
+            b["answer_source"] = "brain_raw.jsonl"
+            b["answer_at"] = rc.get("ts")
+        if not b.get("asked_this_beat"):
+            out.setdefault("notes", []).append(
+                "这一拍没问大脑（请求号属于另一拍），下面各标的的判断不是这一拍问出来的")
+            b["answer"] = b.get("answer") if b.get("asked_this_beat") else None
+        if b.get("state") == "superseded":
+            out.setdefault("notes", []).append("这一拍被下一拍顶掉了：没等到回答，按不动手处理")
+        if b.get("state") == "replay":
+            out.setdefault("notes", []).append("这一拍是回放/预热问的，不是实时心跳")
+        if not b.get("answer"):
+            out.setdefault("notes", []).append(MISSING_DOC)
+
+    syms = out.get("symbols") or {}
+    if symbol:
+        want = str(symbol).upper()
+        syms = {s: v for s, v in syms.items() if s == want}
+        if not syms:
+            out.setdefault("notes", []).append("这一拍没有 %s 的判断" % want)
+    items = [dict(v, symbol=s) for s, v in sorted(syms.items())]
+    if len(items) > SYMBOLS_MAX:
+        items = items[:SYMBOLS_MAX]
+        out.setdefault("notes", []).append(
+            "标的太多，只回前 %d 个（用 &symbol= 看指定标的）" % SYMBOLS_MAX)
+    out["symbols"] = items
+    if not items:
+        out.setdefault("notes", []).append("这一拍没有标的判断")
+    return out
+
+
+def light_view(*, now, cycles, new_bars, poll_seconds, next_cycle_in_s, beat,
+               brain_block, account, scan, seq):
+    """`/api/light`：5 秒轮询用的轻量形状。**不带**标的明细、不带原文。
+
+    它只回答"现在什么状况、下一拍什么时候、大脑刚才答上没有"。
+    要看一拍到底发生了什么，去 `/api/cycle`。
+    """
+    acc = account or {}
+    b = brain_block or {}
+    c = beat or {}
+    return {
+        "now": now, "cycles": cycles, "new_bars": new_bars,
+        "poll_seconds": poll_seconds, "next_cycle_in_s": next_cycle_in_s,
+        "seq": seq,
+        "beat": {"bar_ts": c.get("bar_ts"), "cycle": c.get("cycle"),
+                 "new_bars": c.get("new_bars")},
+        "brain": {"enabled": b.get("enabled", False),
+                  "state": b.get("state") or b.get("status"),
+                  "request_bytes": (b.get("request") or {}).get("bytes"),
+                  "request_version": (b.get("request") or {}).get("version"),
+                  "latency_ms": b.get("latency_ms"),
+                  "decisions_n": b.get("decisions_n"),
+                  "error": b.get("error")},
+        # 账户字段沿用 /api/state 的口径（equity_now = 此刻净值，final = 回放末值）
+        "money": {"equity": _num(acc.get("equity_now", acc.get("final"))),
+                  "cash": _num(acc.get("cash")),
+                  "positions": len(acc.get("open_positions") or []),
+                  "unrealized": _num(acc.get("unrealized_pnl")),
+                  "realized": _num(acc.get("realized_pnl")),
+                  "open_risk": _num((acc.get("open_risk_parts") or {}).get("total"))},
+        "scan": {"text": (scan or {}).get("text"), "bars": (scan or {}).get("bars")},
+    }
+
+
+def light_bytes(view):
+    return len(json.dumps(view, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))

@@ -28,6 +28,7 @@ data/*.db-shm
 data/run*.log
 data/brain_cache.jsonl
 data/brain_decisions.jsonl
+data/brain_raw.jsonl
 data/brain_settings.json
 .brain_settings.*
 # 可能带代理账号密码，绝不进 git

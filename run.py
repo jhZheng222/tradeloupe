@@ -43,10 +43,15 @@ if sys.version_info < MIN_PY:
 
 BOOKS = ["regime_portfolio", "donchian_atr"]   # 页面策略矩阵要看的几本账：主策略 + 对照组
 
-from tradeloupe import (brain, context as context_mod, costs, datafeed, live,  # noqa: E402
-                        livefeed, proxy, settings, snapshot, store, watchlist)
+
+from tradeloupe import (brain, context as context_mod, costs, cycle as cycle_mod,  # noqa: E402
+                        datafeed, live, livefeed, proxy, settings, snapshot, store, watchlist)
 from tradeloupe import policy as policy_mod  # noqa: E402
 from tradeloupe import strategies  # noqa: E402
+
+# 「这一拍」的原始往返日志：0600、约 200 行轮转、不进 SQLite（见 tradeloupe/cycle.py）。
+# 放模块级是因为 Brain 在 Runner 里比 _cycle_book 更早建出来 —— 路径必须先生成。
+RAW_PATH = cycle_mod.raw_path_for(os.path.join(ROOT, "data"))
 
 def _code_fingerprint():
     """撮合、账本、策略的源码指纹。只算会改变成交的那几个目录。"""
@@ -132,6 +137,8 @@ class Runner:
                 timeout_ms=brain_timeout,
                 name=brain_name or brain_cmd or "外部大脑（推送式）",
                 log_path=os.path.join(data_dir, "brain_decisions.jsonl"),
+                # 每次真问一次的原始往返：页面「这一拍」的回答原文从这里取
+                raw_path=RAW_PATH,
                 store=self.store, run_id_fn=self._config_run_id,
                 # POST 到达时按**此刻**的 watchlist 重校验：建请求时那份可能已经变了
                 watchlist_fn=lambda: list(self.watchlist),
@@ -218,6 +225,10 @@ class Runner:
         self.last_cycle_at = None
         self.last_cycle_ms = None
         self.new_bars = 0
+        # 最近 12 拍"这一拍到底发生了什么"：内存环形缓冲，不落库（见 tradeloupe/cycle.py）。
+        # 页面「这一拍」只读 /api/cycle，不再从 /api/state 的最后一拍拼。
+        self._cycle_book = cycle_mod.CycleBook()
+        self._raw_path = RAW_PATH
 
         # K 线推流线程**最后**才起：它一跑就会调 _on_kline_closed，
         # 那条路径要用 _lock / _bar_event / store —— 上面任何一个字段没就绪，
@@ -523,6 +534,55 @@ class Runner:
             "recent_cycles": list(getattr(self, "_cycles_hist", [])),
             "events": events,
         }
+
+    # ---- 一拍一档（/api/cycle）----
+    def _record_beat(self, inserted):
+        """把这一拍装进内存档（最近 12 拍）。显示用，不参与任何账。
+
+        拍 = 一根 4h K 线，不是一次心跳：同一根 K 线上的多次心跳覆盖同一条，
+        所以"第 3 拍"永远只对应一个 bar_ts，不会因为轮询快慢变出三条。
+        """
+        bar_ts = self._last_bar_ts()
+        if bar_ts is None:
+            return None
+        defs = self._decisions()
+        # 本拍真成交/真平仓：只从事件流里拿（那是唯一记"真发生了"的地方）
+        executed = {}
+        for ev in list(self._events)[-40:]:
+            if ev.get("kind") in ("fill", "exit") and ev.get("symbol"):
+                executed[ev["symbol"]] = {"kind": ev["kind"], "text": ev.get("text"),
+                                          "ts": ev.get("ts")}
+        acct = self._account() or {}
+        money = {"final": acct.get("final"), "equity_now": acct.get("equity_now"),
+                 "cash": acct.get("cash"),
+                 "realized": acct.get("realized_pnl"),
+                 "unrealized": acct.get("unrealized_pnl"),
+                 "positions": len(acct.get("open_positions") or []),
+                 "open_risk_parts": acct.get("open_risk_parts"),
+                 "open_risk_cap": acct.get("open_risk_cap")}
+        entry = cycle_mod.build_entry(
+            bar_ts, self.cycles, now_ms(), inserted,
+            self.brain_block(), defs, executed, money)
+        with self._lock:
+            self._cycle_book.put(entry)
+        return entry
+
+    def cycle_view(self, bar_ts=None, symbol=None):
+        """GET /api/cycle：这一拍的全部标的 + 大脑往返。缺什么说什么。"""
+        return cycle_mod.cycle_view(self._cycle_book, bar_ts=bar_ts,
+                                    symbol=symbol, raw_path=self._raw_path)
+
+    def light(self):
+        """GET /api/light：5 秒轮询的轻量形状（不带标的明细、不带原文）。"""
+        acts = self.activity(limit=0)
+        acct = self._account() or {}
+        beat = self._cycle_book.get()
+        return cycle_mod.light_view(
+            now=acts["now"], cycles=acts["cycles"], new_bars=acts["new_bars"],
+            poll_seconds=acts["poll_seconds"],
+            next_cycle_in_s=acts["next_cycle_in_s"],
+            beat=beat, brain_block=self.brain_block(), account=acct,
+            scan=acts.get("scan"), seq=acts["seq"])
 
     def live_valuation(self):
         """此刻值多少钱：实时价 × 持仓 + 现金。
@@ -1349,6 +1409,10 @@ class Runner:
             self._record_cycle(inserted)
         except Exception as exc:      # 记事件失败绝不能拖垮主循环
             self.log(f"  记事件时出了点问题（已跳过）：{type(exc).__name__}: {exc}")
+        try:
+            self._record_beat(inserted)
+        except Exception as exc:      # 一拍一档是展示用的旁路，同样不许拖垮主循环
+            self.log(f"  记这一拍时出了点问题（已跳过）：{type(exc).__name__}: {exc}")
         last_bar = self._last_bar_ts()
         state = self.feed.state if not self.offline else "offline"
         pos = self._position_summary()
@@ -1600,7 +1664,10 @@ def main(argv=None):
                              brain_decision_fn=runner.brain_decision,
                              settings_fn=lambda: settings.api_get(
                                  effective=effective_desc, effective_fp=effective_fp),
-                             set_settings_fn=settings.api_post)
+                             set_settings_fn=settings.api_post,
+                             # 一拍一档 + 轻量轮询：页面「这一拍」与 5 秒心跳都读这里
+                             cycle_fn=runner.cycle_view,
+                             light_fn=runner.light)
     server.start()
     # 先起页面再跑第一拍：推送式大脑的第一次判断要等 agent 来交，
     # 如果先跑 cycle，HTTP 还没监听，agent 根本连不上 —— 只能干等到超时。

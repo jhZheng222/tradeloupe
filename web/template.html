@@ -1207,7 +1207,7 @@ async function applyStatus(st){
   LIVE_STATUS = st; LIVE = true;
   if(!DATA) return;
   updateOrgans(); renderFlowStats(); renderCapsule(); renderTop();
-  if(q('beatModal') && !q('beatModal').hidden) renderBeat();
+  if(q('beatModal') && !q('beatModal').hidden) beatLoad();
   // 必须排在 renderTop 之后：renderTop 写的是快照口径（上一根收盘），
   // 实时块要盖在它上面，顺序反了就会"实时价拿了、屏幕上还是收盘价"。
   applyLive(st);
@@ -3307,47 +3307,114 @@ function bindBrainCfg(){
 }
 bindBrainCfg();
 
-/* ================= 这一拍 · 只读查看器（v1.18 第 4 步） ================= */
+/* ================= 这一拍 · 只读查看器（v1.18 第 5 步） ================= */
 const q = id => document.getElementById(id);
 /* 纪律：这里只把已经发生的事念一遍。不重算、不补算、不预测。
-   四段：行情 → 问大脑什么 → 大脑回什么 → 每标的被判成什么 + 组合风险算式。
-   数据全部来自 payload：account.last_eval / brain / open_risk_parts。
-   注意 last_eval 是"账户视角的最后一拍"，空仓标的也在里面（它是被扫过的）。 */
-function beatRows(){
+   五段：这一拍看见什么 → 问了大脑什么 → 大脑回什么 → 每个标的被判成什么 → 组合风险算式。
+   **取数只有一处**：实时读 /api/cycle（服务端内存里最近 12 拍）；
+   离线快照没有服务端，就用快照里的最后一拍拼成同一个形状 —— 渲染只有一套。 */
+const BEAT = {view: null, loading: false, error: null, sel: null};
+
+// 离线：拿快照里的最后一拍（account.last_eval + brain）拼成 /api/cycle 的形状
+function beatViewOffline(){
   const a = (DATA && DATA.account) || {};
   const ev = a.last_eval || {};
-  return Object.keys(ev).sort().map(sym => Object.assign({symbol: sym}, ev[sym] || {}));
+  const syms = Object.keys(ev).sort().map(sym => {
+    const r = ev[sym] || {};
+    return {symbol: sym, action: r.action, reason: r.reason, stop: r.stop,
+            close: r.close, signal: !!r.signal, has_position: !!r.has_position,
+            risk_state: r.risk_state, risk_code: r.risk_code, risk_note: r.risk_note,
+            executed: null};
+  });
+  const b0 = (DATA && DATA.brain) || null;
+  let brain = null;
+  if(b0 && b0.enabled !== false){
+    const rq = b0.request || {};
+    brain = {name: b0.name, kind: b0.kind, state: b0.state || b0.status,
+             status: b0.status, request_id: b0.request_id, latency_ms: b0.latency_ms,
+             decisions_n: b0.decisions_n, rejects: b0.rejects || [], error: b0.error,
+             request: rq, answer: b0.answer || null, answer_truncated: false,
+             answer_source: null,
+             asked_this_beat: (rq.as_of != null && syms.length)
+               ? Number(rq.as_of) === Math.max.apply(null, syms.map(r => Number(r.close_ts || r.bar_ts) || 0).filter(Boolean).concat([Number(rq.as_of)]))
+               : true};
+  }
+  return {found: syms.length > 0 || !!brain, bar_ts: null, cycle: null, new_bars: null,
+          brain: brain, symbols: syms, account: a, notes: [], recent_bar_ts: []};
 }
+
+function beatQs(){
+  const parts = [];
+  if(BEAT.sel != null) parts.push('bar_ts=' + encodeURIComponent(BEAT.sel));
+  return parts.length ? ('?' + parts.join('&')) : '';
+}
+
+// 实时：读服务端内存档。拿不到就说拿不到，不回落到"猜一个"。
+function beatLoad(bar_ts){
+  if(bar_ts !== undefined) BEAT.sel = bar_ts;
+  if(!LIVE){ BEAT.view = beatViewOffline(); BEAT.error = null; renderBeat(); return; }
+  BEAT.loading = true; BEAT.error = null;
+  fetch('/api/cycle' + beatQs(), {cache: 'no-store'})
+    .then(r => r.json())
+    .then(j => { BEAT.view = j; BEAT.loading = false; renderBeat(); })
+    .catch(e => { BEAT.loading = false; BEAT.error = '这一拍取不到：' + (e && e.message ? e.message : e);
+                  renderBeat(); });
+}
+
 function beatStateText(st){
   return ({pass:"通过", blocked:"被拦下", idle:"没想动手"})[st] || "—";
 }
+function beatBrainText(st){
+  return ({ok:"答上了", partial:"部分答上", invalid:"回答格式不认",
+           timeout:"超时没答", superseded:"被下一拍顶掉", stopped:"进程要退，没等",
+           expired:"超时没答", refused:"拒绝回答", error:"出错", idle:"还没问",
+           replay:"回放/预热问的，不是实时那一拍"})[st] || (st || "—");
+}
+
 function renderBeat(){
   const body = q('beatBody');
   if(!body) return;
-  const a = (DATA && DATA.account) || {};
-  const rows = beatRows();
-  const ts = rows.length ? Math.max.apply(null, rows.map(r => Number(r.bar_ts) || 0)) : null;
+  const v = BEAT.view || {};
+  const rows = (v.symbols || []).slice();
+  const notes = (v.notes || []).slice();
   const out = [];
 
+  if(BEAT.loading){ body.innerHTML = '<div class="note">正在读这一拍……</div>'; return; }
+  if(BEAT.error){ body.innerHTML = '<div class="note down">' + esc(BEAT.error) + '</div>'; return; }
+  if(!v.found && LIVE){
+    out.push('<div><div class="k">1 · 这一拍看的是什么</div>' +
+      '<div class="note" style="margin:4px 0 0">' +
+      esc((notes[0] || '这一拍没发生')) + '</div></div>');
+    if((v.recent_bar_ts || []).length){
+      out.push('<div class="note" style="margin:6px 0 0">最近有记录的拍：' +
+        esc(v.recent_bar_ts.map(t => dt(t)).join(' · ')) + '</div>');
+    }
+    body.innerHTML = out.join('');
+    return;
+  }
+
   // 1. 行情：这一拍是什么时候、按哪个价看的
+  const ts = v.bar_ts;
   out.push('<div><div class="k">1 · 这一拍看的是什么</div>' +
     '<div class="note" style="margin:4px 0 0">' +
-    (ts ? dt(ts) + ' 收盘那根 · 账户里留下判断的 ' + rows.length + ' 个标的'
-        : '还没有跑过一拍（等第一次心跳）') +
+    (ts ? dt(ts + STEP4H) + ' 收盘那根 · ' + rows.length + ' 个标的' +
+          (v.cycle != null ? ' · 第 ' + v.cycle + ' 次心跳记的' : '') +
+          (v.new_bars ? ' · 这一拍新增 ' + v.new_bars + ' 根' : '')
+        : (rows.length ? '离线快照里的最后一拍 · ' + rows.length + ' 个标的'
+                       : '还没有跑过一拍（等第一次心跳）')) +
     '</div></div>');
 
   // 2. 问大脑什么 / 3. 大脑回什么
-  const b0 = (DATA && DATA.brain) || null;
-  // enabled=False 是"没接大脑，用内置策略"的占位块（run.py 保证不返回 null）。
-  // 把它当成"问过大脑但没答"会写出"标的 — 个 · 请求号 —"，比不说更糟。
-  const b = (b0 && b0.enabled !== false) ? b0 : null;
+  const b = v.brain;
   if(!b){
     out.push('<div><div class="k">2 · 判断从哪来</div>' +
       '<div class="note" style="margin:4px 0 0">这一拍由<b>内置策略</b>判断（本地规则），' +
-      '没有问外部大脑。要看规则本身，见下方每个标的的"策略说"。</div></div>');
+      '没有问外部大脑。要看规则本身，见下方每个标的的"策略说"。</div></div>' +
+      '<div><div class="k">3 · 大脑回了什么</div>' +
+      '<div class="note" style="margin:4px 0 0">没问，所以没有回答。' +
+      '（接了大脑才有这一段；没接的时候整段都不该出现，编号也照旧连着。）</div></div>');
   }else{
     const rq = b.request || {};
-    // 上下文 v2：把"大脑到底看到多少东西"写成人话（版本 / 体积 / 有没有被裁）
     const ctxBits = [];
     if(rq.version != null) ctxBits.push('上下文 v' + rq.version);
     if(rq.bytes != null) ctxBits.push((rq.bytes/1024).toFixed(1) + ' KB');
@@ -3355,21 +3422,22 @@ function renderBeat(){
       ? ('超长已裁（' + ({recent_bars:'先砍最近 K 线',context_tfs:'再压缩细周期',
                           summaries:'最后只留价格'})[rq.truncated] + '）')
       : '未超限未截断');
+    const askedOk = b.asked_this_beat !== false;
     out.push('<div><div class="k">2 · 问了大脑什么</div>' +
-      '<div class="note" style="margin:4px 0 0">' +
-      '标的 ' + (rq.symbols == null ? '—' : rq.symbols) + ' 个 · 发出去 ' +
-      (rq.chars == null ? '—' : rq.chars.toLocaleString()) + ' 个字符 · ' +
-      '请求号 ' + esc(rq.request_id || '—') + '</div>' +
-      (ctxBits.length ? '<div class="note" style="margin:2px 0 0">' +
+      (askedOk
+        ? '<div class="note" style="margin:4px 0 0">' +
+          '标的 ' + (rq.symbols == null ? '—' : rq.symbols) + ' 个 · 发出去 ' +
+          (rq.chars == null ? '—' : rq.chars.toLocaleString()) + ' 个字符 · ' +
+          '请求号 ' + esc(rq.request_id || '—') + '</div>'
+        : '<div class="note" style="margin:4px 0 0">这一拍没问大脑' +
+          '（请求号是另一拍的，对不上就不冒充）。下面各标的的判断不是这一拍问出来的。</div>') +
+      (askedOk && ctxBits.length ? '<div class="note" style="margin:2px 0 0">' +
         esc(ctxBits.join(' · ')) + '</div>' : '') +
       '</div>');
     const st = b.state || b.status || '—';
-    const stTxt = ({ok:'答上了', partial:'部分答上', invalid:'回答格式不认',
-                    timeout:'超时没答', refused:'拒绝回答', error:'出错',
-                    idle:'还没问'})[st] || st;
     const rej = (b.rejects || []);
     out.push('<div><div class="k">3 · 大脑回了什么</div>' +
-      '<div class="note" style="margin:4px 0 0">' + esc(stTxt) +
+      '<div class="note" style="margin:4px 0 0">' + esc(beatBrainText(st)) +
       ' · 耗时 ' + (b.latency_ms == null ? '—' : (b.latency_ms/1000).toFixed(1) + ' 秒') +
       ' · 给出 ' + (b.decisions_n == null ? 0 : b.decisions_n) + ' 条判断' +
       (rej.length ? ' · 被拒 ' + rej.length + ' 条' : '') +
@@ -3377,8 +3445,11 @@ function renderBeat(){
       (b.answer ? '<pre style="white-space:pre-wrap;word-break:break-word;margin:6px 0 0;' +
         'max-height:170px;overflow:auto;font-size:11.5px;line-height:1.5;' +
         'background:rgba(255,255,255,.03);border:1px solid var(--line2);border-radius:6px;' +
-        'padding:8px 10px">' + esc(b.answer) + '</pre>'
-        : '<div class="note" style="margin:6px 0 0">（这一拍没有留下回答原文）</div>') +
+        'padding:8px 10px">' + esc(b.answer) + '</pre>' +
+        '<div class="note" style="margin:4px 0 0">' + esc(
+          '回答原文' + (b.answer_source ? '（取自 ' + b.answer_source + '）' : '') +
+          (b.answer_truncated ? ' · 已截断，只显示前 2000 字' : '')) + '</div>'
+        : '<div class="note" style="margin:6px 0 0">（这一拍没记录原文）</div>') +
       (rej.length ? '<div class="note" style="margin:6px 0 0">被拒：' +
         rej.map(r => esc((r.symbol || '?') + ' · ' + (r.text || r.code || '—'))).join('<br>') +
         '</div>' : '') +
@@ -3388,12 +3459,12 @@ function renderBeat(){
   // 4. 每标的被判成什么
   const lines = rows.map(r => {
     const act = r.action || '—';
-    const why = [r.reason ? '策略说：' + r.reason : '', 
-                 (r.risk_state === 'blocked' && r.risk_note) ? '拦下原因：' + r.risk_note : '']
+    const why = [r.reason ? '策略说：' + r.reason : '',
+                 (r.risk_state === 'blocked' && r.risk_note) ? '拦下原因：' + r.risk_note : '',
+                 r.executed ? '这一拍：' + (r.executed.text || r.executed.kind) : '']
                 .filter(Boolean).join(' · ');
     const tone = r.risk_state === 'blocked' ? 'down'
-               : (r.outcome === 'pending_buy' || r.outcome === 'pending_add'
-                  || r.outcome === 'pending_sell') ? 'up' : '';
+               : (r.executed && r.executed.kind === 'fill') ? 'up' : '';
     return '<div class="beatrow">' +
       '<b class="s">' + esc(r.symbol) + '</b>' +
       '<span class="a ' + tone + '">' + esc(act) + '</span>' +
@@ -3402,9 +3473,10 @@ function renderBeat(){
       '</div>';
   }).join('');
   out.push('<div><div class="k">4 · 每个标的被判成什么</div>' +
-    (lines || '<div class="note" style="margin:4px 0 0">还没有判断。</div>') + '</div>');
+    (lines || '<div class="note" style="margin:4px 0 0">这一拍没有标的判断。</div>') + '</div>');
 
   // 5. 组合风险算式（页面只念，不算）
+  const a = (v.account && v.account.open_risk_parts !== undefined) ? v.account : ((DATA && DATA.account) || {});
   const p = a.open_risk_parts || null;
   const cap = (a.open_risk_cap == null) ? null : Number(a.open_risk_cap);
   if(p && cap != null){
@@ -3420,13 +3492,34 @@ function renderBeat(){
         esc(a.open_risk_cap_note) + '</div>' : '') + '</div>');
   }
 
+  // 6. 缺什么就说什么（服务端 notes 原样念，不加工、不掩盖）
+  if(notes.length){
+    out.push('<div><div class="k">6 · 这一拍的缺口</div><div class="note" ' +
+      'style="margin:4px 0 0">' + notes.map(n => esc(n)).join('<br>') + '</div></div>');
+  }
+
+  // 翻看：最近 12 拍（服务端内存里只有这几拍）
+  const rts = (v.recent_bar_ts || []).slice().reverse();
+  if(LIVE && rts.length > 1){
+    out.push('<div><div class="k">翻看</div><div class="note" style="margin:4px 0 0">' +
+      rts.map(t => (Number(t) === Number(v.bar_ts))
+        ? '<b>' + esc(dt(t + STEP4H)) + '</b>'
+        : '<a href="#" data-bar="' + esc(String(t)) + '">' + esc(dt(t + STEP4H)) + '</a>').join(' · ') +
+      '</div></div>');
+  }
+
   body.innerHTML = out.join('');
-  setText('beatSub', LIVE ? '只读 · 实时这一拍' : '只读 · 离线快照里的最后一拍');
+  body.querySelectorAll('a[data-bar]').forEach(el => {
+    el.onclick = e => { e.preventDefault(); beatLoad(Number(el.getAttribute('data-bar'))); };
+  });
+  setText('beatSub', LIVE ? '只读 · 实时这一拍（/api/cycle）'
+                          : '只读 · 离线快照里的最后一拍');
 }
 function beatOpen(){
   const m = q('beatModal');
   if(!m) return;
-  renderBeat();
+  BEAT.view = null; BEAT.sel = null;      // 每次打开都看最新一拍，不沿用上次翻到的那拍
+  beatLoad();
   m.hidden = false;
   document.body.classList.add('modal-open');
   const btn = q('beatClose'); if(btn) btn.focus();
