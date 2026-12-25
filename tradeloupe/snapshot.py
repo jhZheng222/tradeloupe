@@ -359,6 +359,9 @@ def eval_rows(acc, open_rows):
         outcome = e.get("outcome") or "idle"
         if outcome == "blocked":
             state = "blocked"
+        elif outcome == "manual_close":
+            # 手动平仓是用户自己按下的动作，不是"被风控拦下"，也不是策略出场
+            state = "pass"
         elif exit_sig:
             # 出场是规则允许的动作（没有任何风控拦它），risk_state 只能是 pass
             state = "pass"
@@ -370,7 +373,9 @@ def eval_rows(acc, open_rows):
             state = "pass"
         else:
             state = "blocked"
-        if outcome == "pending_sell" or (exit_sig and outcome not in
+        if outcome == "manual_close":
+            action = "已按你的指令手动平仓"
+        elif outcome == "pending_sell" or (exit_sig and outcome not in
                                         ("pending_buy", "pending_add")):
             action = "下一根开盘卖出"
         elif outcome == "pending_buy":

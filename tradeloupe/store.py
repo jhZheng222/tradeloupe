@@ -305,14 +305,17 @@ def manual_closes(conn, run_id):
         return {}
     out = {}
     for row in conn.execute(
-            "SELECT bar_ts, symbol, px, ts, note FROM manual_events"
+            "SELECT bar_ts, symbol, px, qty, fee, note, ts FROM manual_events"
             " WHERE run_id = ? AND kind = 'close' AND symbol IS NOT NULL"
             " ORDER BY ts, id", (run_id,)):
         bar_ts = row["bar_ts"]
         if bar_ts is None or row["px"] is None:
             continue
         out.setdefault(bar_ts, {})[row["symbol"]] = {
-            "px": float(row["px"]), "ts": row["ts"], "note": row["note"]}
+            "px": float(row["px"]), "ts": row["ts"], "note": row["note"],
+            # 数量与费用也一起交出去：重放照抄冻结值，别再拿当前持仓/成本表重算
+            "qty": (None if row["qty"] is None else float(row["qty"])),
+            "fee": (None if row["fee"] is None else float(row["fee"]))}
     return out
 
 
@@ -558,7 +561,8 @@ _LOST = ("slot_taken", "too_small", "open_risk_full")   # 允许，但仓位/现
 _CANCELLED = ("unfilled", "no_bar", "duplicate", "pending_at_end",
               "no_position",       # 加仓单排到下一拍，仓位已经没了
               "paused",            # v1.20：账户暂停，这张单这一拍不执行（下一拍撤掉）
-              "manual_close_cancel")   # v1.20：用户手动平仓，这张排队单随之作废
+              "manual_close_cancel",   # v1.20：用户手动平仓，这张排队单随之作废
+              "manual_close_stale")    # v1.20b：冻结数量与当前持仓对不上，这条不动钱
 
 # 拦截码 → 信号终态。写死成一张表，未知码直接 ValueError：
 # 不给"想不起来归哪边就默认 lost_slot"的后门，新码必须显式选边。

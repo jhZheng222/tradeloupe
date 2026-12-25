@@ -289,6 +289,8 @@ PIPELINE_BLOCK_TEXT = {
                "（恢复交易后要等下一根收盘重新出信号）"),
     "manual_cooldown": "刚手动平过这个标的，冷却期内不自动开仓（下一拍恢复）",
     "manual_close_cancel": "用户手动平仓，这张排队单随之作废",
+    "manual_close_stale": ("手动平仓没执行：账本里冻结的数量和现在的持仓对不上"
+                           "（这一拍它另有成交），这一条留痕不动钱"),
 }
 
 
@@ -391,10 +393,14 @@ class PortfolioPipeline:
         self.seq = 0                        # 事件序号（给信号发身份证用）
 
     # ---- 内部 ----
-    def _close(self, sym, ts, px, i, reason, reason_text, px_raw):
+    def _close(self, sym, ts, px, i, reason, reason_text, px_raw,
+               qty=None, fee=None):
+        """平掉一个仓。手动平仓会把**当时冻结的数量与费用**传进来照抄，
+        重放时不再拿当前持仓和成本表重算（否则并发/新 bar 下账与页面会打架）。"""
         p = self.pos.pop(sym)
-        proceeds = p["qty"] * px
-        after_fee = proceeds - costs.fee(proceeds)
+        q = float(p["qty"] if qty is None else qty)
+        proceeds = q * px
+        after_fee = proceeds - (costs.fee(proceeds) if fee is None else float(fee))
         self.cash += after_fee
         # 这笔的净盈亏 = 到手现金 - 当初投进去的钱，与其他持仓无关
         t = _trade_row(p, ts, px, i - p["entry_i"], after_fee - p["cash_before"],
@@ -1209,22 +1215,39 @@ class PortfolioPipeline:
             i_sym = self._bar_index_at(sym, ts)
             if i_sym is None:
                 continue
-            ev["fills"].append(self._close(
-                sym, ts, float(px), i_sym, "manual_close",
-                (info.get("note") or "手动平仓（按你点下那一刻的价格成交）"), float(px)))
-            self._cooldown_from[sym] = i_sym
-            # 同一拍刚排下的单随之作废（否则"你刚平掉，下一拍开盘又替你买回来"）
-            for book, label in ((self.pending_buy, "buy"), (self.pending_add, "add"),
-                                (self.pending_sell, "sell")):
-                if sym in book:
-                    book.pop(sym, None)
+            # 冻结的数量必须和现在的持仓一致：不一致说明这一拍它另有成交（比如刚成交的
+            # pending_add），照冻结数量平会把账做错，所以只留痕、不动钱（ZCode seq606 P2）。
+            frozen_qty = info.get("qty")
+            if frozen_qty is not None:
+                held_qty = float(self.pos[sym]["qty"])
+                tol = max(1e-12, abs(held_qty) * 1e-9)
+                if abs(float(frozen_qty) - held_qty) > tol:
                     blk = {"signal_id": None, "signal_ts": ts, "symbol": sym,
-                           "code": "manual_close_cancel",
-                           "text": PIPELINE_BLOCK_TEXT["manual_close_cancel"]}
+                           "code": "manual_close_stale",
+                           "text": PIPELINE_BLOCK_TEXT["manual_close_stale"]}
                     self.blocks.append(blk)
                     ev["blocks"].append(blk)
-            self._mark_eval(sym, "blocked", "manual_close_cancel",
-                            PIPELINE_BLOCK_TEXT["manual_close_cancel"])
+                    continue
+            ev["fills"].append(self._close(
+                sym, ts, float(px), i_sym, "manual_close",
+                (info.get("note") or "手动平仓（按你点下那一刻的价格成交）"), float(px),
+                qty=info.get("qty"), fee=info.get("fee")))
+            self._cooldown_from[sym] = i_sym
+            # 同一拍刚排下的单随之作废（否则"你刚平掉，下一拍开盘又替你买回来"）。
+            # 撤单要带**原来那张单的 signal_id**，否则那条信号会永远停在 new（账本对不上）。
+            for book in (self.pending_buy, self.pending_add, self.pending_sell):
+                w = book.pop(sym, None)
+                if w is None:
+                    continue
+                blk = {"signal_id": w.get("signal_id"),
+                       "signal_ts": w.get("signal_ts") or ts, "symbol": sym,
+                       "code": "manual_close_cancel",
+                       "text": PIPELINE_BLOCK_TEXT["manual_close_cancel"]}
+                self.blocks.append(blk)
+                ev["blocks"].append(blk)
+            # 成功平仓是**独立的结局**，不是"被拦下"：页面要能写"已手动平仓"。
+            # 撤掉单子的留痕在 blocks 里（带 signal_id），不混进 last_eval 的拦截原因。
+            self._mark_eval(sym, "manual_close")
 
         # 5) 记一条账户净值（现金 + 全部持仓按本拍收盘估值）
         eq = self.cash

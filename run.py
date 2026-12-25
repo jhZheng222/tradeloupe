@@ -78,6 +78,19 @@ RETRY_AFTER_S = 120
 # 新加的标的还没下载完时，最多让"重算"等这么久。等够了就用**有数据的标的**先算，
 # 并且 run_id 也只算这些 —— 否则预算按 7 份成交、账本却按 8 个标的记，永久对不上。
 HOLD_FOR_DATA_S = 180
+# 手动平仓：中间价超过这么多秒就算"行情停了"，basis 记 stale_mid（不是假装实时）
+MANUAL_MID_STALE_S = 20.0
+
+
+def _manual_price_note(basis, age):
+    """把价源翻译成一句人话（三态与账本 basis 一一对应，页面直接念）。"""
+    if basis == "live_mid":
+        return "Binance 推流实时中间价%s" % (
+            "" if age is None else "（%.0f 秒前）" % float(age))
+    if basis == "stale_mid":
+        return "最后那个中间价 —— 行情已经停了 %s 秒" % (
+            "?" if age is None else "%.0f" % float(age))
+    return "最新一根 4h 收盘价 —— 不是此刻的价（推流没给实时价）"
 
 
 def block_line(d):
@@ -778,6 +791,31 @@ class Runner:
                               else "下一根收盘起照常自动买卖")}
 
     # ---- 手动平仓（v1.20b）----------------------------------------------
+    def _account_bar_ts(self):
+        """账户快照停在哪一拍（None = 还没算出来）。"""
+        try:
+            acct = self._account() or {}
+        except Exception:
+            return None
+        ts = acct.get("last_ts")
+        return ts
+
+    def _ensure_account_fresh(self):
+        """点平仓前先确认"页面看到的账户"就是最新收盘拍算出来的（ZCode seq606 P2）。
+
+        如果库里有新 K 线、账户还停在上一拍，就先补算一次；补算后仍对不上说明
+        这一拍还没跑完，返回 False 让接口明说"等这一拍算完再点"，而不是拿旧快照算价。
+        """
+        latest = self._last_bar_ts()
+        if not latest:
+            return True
+        if self._account_bar_ts() == latest:
+            return True
+        try:
+            self.rebuild_state()
+        except Exception:
+            return False
+        return self._account_bar_ts() == latest
     def _manual_price(self, symbol):
         """手动平仓用的价：优先实时中间价，没有就退回最新收盘价并**注明**。
 
@@ -791,12 +829,15 @@ class Runner:
             items = {}
         q = items.get(symbol) or {}
         px, age = q.get("mid"), q.get("age_s")
-        stale_s = q.get("stale_s") or 20.0
-        if px and age is not None and age <= stale_s:
-            return float(px), "realtime", age
+        # 三态必须和文档/账本一致（ZCode seq606 P2）：live_mid / stale_mid / last_close。
+        # stale_mid = 还有最后一次中间价，但行情已经停了（页面要写"停了多少秒"）。
+        if px:
+            if age is None or float(age) <= MANUAL_MID_STALE_S:
+                return float(px), "live_mid", age
+            return float(px), "stale_mid", age
         bars = self.store.bars(symbol) or []
         if bars:
-            return float(bars[-1]["close"]), "close", None
+            return float(bars[-1]["close"]), "last_close", None
         return None, None, None
 
     def _manual_close_plan(self, body):
@@ -809,6 +850,9 @@ class Runner:
         if not symbol:
             return 400, {"ok": False, "error": "没说平哪个标的",
                          "hint": "body 里要有 {\"symbol\": \"BTCUSDT\"}"}
+        if not self._ensure_account_fresh():
+            return 409, {"ok": False, "error": "账本还停在上一拍，这会儿算价算不准",
+                         "hint": "等这一拍算完（页面顶栏的下一次心跳）再点平仓"}
         acct = self._account() or {}
         held = {p.get("symbol"): p for p in (acct.get("open_positions") or [])}
         p = held.get(symbol)
@@ -837,8 +881,8 @@ class Runner:
             "bars": (p.get("bars_held") if p.get("bars_held") is not None else p.get("bars")),
             "fee_note": "手续费 %.2f%% / 边，来源 tradeloupe/costs.py" % (
                 costs.FEE_RATE * 100.0),
-            "price_note": ("实时中间价" if source == "realtime"
-                           else "没有实时价，退回最新一根收盘价（不是此刻的价）"),
+            "basis": source, "stale_s": age,
+            "price_note": _manual_price_note(source, age),
             "hint": "确认按钮会按这个价成交；成交价会记进账本，之后重算照抄这个价、不再叠滑点",
         }
 
@@ -852,7 +896,12 @@ class Runner:
         symbol = ((body or {}).get("symbol") or "").strip().upper()
         if not symbol:
             return 400, {"ok": False, "error": "没说平哪个标的",
-                         "hint": "body 里要有 {\"symbol\": \"BTCUSDT\"}"}
+                         "hint": "body 里要有 {\"symbol\": \"BTCUSDT\", \"confirm\": true}"}
+        # 二次确认不是只靠页面：服务端也要求 confirm is True（ZCode seq606 P2），
+        # 免得任何本机脚本一句 POST 就把仓平了。
+        if (body or {}).get("confirm") is not True:
+            return 400, {"ok": False, "error": "没确认就平仓，这条不执行",
+                         "hint": "body 里要有 \"confirm\": true（页面上是「确认平仓」那一下）"}
         run_id = self._config_run_id()
         bar_ts = self._last_bar_ts()
         if not bar_ts:

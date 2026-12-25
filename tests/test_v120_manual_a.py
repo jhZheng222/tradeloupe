@@ -306,7 +306,11 @@ class RunnerManual(_BrainCase):
         路由必须通（不是 404），且空仓要明确说「没有这个仓位」。"""
         r = self._runner()
         try:
+            # b 批补丁起，close 服务端强制 confirm:true，缺了就是 400（先于「有没有仓」）
             code, obj = r.trade_action({"symbol": "AAAUSDT"}, action="close")
+            self.assertEqual(code, 400)
+            self.assertFalse(obj["ok"])
+            code, obj = r.trade_action({"symbol": "AAAUSDT", "confirm": True}, action="close")
             self.assertEqual(code, 409)
             self.assertFalse(obj["ok"])
             self.assertIn("没有", obj["error"])

@@ -3534,11 +3534,19 @@ function closeShut(){
   closeSym = null;
 }
 
-function closeRow(pxSource, ageS){
-  if(pxSource === 'realtime'){
-    return '实时中间价（Binance 推流' + (ageS != null ? ' · ' + Math.round(ageS) + ' 秒前' : '') + '）';
+/* 价源三态（与账本 basis 一致）：live_mid / stale_mid / last_close。
+   说法以服务端那句 price_note 为准（一个来源，页面不另写一套）；只有服务端没给时
+   才用下面这套兜底，保证不会一律写成"推流断了"。 */
+function closeRow(pv){
+  if(pv && pv.price_note) return pv.price_note;
+  const pxSource = pv && pv.px_source, ageS = pv && pv.px_age_s;
+  if(pxSource === 'live_mid'){
+    return 'Binance 推流实时中间价' + (ageS != null ? '（' + Math.round(ageS) + ' 秒前）' : '');
   }
-  return '最近一根 4h 收盘价（推流断了，退回收盘价）';
+  if(pxSource === 'stale_mid'){
+    return '最后那个中间价 —— 行情已经停了' + (ageS != null ? ' ' + Math.round(ageS) + ' 秒' : '');
+  }
+  return '最新一根 4h 收盘价 —— 不是此刻的价（推流没给实时价）';
 }
 
 function closeCard(pv){
@@ -3559,7 +3567,7 @@ function closeCard(pv){
       '<div><div class="k">买入价</div><div class="v">' + px2(pv.entry_px) + '</div></div>' +
       '<div><div class="k">已经拿了</div><div class="v">' + heldTxt + '</div></div>' +
     '</div>' +
-    '<div class="cwarn">价来自' + closeRow(pv.px_source, pv.px_age_s) + '。' +
+    '<div class="cwarn">价来自' + closeRow(pv) + '。' +
       esc(pv.fee_note || '费用照扣，不会因为"是你手动卖的"就免掉。') +
       (bars === 0 ? ' 这一拍刚买进来就平，也算一次完整交易（持有 0 根）。' : '') +
     '</div>' +
@@ -3621,11 +3629,16 @@ async function closeDo(sym){
   try{
     const r = await fetch('/api/trade/close', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({symbol: sym})
+      body: JSON.stringify({symbol: sym, confirm: true})   // 服务端也强制要 confirm（不只是 UI）
     });
     let body = null;
     try{ body = await r.json(); }catch(e){ body = null; }
-    if(r.ok){
+    if(r.ok && body && body.rebuilt === false){
+      // 已落库但账本没重算完：不能报"已平仓"就完事（页面还会显示有仓）
+      closeShut();
+      flashManual('已记进账本，但账户还没重算完（页面可能还显示有仓）：刷新确认，或等下一拍自己算对', true);
+      refreshState();
+    }else if(r.ok){
       closeShut();
       const pnl = (body && body.pnl != null) ? signedMoney(body.pnl) : null;
       flashManual((body && body.duplicate ? '这笔已经平过了（没有平第二遍）：' : '已平仓：') +

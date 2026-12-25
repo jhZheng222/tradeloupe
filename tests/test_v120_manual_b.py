@@ -72,6 +72,19 @@ def _run(prices=PRICES, closes=None, buy_first=1):
     return p.run()
 
 
+def _run_pipe(prices=PRICES, closes=None, strategy=None):
+    """需要看引擎内部（last_eval / signals）时用这份：回 (pipeline, res)。"""
+    data = {"AAAUSDT": _bars(prices)}
+
+    def _closes(ts):
+        return (closes or {}).get(ts) or {}
+
+    p = engine.PortfolioPipeline(
+        data, (strategy or (lambda: _BuyThenHold(1))), sizing="equal",
+        manual_close_at=_closes)
+    return p, p.run()
+
+
 class PipelineClose(unittest.TestCase):
     def test_close_at_bar_tail_after_the_fill_of_the_same_bar(self):
         """拍首成交的买单、拍尾平掉 → bars=0，且必须真的平在这根上。"""
@@ -119,6 +132,68 @@ class PipelineClose(unittest.TestCase):
         reasons = [t["reason"] for t in res["account"]["trades"]]
         self.assertEqual(reasons.count("manual_close"), 1)
         self.assertEqual(reasons.count("strategy_exit"), 0)
+
+    def test_successful_close_has_its_own_outcome_not_blocked(self):
+        """没有待撤单的成功平仓：last_eval 不能写成"被风控拦下/撤单"（ZCode seq606 P1）。"""
+        t1 = T0 + H
+        # 只跑到平仓这一拍：last_eval 才代表"刚平完"的那一拍（跑满全程看的是最后一拍）
+        p, res = _run_pipe(prices=PRICES[:2], closes={t1: {"AAAUSDT": {"px": 101.0}}})
+        ev = res["account"]["last_eval"]["AAAUSDT"]
+        self.assertEqual(ev["outcome"], "manual_close", "成功平仓要有独立结局")
+        self.assertIsNone(ev["block_code"], "成功平仓不该背一个拦截码")
+        self.assertEqual([b for b in res["account"]["blocks"] if b["code"] == "manual_close_cancel"], [],
+                         "没撤到单就不该留撤单 block")
+
+    def test_snapshot_says_manual_close_in_plain_words(self):
+        """页面那一层（snapshot.eval_rows）要把 manual_close 写成"已按你的指令手动平仓"，而不是拦下。"""
+        from tradeloupe import snapshot
+        from tradeloupe.strategies.base import Decision as _D
+        d = _D(enter=False, stop_distance=5.0, reason="看着",
+               diag={"close": 101.0, "atr": None, "upper": None, "gap_pct": None})
+        rows = snapshot.eval_rows({"last_eval": {"AAAUSDT": {
+            "ts": T0 + H, "close": 101.0, "decision": d, "held": True,
+            "outcome": "manual_close", "ok": True, "exit": False}}}, [])
+        row = rows["AAAUSDT"]
+        self.assertEqual(row["risk_state"], "pass")
+        self.assertEqual(row["action"], "已按你的指令手动平仓")
+        self.assertIsNone(row["risk_code"])
+
+    def test_cancel_keeps_original_signal_id(self):
+        """平仓撤掉本拍刚排的加仓单时，block 要带**那张单的 signal_id**，账本才平。"""
+        t1 = T0 + H
+        data = {"AAAUSDT": _bars(PRICES[:2])}
+
+        class _AddAt1(_BuyThenHold):
+            def on_bar(self, bars, i, held, cache):
+                d = super().on_bar(bars, i, held, cache)
+                d.stop_distance = 20.0      # 买得小一点（5% 仓），留出加仓额度
+                if held and i == 1:
+                    d.add = True
+                    d.trailing_stop = 101.1  # 止损抬到成本之上、但还在现价之下，加仓才允许
+                return d
+
+        p = engine.PortfolioPipeline(
+            data, lambda: _AddAt1(1), sizing="risk",
+            manual_close_at=lambda ts: ({"AAAUSDT": {"px": 101.0}} if ts == t1 else {}))
+        res = p.run()
+        cancels = [b for b in res["account"]["blocks"] if b["code"] == "manual_close_cancel"]
+        self.assertEqual(len(cancels), 1, "本拍排的加仓单应该被撤掉并留一条 block")
+        self.assertIsNotNone(cancels[0]["signal_id"],
+                             "撤单 block 必须带原单的 signal_id，否则那条信号永远停在 new")
+        # 账本平衡：这条加仓信号必须被这条 block 收掉（signal_id 不能悬空）
+        self.assertEqual(cancels[0]["signal_id"], 2, "被撤的是第 2 条信号（那次加仓）")
+        self.assertEqual([t["reason"] for t in res["account"]["trades"]], ["manual_close"],
+                         "平仓本身仍然成立（撤单不等于不卖）")
+
+    def test_frozen_qty_mismatch_does_not_touch_money(self):
+        """账本里冻结的数量和现在的持仓对不上 → 只留 manual_close_stale，不动钱。"""
+        t1 = T0 + H
+        p, res = _run_pipe(prices=PRICES[:2],
+                           closes={t1: {"AAAUSDT": {"px": 101.0, "qty": 1.0}}})  # 实际约 20 个
+        self.assertEqual([t for t in res["account"]["trades"] if t["reason"] == "manual_close"], [],
+                         "数量对不上时不许按冻结数量平出半笔仓")
+        codes = [b["code"] for b in res["account"]["blocks"]]
+        self.assertIn("manual_close_stale", codes)
 
     def test_no_position_event_leaves_a_block(self):
         """库里有一条 close、账户里那时还没有这个仓：不静默吞，留一条可审计的结局。"""
@@ -186,8 +261,9 @@ class RunnerClose(unittest.TestCase):
         # 账户里塞一个有仓位的快照（真实 run 里这份来自上一拍重算）
         self._pos = {"symbol": "AAAUSDT", "qty": 2.0, "entry_px": 100.0,
                      "entry_fee": 0.2, "cost": 200.2, "entry_ts": T0, "bars": 1}
-        self.r._account = lambda: {"open_positions": [self._pos], "cash": 900.0}
-        self.r._manual_price = lambda sym: (101.0, "realtime", 0.3)
+        self.r._account = lambda: {"open_positions": [self._pos], "cash": 900.0,
+                                   "last_ts": self.r._last_bar_ts()}
+        self.r._manual_price = lambda sym: (101.0, "live_mid", 0.3)
 
     def tearDown(self):
         try:
@@ -204,12 +280,13 @@ class RunnerClose(unittest.TestCase):
         self.assertAlmostEqual(obj["fee"], 0.202)      # 0.1% / 边，唯一来源 costs.py
         self.assertAlmostEqual(obj["net"], 202.0 - 0.202)
         self.assertAlmostEqual(obj["pnl"], 202.0 - 0.202 - 200.2)
-        self.assertEqual(obj["px_source"], "realtime")
+        self.assertEqual(obj["px_source"], "live_mid")
+        self.assertEqual(obj["basis"], "live_mid")
         # 一条事件都不许写
         self.assertEqual(self.r.store.manual_events(self.r._config_run_id()), [])
 
     def test_close_writes_once_and_is_idempotent(self):
-        code, obj = self.r.trade_action({"symbol": "AAAUSDT"}, action="close")
+        code, obj = self.r.trade_action({"symbol": "AAAUSDT", "confirm": True}, action="close")
         self.assertEqual(code, 200)
         self.assertTrue(obj["ok"])
         self.assertFalse(obj["duplicate"])
@@ -219,7 +296,7 @@ class RunnerClose(unittest.TestCase):
         self.assertAlmostEqual(rows[0]["px"], 101.0)
         self.assertEqual(rows[0]["symbol"], "AAAUSDT")
         # 再点一次：回同一次的结果，不写第二条
-        code2, obj2 = self.r.trade_action({"symbol": "AAAUSDT"}, action="close")
+        code2, obj2 = self.r.trade_action({"symbol": "AAAUSDT", "confirm": True}, action="close")
         self.assertEqual(code2, 200)
         self.assertTrue(obj2["duplicate"])
         self.assertAlmostEqual(obj2["px"], 101.0)
@@ -227,16 +304,52 @@ class RunnerClose(unittest.TestCase):
         self.assertEqual(len(rows2), 1)
 
     def test_close_without_position_is_409(self):
-        self.r._account = lambda: {"open_positions": [], "cash": 1000.0}
+        self.r._account = lambda: {"open_positions": [], "cash": 1000.0,
+                                   "last_ts": self.r._last_bar_ts()}
         code, obj = self.r.trade_action({"symbol": "AAAUSDT"}, action="preview")
         self.assertEqual(code, 409)
         self.assertIn("没有", obj["error"])
-        code, obj = self.r.trade_action({"symbol": "AAAUSDT"}, action="close")
+        code, obj = self.r.trade_action({"symbol": "AAAUSDT", "confirm": True}, action="close")
         self.assertEqual(code, 409)
 
     def test_close_without_symbol_is_400(self):
         code, obj = self.r.trade_action({}, action="close")
         self.assertEqual(code, 400)
+
+    def test_close_without_confirm_is_400_and_writes_nothing(self):
+        """服务端自己也要 confirm（不能只靠页面按两下）。"""
+        code, obj = self.r.trade_action({"symbol": "AAAUSDT"}, action="close")
+        self.assertEqual(code, 400)
+        self.assertIn("confirm", obj["hint"])
+        self.assertEqual(self.r.store.manual_events(self.r._config_run_id()), [],
+                         "没确认就一条都不许写")
+
+    def test_manual_price_three_states(self):
+        """价源三态：live_mid / stale_mid / last_close（文案与账本 basis 一致）。"""
+        class _Q:
+            def __init__(self, items):
+                self.items = items
+
+            def snapshot(self):
+                return {"items": self.items}
+
+        import run as runner_mod
+        del self.r._manual_price          # setUp 里塞了桩，这里要测真函数
+        old = self.r.quotes
+        try:
+            self.r.quotes = _Q({"AAAUSDT": {"mid": 101.0, "age_s": 1.5}})
+            self.assertEqual(self.r._manual_price("AAAUSDT")[1], "live_mid")
+            self.r.quotes = _Q({"AAAUSDT": {"mid": 101.0, "age_s": 42.0}})
+            px, basis, age = self.r._manual_price("AAAUSDT")
+            self.assertEqual(basis, "stale_mid")
+            self.assertAlmostEqual(px, 101.0)
+            self.assertIn("停了", runner_mod._manual_price_note(basis, age))
+            self.r.quotes = _Q({})
+            px, basis, _ = self.r._manual_price("AAAUSDT")
+            self.assertEqual(basis, "last_close")
+            self.assertAlmostEqual(px, PRICES[-1][3])
+        finally:
+            self.r.quotes = old
 
 
 if __name__ == "__main__":
