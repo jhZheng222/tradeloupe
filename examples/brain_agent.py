@@ -71,5 +71,10 @@ while True:
     decisions = think(ctx)
     code, body = post("/api/brain/decision",
                       {"request_id": ctx["request_id"], "decisions": decisions})
-    print("[%s] %s 条 → %s %s" % (time.strftime("%H:%M:%S"), len(decisions), code,
-                                  body.get("why") or body.get("error") or ""))
+    # 200 ok / 200 duplicate / 200 partial / 200 invalid / 409 / 410 / 404 都会打出来，
+    # 不静默失败：交晚了、交重了、交错了，都要看得见。
+    print("[%s] %s 条 → %s %s %s" % (
+        time.strftime("%H:%M:%S"), len(decisions), code,
+        body.get("status") or "",
+        body.get("error") or body.get("why") or
+        ("被拒 %d 条" % body.get("rejects_n", 0) if body.get("rejects_n") else "")))

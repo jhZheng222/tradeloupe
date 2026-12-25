@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 
+import json
 import os
 import sqlite3
 import threading
+import time
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS klines (
@@ -58,6 +60,24 @@ CREATE TABLE IF NOT EXISTS fills (
   fee       REAL    NOT NULL,
   reason    TEXT,
   UNIQUE(run_id, ts, symbol, side)
+);
+
+-- 大脑决策：按 (bar_ts, symbol) 一行。pipeline 每拍都把历史从头重算，
+-- 如果每次都去问外部 AI，一次重启就是 8×4338 次调用 —— 也不可能得到一致的账。
+-- 所以判断是 append-only 的事件源：同一根 K 线只问一次，之后重算多少遍读到的都一样。
+CREATE TABLE IF NOT EXISTS brain_decisions (
+  run_id        TEXT    NOT NULL,
+  bar_ts        INTEGER NOT NULL,
+  symbol        TEXT    NOT NULL,
+  enter         INTEGER NOT NULL DEFAULT 0,
+  exit          INTEGER NOT NULL DEFAULT 0,
+  stop_distance REAL,
+  trailing_stop REAL,
+  reason        TEXT,
+  diag          TEXT,
+  request_id    TEXT,
+  created_at    INTEGER,
+  PRIMARY KEY (run_id, bar_ts, symbol)
 );
 
 -- 账户快照：每拍一条（现金 + 持仓市值）。用来回答"账户是哪一刻停的、停在哪"
@@ -344,6 +364,49 @@ def reconcile(conn, initial, final_cash, snap=None, run_id=""):
     return out
 
 
+def put_brain_decisions(conn, run_id, rows):
+    """按 (bar_ts, symbol) 记脑子的判断。同一格重复写就覆盖（重问一次不该产生两条）。"""
+    if not rows:
+        return 0
+    before = conn.total_changes
+    conn.executemany(
+        "INSERT INTO brain_decisions(run_id, bar_ts, symbol, enter, exit, stop_distance,"
+        " trailing_stop, reason, diag, request_id, created_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+        " ON CONFLICT(run_id, bar_ts, symbol) DO UPDATE SET"
+        " enter=excluded.enter, exit=excluded.exit,"
+        " stop_distance=excluded.stop_distance, trailing_stop=excluded.trailing_stop,"
+        " reason=excluded.reason, diag=excluded.diag, request_id=excluded.request_id",
+        [(run_id, r["bar_ts"], r["symbol"], 1 if r.get("enter") else 0,
+          1 if r.get("exit") else 0, r.get("stop_distance"), r.get("trailing_stop"),
+          r.get("reason"),
+          json.dumps(r.get("diag") or {}, ensure_ascii=False, separators=(",", ":")),
+          r.get("request_id"),
+          r.get("created_at") or int(time.time() * 1000)) for r in rows])
+    conn.commit()
+    return conn.total_changes - before
+
+
+def brain_decision_map(conn, run_id):
+    """一次读全这本 run 的判断：{(bar_ts, symbol): row}。rebuild 时按拍取，不走 DB。"""
+    out = {}
+    for r in conn.execute("SELECT * FROM brain_decisions WHERE run_id=?", (run_id,)):
+        out[(r["bar_ts"], r["symbol"])] = {
+            "bar_ts": r["bar_ts"], "symbol": r["symbol"],
+            "enter": bool(r["enter"]), "exit": bool(r["exit"]),
+            "stop_distance": r["stop_distance"], "trailing_stop": r["trailing_stop"],
+            "reason": r["reason"] or "", "diag": _loads(r["diag"]) if r["diag"] else {},
+            "request_id": r["request_id"]}
+    return out
+
+
+def _loads(raw):
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+
+
 def set_meta(conn, key, value):
     conn.execute("INSERT INTO meta(key, value) VALUES (?, ?)"
                  " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
@@ -410,6 +473,14 @@ class Store:
             return get_meta(self.conn, key, default)
 
     # 写
+    def put_brain_decisions(self, run_id, rows):
+        with self.lock:
+            return put_brain_decisions(self.conn, run_id, rows)
+
+    def brain_decisions(self, run_id):
+        with self.lock:
+            return brain_decision_map(self.conn, run_id)
+
     def upsert_klines(self, symbol, rows):
         with self.lock:
             return upsert_klines(self.conn, symbol, rows)

@@ -111,6 +111,11 @@ def pick_port(host="127.0.0.1", start=8080, tries=20):
     return None
 
 
+def _no_const(name):
+    """json.loads 默认接受 NaN / Infinity。判断里出现它们就不是数字，直接拒。"""
+    raise ValueError("%s 不是合法 JSON 数字" % name)
+
+
 class LiveServer:
     """把 status / state / 页面 三个路由架在一个 ThreadingHTTPServer 上。"""
 
@@ -224,14 +229,17 @@ class LiveServer:
                         length = int(self.headers.get("Content-Length") or 0)
                     except (TypeError, ValueError):
                         length = 0
-                    cap = 512 * 1024 if path == "/api/brain/decision" else 64 * 1024
-                    if length > cap:               # 判断可能带很多数字，给大脑放宽一点
+                    cap = 64 * 1024
+                    if length > cap:
+                        # 判断是一张表，不是一批数据。8 个标的 × 每条几百字，64KB 绰绰有余；
+                        # 放开到几 MB 只是给"往本地端口灌垃圾"留口子。
                         self._json(413, {"error": "发上来的内容太大了",
-                                         "hint": "标的列表最多 8 个；判断一次别超过 512KB"})
+                                         "hint": "标的列表最多 8 个；一次判断别超过 64KB"})
                         return
                     raw = self.rfile.read(length) if length > 0 else b""
                     try:
-                        body = json.loads(raw.decode("utf-8") or "{}")
+                        body = json.loads(raw.decode("utf-8") or "{}",
+                                          parse_constant=_no_const)
                     except (UnicodeDecodeError, ValueError):
                         self._json(400, {"error": "发上来的内容看不懂",
                                          "hint": "刷新页面再试一次；如果一直这样，重启 python3 run.py"})
