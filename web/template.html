@@ -366,7 +366,7 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
     </div>
     <div class="bannerline">
       <span id="banner">模拟盘 · 加载中…</span>
-      <span class="pill" id="vertag">v1.0 · 多策略 + 制度开关</span>
+      <span class="pill" id="vertag">v1.1 · 多策略 + 逐标的制度</span>
       <span id="gen"></span>
     </div>
     <div class="pickrow">
@@ -1537,8 +1537,11 @@ function paintQuotes(st){
 function renderRegime(){
   const box = document.getElementById('rbar');
   if(!box) return;
-  const r = DATA && DATA.regime;
-  if(!r){ box.hidden = true; return; }
+  const all = (DATA && DATA.regime) ? DATA.regime : null;
+  if(!all){ box.hidden = true; return; }
+  // 制度是按标的各算一份的：显示"你正在看的这个标的"自己的制度，
+  // 和它账本用的那一个必须是同一件事。
+  const r = (all.by_symbol && current && all.by_symbol[current]) || all;
   box.hidden = false;
   const n = r.numbers || {};
   const st = r.state || 'unknown';
@@ -1550,7 +1553,7 @@ function renderRegime(){
   const cell = (k, v) => v == null ? "" : '<span>' + k + '<b>' + v + '</b></span>';
   box.innerHTML =
     '<div class="rstate">' +
-      '<div class="k">制度开关 · 全系统按 ' + esc(r.by_symbol || '—') + ' 已收盘日线判</div>' +
+      '<div class="k">制度开关 · ' + esc(current || '—') + ' 自己的已收盘日线</div>' +
       '<div><span class="dot"></span><b>' + esc(r.text || st) + '</b></div>' +
       '<div class="sub">' + esc(allowText) + '</div>' +
     '</div>' +
@@ -1574,9 +1577,13 @@ function renderBooks(){
   box.hidden = false;
   box.innerHTML = keys.map(function(k){
     const b = books[k], L = b.ledger || {};
-    const on = !!b.active, isMain = b.role === 'main';
-    const stText = isMain ? (on ? '运行中 · 允许开新仓' : '运行中 · 今日不开仓')
-                          : '对照组 · 不参与交易';
+    const isMain = b.role === 'main';
+    // 每本账在每个标的上"此刻让不让上场"由那个标的自己的制度决定；
+    // 拿不到这一标的时退回账本级的总状态。
+    const row0 = (b.symbols || {})[current] || {};
+    const on = row0.active == null ? !!b.active : !!row0.active;
+    const stText = isMain ? (on ? '运行中 · 允许开新仓' : '运行中 · 这个标的今日不开仓')
+                          : '对照组 · 制度不让它上场';
     const nSym = Object.keys(b.symbols || {}).length;
     // 大数字给"当前标的"——那是用户正在看、也能逐笔验证的那本账；
     // 多标的合计放小字，并写明是几个标的，避免和上方六器官的单一标的账对不上。

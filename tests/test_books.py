@@ -55,19 +55,39 @@ class BooksTest(unittest.TestCase):
                                L["final_total"] / L["initial_total"] - 1, places=12)
         self.assertLessEqual(L["max_dd"], 0.0)
 
-    def test_regime_block_always_present(self):
+    def test_regime_is_per_symbol(self):
+        """制度按每个标的自己的日线判：页面显示的和账本用的是同一件事。
+
+        以前只算 BTC 一份给页面看，但 RegimePortfolio 是拿标的自己的日线跑的，
+        于是 BTC 趋势向下时页面说"不许开仓"、ETH 却在自己趋势向上里照开 ——
+        宣称与实现不符。现在两边都按标的来。
+        """
         p = snapshot.build_payload(self.bars, "regime_portfolio", generated_at=1)
         r = p["regime"]
-        for k in ("state", "text", "note", "allowed", "numbers", "by_symbol"):
-            self.assertIn(k, r)
-        self.assertIn(r["state"], ("trend_up", "trend_down", "range", "high_vol", "unknown"))
+        self.assertEqual(r["source"], "per_symbol")
+        self.assertEqual(set(r["by_symbol"]), {"AAAUSDT", "BBBUSDT"})
+        for sym, one in r["by_symbol"].items():
+            for k in ("state", "text", "note", "allowed", "numbers"):
+                self.assertIn(k, one, sym)
+            self.assertIn(one["state"],
+                          ("trend_up", "trend_down", "range", "high_vol", "unknown"))
 
-    def test_regime_uses_btc_when_present(self):
+    def test_state_follows_the_asked_symbol(self):
+        """顶层 state 是给"只要一个总状态"的地方用的，取参考标的，不能瞎猜。"""
         bars = dict(self.bars)
         bars["BTCUSDT"] = daily_to_4h(trend(220, start=100.0, step=0.006))
         p = snapshot.build_payload(bars, "regime_portfolio", generated_at=1)
-        self.assertEqual(p["regime"]["by_symbol"], "BTCUSDT")
+        self.assertEqual(p["regime"]["state"], p["regime"]["by_symbol"]["BTCUSDT"]["state"])
         self.assertEqual(p["regime"]["state"], "trend_up")
+
+    def test_books_active_is_per_symbol_too(self):
+        """每本账在每个标的上"此刻让不让上场"由那个标的自己的制度决定。"""
+        p = snapshot.build_payload(self.bars, "regime_portfolio", generated_at=1,
+                                   books=["regime_portfolio"])
+        for sym, row in p["books"]["regime_portfolio"]["symbols"].items():
+            st = p["regime"]["by_symbol"][sym]["state"]
+            self.assertEqual(row["regime"], st)
+            self.assertEqual(row["active"], "regime_portfolio" in regime.REGIME_ALLOWED[st])
 
     def test_no_books_field_when_not_asked(self):
         """不传 books 时 payload 里没有这个键 —— 老调用方（含离线页）行为不变。"""

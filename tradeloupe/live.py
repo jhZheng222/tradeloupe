@@ -137,7 +137,7 @@ class LiveServer:
         server = self
 
         class Handler(BaseHTTPRequestHandler):
-            server_version = "TradeLoupe/0.10"
+            server_version = "TradeLoupe/1.1"
 
             def log_message(self, fmt, *args):  # 静默默认日志，避免刷屏
                 return

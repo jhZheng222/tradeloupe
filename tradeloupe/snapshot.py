@@ -182,7 +182,7 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
     }
 
 
-def build_books(bars_by_symbol, names, initial=10_000.0, regime_state=None,
+def build_books(bars_by_symbol, names, initial=10_000.0, regime_by_symbol=None,
                 runs=None, main_name=None):
     """每个策略一行账本。只给页面"谁在用、谁停用、各自什么成绩"，不重复给曲线。
 
@@ -200,21 +200,28 @@ def build_books(bars_by_symbol, names, initial=10_000.0, regime_state=None,
             if res is None:
                 res = engine.run(bars, strat, initial)
             m = engine.metrics(res, bars)
+            allowed_now = (name in regime.REGIME_ALLOWED.get(
+                ((regime_by_symbol or {}).get(sym) or {}).get("state"), ()))
             rows[sym] = {
                 "total_return": m["total_return"], "trades": m["trades"],
                 "win_rate": m["win_rate"], "max_dd": m["max_dd"],
                 "has_position": bool(res["open_at_end"]),
+                # 每个标的自己的制度决定它此刻让不让这个策略上场
+                "regime": ((regime_by_symbol or {}).get(sym) or {}).get("state"),
+                "active": allowed_now,
             }
             finals += m["final"]
             trades_all += m["trades"]
             wins += int(round(m["win_rate"] * m["trades"]))
             dd_worst = min(dd_worst, m["max_dd"])
         n = len(rows)
+        # 卡片上的单一 active 只作兜底（页面按当前标的取 symbols[sym].active）
+        any_active = any(r["active"] for r in rows.values()) if rows else False
         books[name] = {
             "slug": name, "label": strat.label, "rules": strat.rules, "params": strat.p,
             # role: main = 当前在跑的调度层；control = 留作对照、按制度永远不上场
             "role": "main" if name == main_name else "control",
-            "active": (regime_state is None) or (name in regime.REGIME_ALLOWED.get(regime_state, ())),
+            "active": any_active,
             "ledger": {
                 "initial_total": initial * n, "final_total": finals,
                 "net_return": (finals / (initial * n) - 1) if n else 0.0,
@@ -244,12 +251,17 @@ def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
             continue
         symbols[sym] = build_symbol(bars, strategy_name, initial, sym, runs.get((strategy_name, sym)))
 
-    # 制度开关：用 BTC 的 4h 判（没有 BTC 就用第一个标的），一天只变一次
-    ref_bars = bars_by_symbol.get(regime_symbol) or next((b for b in bars_by_symbol.values() if b), None)
-    reg = regime.evaluate(ref_bars) if ref_bars else {"state": "unknown", "text": regime.REGIME_TEXT["unknown"],
-                                                      "note": regime.REGIME_NOTE["unknown"],
-                                                      "allowed": [], "numbers": {}}
-    reg["by_symbol"] = regime_symbol if regime_symbol in bars_by_symbol else (list(bars_by_symbol)[:1] or [""])[0]
+    # 制度开关：每个标的按它自己的已收盘日线判，一天只变一次。
+    # 之前这里只算 BTC 一份、页面也只显示 BTC，但账本实际是按标的自己跑的 ——
+    # 页面说的和账本做的必须是同一件事，所以按标的各算一份。
+    states = {}
+    for sym, bars in bars_by_symbol.items():
+        states[sym] = regime.evaluate(bars) if bars else {
+            "state": "unknown", "text": regime.REGIME_TEXT["unknown"],
+            "note": regime.REGIME_NOTE["unknown"], "allowed": [], "numbers": {}}
+    reg = {"source": "per_symbol", "by_symbol": states,
+           "state": states.get(regime_symbol, {}).get("state")
+                    or (next(iter(states.values()))["state"] if states else "unknown")}
 
     if window is None:
         spans = [(b[0]["ts"], b[-1]["ts"]) for b in bars_by_symbol.values() if b]
@@ -266,7 +278,7 @@ def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
         "symbols": symbols,
     }
     if books:
-        payload["books"] = build_books(bars_by_symbol, books, initial, reg.get("state"),
+        payload["books"] = build_books(bars_by_symbol, books, initial, states,
                                        runs=runs, main_name=strategy_name)
     if live is not None:
         payload["live"] = live
