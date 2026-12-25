@@ -795,6 +795,10 @@ class Brain:
         one_sym = next(iter(decided.keys()), None)
         one = decided.get(one_sym) if one_sym else None
         state = last.get("status") or "idle"
+        # stopped 是内部终态：进程要退了，这一拍不等了。对外不新增第八个状态
+        # （契约七值 + 页面表都不动），一律按 timeout 展示，原因留在 error 里。
+        if state == "stopped":
+            state = "timeout"
         return {
             "enabled": True,
             "name": self.name,
@@ -819,7 +823,8 @@ class Brain:
                             "离场" if (one and one.exit) else
                             "不动" if one else None),
             "last_error": last.get("error"),
-            "error": last.get("error"),
+            "error": last.get("error") or (
+                "进程要退，这一拍不等了" if last.get("status") == "stopped" else None),
             "calls": self.calls,
             "timeout_ms": self.timeout_ms,
             "log_path": self.log_path,

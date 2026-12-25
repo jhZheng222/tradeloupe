@@ -1097,3 +1097,106 @@ class BrainRunnerIntegrationTest(unittest.TestCase):
                 r2.close()
         finally:
             pass
+
+
+class BrainShutdownIntegrationTest(unittest.TestCase):
+    """真起一个进程，第一拍正在等大脑时发 SIGTERM。
+
+    ZCode 的复核原话：handler 注册在第一拍之后，第一拍里 kill 会直接杀父进程，
+    子进程因为 start_new_session 成了孤儿继续睡。这条就是钉那个场景 ——
+    起来 → 等到大脑子进程真出现 → SIGTERM → 父进程带"已停止"退出、子进程不再存在。
+    """
+
+    def setUp(self):
+        import socket
+        self.tmp = tempfile.mkdtemp()
+        self.db = os.path.join(self.tmp, "s.db")
+        st = store.Store(self.db)
+        st.upsert_klines("AAAUSDT", _price_bars([100.0 + i for i in range(60)],
+                                                t0=1_700_000_000_000, step=4 * 3600 * 1000))
+        st.close()
+        self.sleepy = os.path.join(self.tmp, "sleepy.py")
+        with open(self.sleepy, "w", encoding="utf-8") as fh:
+            fh.write("import time, os\n"
+                     "open(os.path.join(os.path.dirname(__file__), 'child.pid'), 'w')"
+                     ".write(str(os.getpid()))\n"
+                     "time.sleep(30)\n")
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        self.port = s.getsockname()[1]
+        s.close()
+        self.proc = None
+        self.child = None
+
+    def tearDown(self):
+        import signal as _sig
+        for pid in (self.proc.pid if self.proc else None, self.child):
+            if not pid:
+                continue
+            try:
+                os.kill(pid, _sig.SIGKILL)
+            except OSError:
+                pass
+
+    def test_sigterm_during_first_cycle_leaves_no_orphan(self):
+        import signal
+        import subprocess
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.proc = subprocess.Popen(
+            [sys.executable, "run.py", "--port", str(self.port), "--db", self.db,
+             "--offline", "--symbols", "AAAUSDT", "--brain-warmup", "0",
+             "--brain-timeout-ms", "60000",
+             "--brain-cmd", "%s %s" % (sys.executable, self.sleepy)],
+            cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace")
+
+        pid_file = os.path.join(self.tmp, "child.pid")
+        deadline = time.time() + 20
+        while time.time() < deadline and not os.path.exists(pid_file):
+            if self.proc.poll() is not None:
+                self.fail("父进程提前退了：\n%s" % (self.proc.stdout.read() or ""))
+            time.sleep(0.1)
+        self.assertTrue(os.path.exists(pid_file), "大脑子进程一直没起来，测不了这个场景")
+        with open(pid_file, encoding="utf-8") as fh:
+            self.child = int(fh.read().strip())
+        time.sleep(1.0)                    # 让它老老实实睡在 communicate 里
+
+        t0 = time.time()
+        self.proc.send_signal(signal.SIGTERM)
+        try:
+            out = self.proc.communicate(timeout=15)[0] or ""
+        except Exception:
+            self.proc.kill()
+            out = self.proc.communicate()[0] or ""
+        elapsed = time.time() - t0
+
+        self.assertIn("已停止", out, "父进程没有走收尾就没了：\n%s" % out)
+        self.assertLess(elapsed, 8, "SIGTERM 之后拖了 %.1fs 才退" % elapsed)
+        gone_at = time.time() + 5
+        while time.time() < gone_at:
+            try:
+                os.kill(self.child, 0)
+            except OSError:
+                break
+            time.sleep(0.05)
+        with self.assertRaises(OSError):
+            os.kill(self.child, 0)         # 子进程必须已经不在
+
+
+class BrainStoppedIsTimeoutOutsideTest(unittest.TestCase):
+    """内部有 stopped，对外不新增第八个状态 —— 页面只认那七个。"""
+
+    def test_block_maps_stopped_to_timeout(self):
+        b = brain.Brain(mode="push", timeout_ms=1000)
+        b._last = {"status": "stopped", "request_id": "brain-1000", "as_of": 1000,
+                   "latency_ms": 40, "decisions": {}, "rejects": [], "error": None}
+        blk = b.block()
+        self.assertEqual(blk["state"], "timeout")
+        self.assertEqual(blk["status"], "timeout")
+        self.assertIn("进程要退", blk["error"] or "")
+
+    def test_block_keeps_other_states_untouched(self):
+        b = brain.Brain(mode="push", timeout_ms=1000)
+        for st in ("idle", "ok", "partial", "invalid", "timeout", "superseded", "replay"):
+            b._last = {"status": st, "decisions": {}, "rejects": [], "error": None}
+            self.assertEqual(b.block()["state"], st)

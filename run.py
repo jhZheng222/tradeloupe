@@ -1039,30 +1039,13 @@ def main(argv=None):
         print("  模式  ：离线（不联网）")
     print("  正在取第一根数据……（首次启动需要几秒到一分钟，请稍等）")
 
-    server = live.LiveServer(host=args.host, port=port,
-                             status_fn=runner.status,
-                             state_fn=runner.state_json,
-                             page_fn=lambda: page_html,
-                             symbols_fn=runner.symbols_block,
-                             set_symbols_fn=runner.apply_symbols,
-                             activity_fn=runner.activity,
-                             brain_context_fn=runner.brain_context,
-                             brain_decision_fn=runner.brain_decision)
-    server.start()
-    # 先起页面再跑第一拍：推送式大脑的第一次判断要等 agent 来交，
-    # 如果先跑 cycle，HTTP 还没监听，agent 根本连不上 —— 只能干等到超时。
-    ok, inserted = runner.cycle()
-    if not ok and not args.offline:
-        print(f"  提示：{runner.feed.last_error}")
-
-    print()
-    print(f"  打开页面： {server.url}")
-    print("  停止程序： 按 Ctrl+C，或 kill 这个进程（两种都会先关库再退出）")
-    print("=" * 62)
-
     # killer 可能是 Ctrl+C（SIGINT），也可能是 nohup 之后 kill（SIGTERM）。
     # 两种都要走同一条收尾：先停 HTTP，再让下载线程停手，最后关库。
     # 不接 SIGTERM 的话，kill 会让进程当场消失，库连接不关、日志没有收尾那一行。
+    #
+    # 位置很要紧：必须赶在第一拍 runner.cycle() 之前挂上。
+    # 第一拍可能就在等大脑（命令式子进程要跑几十秒），这时候 kill 如果没接住，
+    # 父进程会被默认动作直接干掉 —— 那个子进程就成了没人管的孤儿，继续睡它的大觉。
     stop = threading.Event()
 
     def _ask_stop(signum, frame):
@@ -1079,6 +1062,34 @@ def main(argv=None):
             signal.signal(sig, _ask_stop)
         except (ValueError, OSError):        # 非主线程/受限环境，忽略
             pass
+
+    server = live.LiveServer(host=args.host, port=port,
+                             status_fn=runner.status,
+                             state_fn=runner.state_json,
+                             page_fn=lambda: page_html,
+                             symbols_fn=runner.symbols_block,
+                             set_symbols_fn=runner.apply_symbols,
+                             activity_fn=runner.activity,
+                             brain_context_fn=runner.brain_context,
+                             brain_decision_fn=runner.brain_decision)
+    server.start()
+    # 先起页面再跑第一拍：推送式大脑的第一次判断要等 agent 来交，
+    # 如果先跑 cycle，HTTP 还没监听，agent 根本连不上 —— 只能干等到超时。
+    ok, inserted = runner.cycle()
+    if stop.is_set():
+        # 第一拍还没跑完就收到了 kill：不继续进循环，直接走收尾。
+        print("\n  正在收尾：停页面、等下载线程停手、关数据库……")
+        server.stop()
+        runner.close()
+        print("  已停止。数据都在本地数据库里，下次启动接着跑。")
+        return 0
+    if not ok and not args.offline:
+        print(f"  提示：{runner.feed.last_error}")
+
+    print()
+    print(f"  打开页面： {server.url}")
+    print("  停止程序： 按 Ctrl+C，或 kill 这个进程（两种都会先关库再退出）")
+    print("=" * 62)
 
     try:
         while not stop.is_set():
