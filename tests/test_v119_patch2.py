@@ -245,10 +245,13 @@ class BeatMoneyAndLightNotes(unittest.TestCase):
             src = fh.read()
         i = src.index("function paintLight(")
         body = src[i:src.index("function ", i + 10)]
-        for note in ("topNetNote", "topCashNote", "topPosNote", "topFloatNote",
-                     "topRealNote"):
+        # 只有这两句在报"这份价什么时候的"，必须跟着这五秒一起刷新；
+        # 其余说明文不报时刻，保持 /api/state 那份更细的写法（别越刷越简陋）
+        for note in ("topPosNote", "topFloatNote"):
             self.assertIn("'%s'" % note, body,
                           "5 秒轮询只刷数字不刷说明，会出现'数字新、说明旧'")
+        self.assertNotIn("秒前", body.split("setText('topPosNote'")[1][:400],
+                         "轮询写进去的说明文不许再报时刻")
 
 
 if __name__ == "__main__":
