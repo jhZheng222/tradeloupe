@@ -49,14 +49,26 @@ def normalize(value):
         # 最常见的手写形式：127.0.0.1:7897
         v = "http://" + v
     parts = urllib.parse.urlsplit(v)
-    if parts.scheme not in ("http", "https"):
+    if parts.scheme == "https":
+        # 到代理这一跳是明文 HTTP（CONNECT 隧道也是明文的），说 https 就是骗人：
+        # 目标站是 https、隧道里是 TLS，但"你到代理"这一段没有 TLS。不假装支持。
+        raise ValueError("不支持 https:// 代理：本程序到代理这一段是明文 HTTP CONNECT，"
+                         "请写 http://host:port（到 Binance 的那一段仍然是 TLS），收到 %s"
+                         % _safe(v))
+    if parts.scheme != "http":
         # socks5 需要额外实现握手，这一版不假装支持
-        raise ValueError("只支持 http/https 代理，收到 %r" % _safe(v))
+        raise ValueError("只支持 http 代理，收到 %r" % _safe(v))
     if not parts.hostname or not parts.port:
         raise ValueError("代理要带端口，例如 http://127.0.0.1:7897，收到 %r" % _safe(v))
     if parts.username:
-        userinfo = parts.username if parts.password is None else \
-            "%s:%s" % (parts.username, parts.password)
+        # urlsplit 拆出来的用户名/密码已经解码过，重拼必须重新编码：
+        # 否则密码里带 @ / : 会把 URL 拆成完全另一个意思（而且不报错）。
+        user = urllib.parse.quote(urllib.parse.unquote(parts.username), safe="")
+        if parts.password is None:
+            userinfo = user
+        else:
+            userinfo = "%s:%s" % (user, urllib.parse.quote(
+                urllib.parse.unquote(parts.password), safe=""))
         return "%s://%s@%s:%d" % (parts.scheme, userinfo, parts.hostname, parts.port)
     return "%s://%s:%d" % (parts.scheme, parts.hostname, parts.port)
 
@@ -121,11 +133,27 @@ def from_file(path=CONFIG_PATH):
         return None
 
 
+def env_raw():
+    """环境变量里写的原话（没写返回 None）。off 也算"写了"。"""
+    for key in ENV_KEYS:
+        val = os.environ.get(key)
+        if val is not None and val.strip():
+            return val
+    return None
+
+
 def resolve(explicit=None, config_path=CONFIG_PATH):
-    """命令行 > 环境变量 > 配置文件。都不给就是直连（None）。"""
-    if explicit:
+    """命令行 > 环境变量 > 配置文件。都不给就是直连（None）。
+
+    "写了 off" 和 "没写" 不是一回事：`TL_PROXY=off` 是用户明确要求直连，
+    这时候绝不能再回头去读 data/proxy.json —— 否则"我明明关了它却还在走代理"。
+    """
+    if explicit is not None and str(explicit).strip():
         return normalize(explicit)
-    return from_env() or from_file(config_path)
+    raw = env_raw()
+    if raw is not None:
+        return normalize(raw)
+    return from_file(config_path)
 
 
 def configure(value=None, config_path=CONFIG_PATH):

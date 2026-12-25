@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 
+import math
 from datetime import datetime, timezone
 
 from . import costs, policy as policy_mod
@@ -28,6 +29,23 @@ SCREEN_RULES = (
 # 现在没有实现的风控，必须写在页面上，别让读者以为有
 SCREEN_LIMITS = ("只做多、1x、不加杠杆；没有日亏停机；没有按波动率调仓。"
                  "买多少由仓位层按「每笔最多亏多少」算，见 account.policy。")
+
+
+def _finite(x, default=None):
+    """把可选数字收干净：None / 非数字 / NaN / inf 一律当"没给"。
+
+    NaN 最阴的地方是它跟谁比都不大不小（NaN <= 0 是 False），
+    直接拿去做除法或比较会把仓位算成 0 或者无穷大。
+    """
+    if x is None or isinstance(x, bool):
+        return default
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(v):
+        return default
+    return v
 
 
 def screen(decision, has_position, sizing="equal"):
@@ -249,6 +267,8 @@ SLOT_BLOCK_TEXT = ("账户这一刻只能持一个仓位，同一时间有 {n} �
 # 这里是"排上了但没走到成交"。分开存，页面的规则表才不会凭空多出两条。
 PIPELINE_BLOCK_TEXT = {
     "slot_taken": SLOT_BLOCK_TEXT,
+    "nothing_to_add": ("说了加仓，可这个标的现在没有仓位 —— 没有仓可加；"
+                       "要开新仓请说买（enter）"),
     "too_small": ("按风险算下来这笔只有 {x:,.0f} 元（低于净值的 {y:g}%），"
                   "下下去手续费就吃掉一截，这次不买"),
     "duplicate": "这个标的已经有一张待成交的单，这一拍的同向信号不再重复下单",
@@ -374,7 +394,18 @@ class PortfolioPipeline:
 
         pol, eq = self.pol, self._last_eq
         cap = eq * pol["max_position"]
-        stop_dist = float(pb.get("stop_distance") or 0.0)
+        held = self.pos.get(sym)
+        px = _finite(px, 0.0) or 0.0
+        if px <= 0:
+            return 0.0, None, "这一拍没有可用价格，不下单", 0.0
+        # 止损距离先过一遍 _finite：NaN/inf 会让下面的比较全部失效（NaN <= 0 是 False），
+        # 于是"坏止损"被当成"好止损"拿去算仓位。
+        if held and pb.get("add"):
+            # 加仓这一笔真正对着的止损是仓位**现在**的止损，不是策略新报的那个距离。
+            # 用 px − stop 才能回答"这仓位再买一点，止损打掉总共亏多少"。
+            stop_dist = max(0.0, px - _finite(held.get("stop"), 0.0))
+        else:
+            stop_dist = _finite(pb.get("stop_distance"), 0.0) or 0.0
         implied = 0.0
         if stop_dist <= 0 or stop_dist >= px:
             # 没给（或给了个不合理的）止损线：只给单仓上限的一半，绝不按满额买
@@ -391,7 +422,6 @@ class PortfolioPipeline:
             want = risk_amt * px / stop_dist          # 名义额 = 风险额 ÷ 止损距离占比
             note = "按止损距离定仓：这根止损打到最多亏 %.2f 元" % (want * stop_dist / px)
 
-        held = self.pos.get(sym)
         held_notional = (held["qty"] * px) if held else 0.0
         room_pos = max(0.0, cap - held_notional)
         room_total = max(0.0, eq * pol["max_exposure"] - self._last_expo)
@@ -438,6 +468,9 @@ class PortfolioPipeline:
         - 加的次数还没到上限。
         """
         p = self.pos[sym]
+        px_now = _finite(px_now, 0.0) or 0.0
+        if px_now <= 0:
+            return False, "这一拍没有可用价格，不加仓"
         if int(p.get("adds") or 0) >= self.pol["max_adds"]:
             return False, "这个仓位已经加过 %d 次了（上限 %d 次），不再加" % (
                 p.get("adds") or 0, self.pol["max_adds"])
@@ -447,8 +480,8 @@ class PortfolioPipeline:
         if p["stop"] < p["entry_px"]:
             return False, ("止损还在成本价下面（%.2f < %.2f）：先等它抬到成本之上再加"
                            % (p["stop"], p["entry_px"]))
-        if not d.stop_distance:
-            return False, "加仓也要给止损距离，这一次没给"
+        # 加仓不再要策略另报一个止损距离：这一笔对着的止损就是本仓现在的止损
+        # （见 _plan_spend），钱也按它算。新报的止损距离仍会被止损抬升逻辑采用。
         return True, ""
 
     # ---- 一拍 ----
@@ -615,21 +648,33 @@ class PortfolioPipeline:
             if d.diag:
                 self.scanned_ready += 1
             ok, block_code, block_text = screen(d, held, self.sizing)
-            # 持仓中又喊买：risk 模式下不当"重复买"拒掉，而是走加仓护栏 ——
-            # 允许加，但只给盈利、且止损已抬到成本之上的仓（不许摊平）。
+            # 加仓要**显式**说（d.add），不再把"持仓时又喊买"当成加仓：
+            # 老口径里持仓时的 enter 只是"我还想买"，同一份判断不能升级后干出不同的事。
             addable = False
             add_text = ""
-            # 止损先抬，再判加仓：护栏看的是"此刻的止损"，不是上一拍的
+            # 止损先抬，再判加仓：护栏看的是"此刻的止损"，不是上一拍的。
+            # 新止损也要过 _finite —— NaN 跟 max() 比会把止损固定成 NaN。
             if held and d.trailing_stop is not None:
-                self.pos[s]["stop"] = max(self.pos[s]["stop"], d.trailing_stop)
-            if d.enter and held and not d.exit and self.sizing == "risk":
-                addable, add_text = self._plan_add(s, d, b["close"])
-                ok = False          # 这一拍不会去排"新开仓"的单
-            if d.enter:
+                new_stop = _finite(d.trailing_stop)
+                if new_stop is not None and new_stop > 0:
+                    self.pos[s]["stop"] = max(self.pos[s]["stop"], new_stop)
+            if d.add and held and not d.exit:
+                if self.sizing == "risk":
+                    addable, add_text = self._plan_add(s, d, b["close"])
+                else:
+                    add_text = ("这一版只有按风险定仓（sizing=risk）才加仓；"
+                                "现在用的是 %s，不拆新仓的钱" % self.sizing)
+                ok = False          # 加了仓就不去排"新开仓"的单
+            elif d.add and not held:
+                # 空仓说"加"没有对象：说清原因，别让它悄悄变成开新仓
+                ok = False
+                block_code = "nothing_to_add"
+                block_text = PIPELINE_BLOCK_TEXT["nothing_to_add"]
+            if d.enter or d.add:
                 sig = self._signal(ts=b["ts"], symbol=s, close=b["close"],
                                    upper=d.diag.get("upper"), atr=d.diag.get("atr"),
                                    gap_pct=d.diag.get("gap_pct"), reason=d.reason,
-                                   state="new")
+                                   add=bool(d.add and held), state="new")
                 ev["signals"].append(sig)
                 if addable:
                     # 加仓单排进下一拍开盘；信号同样落库（成交后由 fills 标 filled）

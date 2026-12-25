@@ -15,6 +15,10 @@ from dataclasses import dataclass, field
 class Decision:
     enter: bool = False                 # 空仓时：是否在下一根开盘买入
     exit: bool = False                  # 持仓时：是否在下一根开盘卖出
+    # 持仓时：是否要**加仓**。必须显式说"加"，不能拿 enter 代替 ——
+    # 老口径里持仓时的 enter 只是"我还想买"，从来没被当成加仓命令；
+    # 把两者混在一起会让同一份判断在升级前后干出不同的事。
+    add: bool = False
     stop_distance: float | None = None  # 进场时：止损距离（价格单位）
     trailing_stop: float | None = None  # 持仓时：新的止损价（只会抬高）
     reason: str = ""                    # 一句话人话，页面直接展示

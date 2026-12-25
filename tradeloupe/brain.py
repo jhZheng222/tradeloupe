@@ -53,6 +53,10 @@ MAX_STDERR = 4096          # stderr 只留尾巴，进日志
 # 这两件事不会撞在一起 —— 后者绝不能被当成被拒条目跳过。
 REJECT_KEY = "__tl_reject__"
 
+# "要加仓"这个标志也得落库，但 12-31 前不动 brain_decisions 的表结构（生产库正在跑），
+# 所以把它塞进 diag 的保留键，读库时再还原成 Decision.add；对外展示前剥掉。
+ADD_KEY = "__tl_add__"
+
 # 每条拒绝都带 code + 人话。页面要能说清"这条为什么没用"。
 REJECT_TEXT = {
     "not_object": "这一条不是对象",
@@ -65,6 +69,10 @@ REJECT_TEXT = {
     "exit_not_bool": "exit 不是 true/false（写成字符串或数字不认）",
     "enter_and_exit": "同一条里既说进又说出",
     "exit_while_flat": "这个标的没有仓位，却说要出",
+    "add_not_bool": "add 不是 true/false（写成字符串或数字不认）",
+    "add_while_flat": "这个标的没有仓位，却说要加仓（要开新仓请说 enter）",
+    "add_and_exit": "同一条里既说加仓又说出，说不清要哪个",
+    "add_and_enter": "同一条里既说开新仓又说加仓，说不清要哪个",
     "bad_stop": "说进场，却没给一个大于 0 的止损距离",
     "reason_not_str": "理由不是字符串",
     "reason_empty": "没给理由（每笔都要说人话）",
@@ -92,6 +100,24 @@ def _clean_diag(diag):
     out = dict(diag)
     out.pop(REJECT_KEY, None)
     return out
+
+
+def _with_add(diag, add):
+    """要加仓就把记号塞进 diag 再落库（不改表结构）；不加就原样返回。"""
+    if not add:
+        return diag or {}
+    out = dict(diag or {})
+    out[ADD_KEY] = True
+    return out
+
+
+def _split_add(diag):
+    """从 diag 里取出加仓记号并从展示用的 diag 里剥掉 —— 页面不该看到内部键。"""
+    if not isinstance(diag, dict) or ADD_KEY not in diag:
+        return diag or {}, False
+    out = dict(diag)
+    add = bool(out.pop(ADD_KEY, False))
+    return out, add
 
 
 def request_id_for(as_of):
@@ -261,6 +287,23 @@ def parse_answer(payload, request_id, symbols, positions=None, watchlist=None):
             rejects.append({"symbol": sym, "code": "exit_while_flat",
                             "text": REJECT_TEXT["exit_while_flat"]})
             continue
+        if "add" in it and not isinstance(it.get("add"), bool):
+            rejects.append({"symbol": sym, "code": "add_not_bool",
+                            "text": REJECT_TEXT["add_not_bool"]})
+            continue
+        add = bool(it.get("add"))
+        if add and exit_:
+            rejects.append({"symbol": sym, "code": "add_and_exit",
+                            "text": REJECT_TEXT["add_and_exit"]})
+            continue
+        if add and enter:
+            rejects.append({"symbol": sym, "code": "add_and_enter",
+                            "text": REJECT_TEXT["add_and_enter"]})
+            continue
+        if add and not positions.get(sym):
+            rejects.append({"symbol": sym, "code": "add_while_flat",
+                            "text": REJECT_TEXT["add_while_flat"]})
+            continue
         stop = None
         if enter:
             stop = _strict_num(it.get("stop_distance"))
@@ -304,7 +347,7 @@ def parse_answer(payload, request_id, symbols, positions=None, watchlist=None):
                 rejects.append({"symbol": sym, "code": "bad_trailing",
                                 "text": REJECT_TEXT["bad_trailing"]})
                 continue
-        decisions[sym] = Decision(enter=enter, exit=exit_, stop_distance=stop,
+        decisions[sym] = Decision(enter=enter, exit=exit_, add=add, stop_distance=stop,
                                   trailing_stop=trail, reason=reason, diag=diag)
     if not decisions:
         return {}, rejects, "invalid"
@@ -754,7 +797,7 @@ class Brain:
                      "enter": d.enter, "exit": d.exit,
                      "stop_distance": d.stop_distance,
                      "trailing_stop": d.trailing_stop,
-                     "reason": d.reason, "diag": _clean_diag(d.diag),
+                     "reason": d.reason, "diag": _with_add(_clean_diag(d.diag), d.add),
                      "request_id": request_id_for(as_of)}
                     for sym, d in (decisions or {}).items()]
             for r in rejects or []:
@@ -779,6 +822,7 @@ class Brain:
         self._append_log({"request_id": request_id_for(as_of), "as_of": int(as_of),
                           "status": status, "latency_ms": latency_ms,
                           "decisions": [{"symbol": s, "enter": d.enter, "exit": d.exit,
+                                         "add": bool(d.add),
                                          "stop_distance": d.stop_distance,
                                          "reason": d.reason}
                                         for s, d in (decisions or {}).items()],
@@ -925,10 +969,12 @@ class BrainSession:
         ts = bars[i]["ts"]
         row = self.decisions.get((ts, sym))
         if row is not None:
+            diag, add = _split_add(row.get("diag"))
             return Decision(enter=bool(row.get("enter")), exit=bool(row.get("exit")),
+                            add=add or bool(row.get("add")),
                             stop_distance=row.get("stop_distance"),
                             trailing_stop=row.get("trailing_stop"),
-                            reason=row.get("reason") or "", diag=row.get("diag") or {})
+                            reason=row.get("reason") or "", diag=diag)
         if self.brain is None:
             return Decision(reason="没接大脑，这一拍不动")
         if not self._may_ask(ts):
@@ -942,6 +988,7 @@ class BrainSession:
             for s, d in got.items():
                 self.decisions[(ts, s)] = {
                     "bar_ts": ts, "symbol": s, "enter": d.enter, "exit": d.exit,
+                    "add": bool(d.add),
                     "stop_distance": d.stop_distance, "trailing_stop": d.trailing_stop,
                     "reason": d.reason, "diag": d.diag or {}}
         d = got.get(sym)

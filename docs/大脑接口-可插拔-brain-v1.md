@@ -78,11 +78,19 @@ datafeed → SQLite → 扫描(每根4h收盘) → 【BRAIN 判断】→ 风控/
 ```
 
 - 字段与 `tradeloupe/strategies/base.py::Decision` 一一对应。
+- **`add` 是可选字段（v1.17a 起）**：想给已有仓位加仓，要显式写 `"add": true`（不写 = 不加）。
+  旧大脑不写这个字段，行为和以前完全一样 —— 这是硬要求：**不能**把持仓时的 `enter=true`
+  悄悄解释成加仓，否则同一份判断在升级前后会干出不同的事（老语义里那只是"我还想买"）。
 - 缺的 symbol 视为「不动手」（不报错）。
 - **校验规则**（不通过 → 该条不动手，并写清原因）：
   - `request_id` 必须等于当前请求；
   - symbol 必须在 watchlist；
   - `enter=true` 必须带 `stop_distance > 0`；
+  - `add=true` 只能用在**有仓位**的标的上（空仓说加 → `add_while_flat`）；
+    不能和 `enter` 或 `exit` 写在同一条里（`add_and_enter` / `add_and_exit`）；
+    `add` 不是 JSON 真布尔 → `add_not_bool`；
+  - `add=true` 不需要另给 `stop_distance`：这一笔对着的是本仓**现在**的止损，
+    能加多少由风险预算算（见 §8.3 之后"加仓的钱"）；
   - `reason` 必须非空（本项目「每笔都要说人话」）；
   - 出现未知字段忽略，不报错。
 - **失败处理**（一律不动手 + 记原因）：超时、无回应、JSON 解析失败、校验失败、过期/重复。
@@ -174,6 +182,12 @@ ZCode 复核指出 7 处漏掉的契约，**全部采纳**。本节优先级高�
 - `reason` 必须是 str，strip 后非空，长度 ≤ 500；`diag` 必须是 dict，序列化 ≤ 4KB。
 - `decisions` 条数 ≤ watchlist 数；`request_id` 必须 str 严格相等。
 - 未知字段忽略；**系统绝不读取** `qty/price/cash/fee/max_positions/account` 等字段（测试钉死）。
+- `add=true` 与 `enter` / `exit` 的互斥、以及空仓加仓，按 §2.2 的规则整条拒。
+- **加仓的钱**：`max_adds` 只数次数，钱由风险预算管 —— 加完若止损被打到，
+  总亏损 = `总数量 ×（加权成本 − 止损）` 必须 ≤ `净值 × risk_pct`；预算不够就只加到能加的量。
+  止损必须在成本价之上（真打到也是赚的），所以加仓永远不会是"摊平"。
+- **落库不改表结构**：`brain_decisions` 这张表不加列（生产库正在跑 7 天记录），
+  `add` 标志写进 `diag` 的保留键 `__tl_add__`，读库时还原成 `Decision.add` 并从展示用的 `diag` 里剥掉。
 - watchlist 以 POST 当时为准重新校验：GET 后被 `/api/symbols` 移掉的标的不接受（`not_in_watchlist`）。
 - 条目级失败：该条不生效、其余合法条目照常生效 → 请求状态 `partial`；全部失败 → `invalid`。
 - 请求 `status` 取值：`ok | partial | invalid | timeout | superseded`（无请求 = `idle`）。

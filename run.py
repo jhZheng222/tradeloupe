@@ -1258,8 +1258,10 @@ def main(argv=None):
                     help="观察池上限（默认 24，硬顶 50）")
     ap.add_argument("--proxy", default=None,
                     help="本机代理，例如 http://127.0.0.1:7897（也可以写 127.0.0.1:7897）。"
-                         "不填就看环境变量 TL_PROXY，再没有就看 data/proxy.json；"
-                         "写 off 强制直连。系统里的 HTTPS_PROXY/ALL_PROXY 故意不读")
+                         "只支持 http:// —— 到代理这一段是明文 CONNECT，https:// 会直接报错，"
+                         "不假装支持。不填就看环境变量 TL_PROXY，再没有就看 data/proxy.json；"
+                         "写 off 强制直连（这时不再回头读文件）。"
+                         "系统里的 HTTPS_PROXY/ALL_PROXY 故意不读")
     ap.add_argument("--brain-cmd", default=None,
                     help="把判断交给外部命令：每根新 K 线把 context 写它的 stdin，"
                          "读它的 stdout 当判断。例：--brain-cmd 'python3 examples/brain_echo.py'")
@@ -1334,7 +1336,9 @@ def main(argv=None):
     # 代理先配好，再建 Runner：Runner 构造时就会拉实时报价线程，
     # 晚一步配代理的话第一根 WS 是直连的（"显示走代理、实时价却先直连"）。
     try:
-        px = proxy.configure(None if args.offline else args.proxy)
+        # data/proxy.json 按程序根目录解析：从别的目录启动时也要读到同一份配置
+        px = proxy.configure("off" if args.offline else args.proxy,
+                             os.path.join(ROOT, proxy.CONFIG_PATH))
     except ValueError as exc:
         print(f"  代理  ：{exc}")
         return 2

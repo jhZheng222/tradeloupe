@@ -116,7 +116,7 @@ class RiskSizingTest(unittest.TestCase):
 
 
 class _AddThenStop(Scripted):
-    """第 0 根买；第 2 根开始再喊买（加仓），止损一路抬到成本之上。"""
+    """第 0 根买；第 2 根开始显式说 add（加仓），止损一路抬到成本之上。"""
 
     def on_bar(self, bars, i, has_position, cache):
         if i == 0:
@@ -126,8 +126,8 @@ class _AddThenStop(Scripted):
         if has_position and i == 5:
             return Decision(exit=True, reason="离场", diag={"upper": None, "atr": 0.5})
         if has_position and i in (2, 3, 4):
-            return Decision(enter=True, stop_distance=10.0,
-                            trailing_stop=bars[i]["close"] - 0.5,
+            # add=True 是必须的：持仓时只说 enter 在新口径里等于"我还想买"，不会加仓
+            return Decision(add=True, trailing_stop=bars[i]["close"] - 0.5,
                             reason="再加一笔", diag={"upper": None, "atr": 0.5})
         return Decision(reason="等", diag={"upper": None, "atr": 0.5})
 
@@ -139,7 +139,7 @@ class _AddWhileLosing(Scripted):
                             diag={"upper": None, "atr": 0.5})
         if has_position and i == 2:
             # 价格在跌但还没碰止损，还要加：必须被"亏损单不加仓"拦下
-            return Decision(enter=True, stop_distance=10.0, reason="想摊平",
+            return Decision(add=True, reason="想摊平",
                             diag={"upper": None, "atr": 0.5})
         return Decision(reason="等", diag={"upper": None, "atr": 0.5})
 
@@ -178,8 +178,7 @@ class AddPositionTest(unittest.TestCase):
                 if has_position and i == 3:
                     # 止损刚刚抬到成本价之上（护栏的最低门槛），价格已经涨到 130：
                     # 这时加一笔就等于"在离止损 30 元的地方买"，最容易被预算卡住
-                    return Decision(enter=True, stop_distance=10.0,
-                                    trailing_stop=100.05,
+                    return Decision(add=True, trailing_stop=100.05,
                                     reason="加仓", diag={"upper": None, "atr": 0.5})
                 return Decision(reason="等", diag={"upper": None, "atr": 0.5})
 

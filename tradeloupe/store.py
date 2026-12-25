@@ -195,7 +195,8 @@ def count_trades(conn, symbol=None):
     return conn.execute("SELECT COUNT(*) AS c FROM trades").fetchone()["c"]
 
 
-_REJECTED = ("already_in_position", "no_stop_distance")   # 规则不允许
+_REJECTED = ("already_in_position", "no_stop_distance",
+             "nothing_to_add")   # 规则不允许
 _LOST = ("slot_taken", "too_small")                        # 允许，但仓位/现金没抢到
 _CANCELLED = ("unfilled", "no_bar", "duplicate", "pending_at_end")   # 订单没成立
 
