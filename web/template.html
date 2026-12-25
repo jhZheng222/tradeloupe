@@ -365,42 +365,289 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
   main{padding:14px}
   .wrap{padding:0 12px 30px}
 }
+
+/* ===== v1.9 控制台：三栏 / 六器官 / LIVE FLOW / 日志优先 ===== */
+:root{
+  --c-scan:#f5c451; --c-brain:#b48bff; --c-risk:#ff5f6d; --c-exec:#37d39b;
+  --c-pos:#38d6e0; --c-book:#4da3ff; --c-you:#8b95a1;
+  --r-scan:245,196,81; --r-brain:180,139,255; --r-risk:255,95,109; --r-exec:55,211,155;
+  --r-pos:56,214,224; --r-book:77,163,255; --r-you:139,149,161;
+}
+body{background:radial-gradient(1100px 520px at 50% -15%, #101d2e 0%, rgba(6,9,14,0) 65%), #06090e;font-size:13.5px}
+main{max-width:none;padding:0}
+header.top{backdrop-filter:blur(12px);background:linear-gradient(180deg,rgba(6,9,14,.97),rgba(6,9,14,.86))}
+.topin{max-width:1560px;grid-template-columns:auto minmax(240px,1fr) auto;gap:8px 18px;padding:10px 20px 8px}
+.heart{min-width:0}
+.heart .card, .bannerline .card{background:transparent;border:0;padding:0}
+#statuscard .row{flex-wrap:wrap;gap:7px}
+.topstats{display:flex;align-items:flex-end;gap:22px;justify-content:flex-end;white-space:nowrap}
+.topstats .ts{display:flex;flex-direction:column;gap:1px;align-items:flex-end}
+.topstats .ts .k{font-size:10px}
+.topstats .ts b{font-family:var(--mono);font-variant-numeric:tabular-nums;font-weight:600;line-height:1.15;color:var(--ink)}
+.topstats .ts.bal b{font-size:26px}
+.topstats .ts.trd b{font-size:20px}
+.topstats .ts.wl b{font-size:17px}
+.topbar2{grid-column:1/-1;display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;border-top:1px dashed var(--line);padding-top:7px}
+.runtime{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted);white-space:nowrap}
+.runtime b{font-family:var(--mono);font-size:13px;color:var(--ink);font-variant-numeric:tabular-nums}
+.run-dot{width:8px;height:8px;border-radius:50%;background:var(--muted);display:inline-block;margin-right:5px;vertical-align:1px}
+body:not(.offline) .run-dot{background:var(--good);box-shadow:0 0 9px var(--good)}
+.run-dot.down{background:var(--bad)!important;box-shadow:0 0 9px var(--bad)!important}
+.capsule{border:1px solid var(--line2);border-radius:999px;padding:2px 10px;font-size:11.5px;color:var(--ink2);
+  background:rgba(255,255,255,.02);max-width:min(640px,62vw);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.capsule .cap-org{font-family:var(--mono);font-size:10px;letter-spacing:.08em;color:var(--accent);margin-right:5px}
+.capsule .cap-t{font-family:var(--mono);font-size:10.5px;color:var(--muted);margin-left:6px}
+.bannerline{border-top:0;padding-top:0;display:flex;gap:8px 14px;align-items:center;flex-wrap:wrap;font-size:11.5px}
+.clocks{gap:16px;margin-left:auto}
+.clocks b{font-size:13px}
+.pickrow{padding-top:7px;border-top:1px dashed var(--line)}
+.pickrow .note{margin:0}
+.shell{max-width:1560px;margin:0 auto;padding:14px 20px 0;display:grid;grid-template-columns:284px minmax(0,1fr) 350px;gap:14px;align-items:start}
+.rail{display:flex;flex-direction:column;gap:8px;min-width:0;position:sticky;top:152px;max-height:calc(100vh - 168px);overflow-y:auto;scrollbar-width:thin;padding-right:2px}
+.rail::-webkit-scrollbar{width:6px}.rail::-webkit-scrollbar-thumb{background:#1c2836;border-radius:3px}
+.stage{display:flex;flex-direction:column;gap:12px;min-width:0}
+.tail{min-width:0;position:sticky;top:152px;max-height:calc(100vh - 168px)}
+.tail .logpanel{max-height:calc(100vh - 168px);min-height:420px}
+.tail .loglist{max-height:none}
+.candbar{padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:linear-gradient(180deg,var(--panel2),var(--panel))}
+.candhead{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:6px}
+.candbar .chips{gap:5px}
+.candbar .chip{font-size:11.5px;padding:3px 8px;display:inline-flex;align-items:center;gap:5px}
+.chip .chq{font-family:var(--mono);font-size:10.5px;opacity:.95}
+.chip .cdot{width:5px;height:5px;border-radius:50%;background:var(--muted);display:inline-block}
+.chip.on .cdot{background:var(--good);box-shadow:0 0 6px var(--good)}
+.chip .chg.up{color:var(--good)}.chip .chg.down{color:var(--bad)}
+.organ{--oc:var(--muted);--ocr:139,149,161;padding:9px 11px 10px;border-radius:9px}
+.organ.og-scan{--oc:var(--c-scan);--ocr:var(--r-scan)}
+.organ.og-brain{--oc:var(--c-brain);--ocr:var(--r-brain)}
+.organ.og-risk{--oc:var(--c-risk);--ocr:var(--r-risk)}
+.organ.og-exec{--oc:var(--c-exec);--ocr:var(--r-exec)}
+.organ.og-pos{--oc:var(--c-pos);--ocr:var(--r-pos)}
+.organ.og-book{--oc:var(--c-book);--ocr:var(--r-book)}
+.organ.og-you{--oc:var(--c-you);--ocr:var(--r-you)}
+.organ .ohead{margin-bottom:4px;gap:6px}
+.organ .oidx{background:rgba(var(--ocr),.12);color:var(--oc);border:1px solid rgba(var(--ocr),.3)}
+.organ .oname{font-size:12px}
+.organ .olatin{color:var(--oc);opacity:.72;font-size:9px}
+.organ .ostate{font-size:10px;border:1px solid var(--line2);border-radius:999px;padding:0 6px;color:var(--muted);white-space:nowrap}
+.organ .ostate[data-s="ok"]{color:var(--good);border-color:rgba(55,211,155,.45)}
+.organ .ostate[data-s="wait"]{color:var(--warn);border-color:rgba(245,196,81,.45)}
+.organ .ostate[data-s="bad"]{color:var(--bad);border-color:rgba(255,95,109,.45)}
+.organ .odot{margin-left:0;flex:0 0 7px;order:9;background:#33414f}
+.organ .onum{font-size:18px;line-height:1.2}
+.organ .onum small{font-size:10.5px}
+.organ .olabel{font-size:10.5px;line-height:1.45}
+.organ .orule{font-size:10.5px;color:rgba(var(--ocr),.78);margin-top:4px;line-height:1.45}
+.organ .onow{margin-top:5px;padding-top:5px;font-size:10.5px;min-height:30px;line-height:1.5}
+.organ.pulse{border-color:var(--oc);box-shadow:0 0 0 1px rgba(var(--ocr),.35),0 0 22px rgba(var(--ocr),.18);transform:translateY(-1px)}
+.organ.pulse .onum{color:#fff}
+.flowcard{padding:11px 14px 12px}
+.flowhead{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.flowhead .flowstate{margin-left:auto;font-size:11px;color:var(--muted);max-width:52%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.flowbox{position:relative;padding:4px 0 2px}
+.flowline{position:absolute;left:0;right:0;top:11px;width:100%;height:4px;z-index:0;pointer-events:none;overflow:visible}
+.flowline path{fill:none;stroke:#223041;stroke-width:1.5}
+.flowline .flowglow{stroke:rgba(77,163,255,.25);stroke-width:5}
+.flownodes{position:relative;z-index:1;display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
+.fnode{--oc:var(--muted);--ocr:139,149,161;text-align:center;border:1px solid var(--line);border-radius:8px;padding:7px 3px 6px;background:rgba(11,17,24,.94);transition:border-color .2s,box-shadow .2s,transform .2s}
+.fnode[data-stage="scan"]{--oc:var(--c-scan);--ocr:var(--r-scan)}
+.fnode[data-stage="brain"]{--oc:var(--c-brain);--ocr:var(--r-brain)}
+.fnode[data-stage="risk"]{--oc:var(--c-risk);--ocr:var(--r-risk)}
+.fnode[data-stage="exec"]{--oc:var(--c-exec);--ocr:var(--r-exec)}
+.fnode[data-stage="pos"]{--oc:var(--c-pos);--ocr:var(--r-pos)}
+.fnode[data-stage="book"]{--oc:var(--c-book);--ocr:var(--r-book)}
+.fnode .fnd{width:7px;height:7px;border-radius:50%;background:var(--oc);margin:0 auto 4px;box-shadow:0 0 7px rgba(var(--ocr),.7)}
+.fnode b{display:block;font-size:11.5px;font-weight:600;color:var(--ink)}
+.fnode em{display:block;font-style:normal;font-family:var(--mono);font-size:8.5px;letter-spacing:.09em;color:var(--oc);opacity:.75;margin-top:1px}
+.fnode.on{border-color:var(--oc);box-shadow:0 0 0 1px rgba(var(--ocr),.35),0 0 18px rgba(var(--ocr),.22);transform:translateY(-1px)}
+.flowdots{position:absolute;inset:0;z-index:2;pointer-events:none}
+.dot-run{position:absolute;top:11px;width:7px;height:7px;margin-top:-3.5px;border-radius:50%;background:var(--dotc,#fff);
+  box-shadow:0 0 10px var(--dotc,#fff);animation:dotRun .85s linear forwards}
+@keyframes dotRun{0%{left:var(--from);opacity:0}12%{opacity:1}88%{opacity:1}100%{left:var(--to);opacity:0}}
+.flowstats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.fstat{border:1px solid var(--line);border-radius:8px;padding:7px 9px;background:rgba(255,255,255,.015);min-width:0}
+.fstat .k{font-size:9.5px;letter-spacing:.07em}
+.fstat b{display:block;font-family:var(--mono);font-size:12px;font-weight:600;color:var(--ink);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fstat .fs{font-size:10px;color:var(--muted);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.focus .tabs{gap:5px}
+.focus .tab{padding:5px 9px;font-size:12px;border-radius:7px}
+.focus .steps{gap:8px}
+.focus .step{padding:9px 10px}
+.focus .step h3{font-size:12px}
+.focus .step p{font-size:11.5px;line-height:1.55}
+.focus .step .res{font-size:11px}
+.fjudge{margin-top:12px;padding:9px 11px;border:1px solid rgba(180,139,255,.3);border-left:3px solid var(--c-brain);
+  border-radius:8px;background:rgba(180,139,255,.055);position:relative}
+.fjudge .fq{font-size:14px;color:#eee8ff;line-height:1.62;margin-top:3px;font-weight:500}
+.fjudge .fextra{font-size:11px;color:var(--muted);margin-top:5px;line-height:1.5}
+.fjudge .fextra.bad{color:var(--bad)}
+.resultcard{padding:10px 14px}
+.reshead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.reshead .resnow{margin-left:auto;font-family:var(--mono);font-size:13px;font-weight:600}
+.resbar{height:8px;border-radius:4px;background:#1a2431;overflow:hidden;margin:8px 0 6px}
+.resfill{height:100%;width:0;border-radius:4px;background:var(--good);transition:width .6s ease}
+.resfill.down{background:var(--bad)}
+.resmeta{display:flex;gap:12px;flex-wrap:wrap;font-size:11px;color:var(--muted);font-family:var(--mono)}
+.logpanel.full .loglist{max-height:430px}
+.logpanel.full .loghead .fullcount{margin-left:auto;font-size:11px;color:var(--muted)}
+.tail .logpanel{min-height:420px}
+.tail .loghead .t{font-family:var(--mono)}
+.tail .logfoot{padding:6px 12px}
+.tail .logempty{font-size:11.5px;padding:18px 12px}
+.ev.k-brain .tag,.ev.k-brain_request .tag,.ev.k-brain_reply .tag,.ev.k-brain_ok .tag{color:var(--c-brain);border-color:rgba(180,139,255,.45);background:rgba(180,139,255,.1)}
+.ev.k-brain_timeout .tag,.ev.k-brain_invalid .tag,.ev.k-brain_error .tag{color:var(--bad);border-color:rgba(255,95,109,.45);background:rgba(255,95,109,.1)}
+.ev.k-position .tag{color:var(--c-pos);border-color:rgba(56,214,224,.4);background:rgba(56,214,224,.1)}
+.ev.k-other .tag{color:var(--muted);border-color:var(--line2);background:rgba(255,255,255,.02)}
+.ev.k-fill .tag{color:var(--c-exec);border-color:rgba(55,211,155,.4);background:rgba(55,211,155,.1)}
+.ev.k-exit .tag{color:var(--warn);border-color:rgba(245,196,81,.4);background:rgba(245,196,81,.1)}
+body.offline .dot-run{display:none}
+body.offline .runtime b{color:var(--muted)}
+.regwrap{max-width:1560px;margin:0 auto;padding:0 20px}
+.acct,.bookrow,.instrwrap{padding-left:20px;padding-right:20px}
+.acct{margin:12px 0 0;border-radius:12px}
+.instrwrap{margin-top:14px}
+details.hist{margin:16px 20px 0}
+.sect{padding:0 20px}
+footer{max-width:1560px;padding-left:20px;padding-right:20px;margin-left:auto;margin-right:20px}
+@media (max-width:1360px){
+  .shell{grid-template-columns:260px minmax(0,1fr) 320px}
+  .flowstats{grid-template-columns:repeat(2,1fr)}
+}
+@media (max-width:1180px){
+  .shell{grid-template-columns:1fr}
+  .rail{position:static;max-height:none;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .rail .organ .onow{min-height:0}
+  .tail{position:static;max-height:none;order:3}
+  .tail .logpanel{max-height:none;min-height:0}
+  .flowstats{grid-template-columns:repeat(4,1fr)}
+  .topin{grid-template-columns:auto 1fr}
+  .topstats{grid-column:1/-1;justify-content:flex-start}
+  .clocks{margin-left:0}
+}
+@media (max-width:760px){
+  .rail{grid-template-columns:repeat(2,1fr)}
+  .flownodes{grid-template-columns:repeat(3,1fr)}
+  .flowline{display:none}
+  .flowstats{grid-template-columns:repeat(2,1fr)}
+  .topstats{gap:16px}
+  .topstats .ts.bal b{font-size:22px}
+  .capsule{max-width:100%}
+  .regwrap,.acct,.bookrow,.instrwrap,.sect,footer{padding-left:14px;padding-right:14px}
+  details.hist{margin-left:14px;margin-right:14px}
+}
+
 </style>
 </head>
 <body>
 <header class="top">
   <div class="topin">
     <div class="brand">
-      <div class="logo">Trade<span>Loupe</span></div>
-      <div class="tag">纸面交易运行控制台 · 4h · 只做多</div>
+      <div class="logo"><span class="run-dot"></span>Trade<span>Loupe</span>
+        <span style="font-size:11px;color:var(--muted);font-weight:400;letter-spacing:0">交易放大镜</span></div>
+      <div class="tag">纸面交易运行台 · 6 个器官 · log first · 4h · 只做多</div>
     </div>
-    <div class="paper"><b>PAPER</b><span>不接真钱</span></div>
     <div class="heart" id="statuscard"></div>
-    <div class="clocks">
-      <div><span class="k">上次扫描</span><b class="num" id="lastScanAgo">—</b></div>
-      <div><span class="k">下一拍</span><b class="num" id="cdNext">—</b></div>
-      <div><span class="k">下一根 4h 收盘</span><b class="num" id="cdBar">—</b></div>
+    <div class="topstats">
+      <div class="ts bal"><span class="k">余额</span><b id="topBalance">—</b></div>
+      <div class="ts trd"><span class="k">交易</span><b id="topTrades">—</b></div>
+      <div class="ts wl"><span class="k">胜 / 负</span><b><span class="up" id="topWins">—</span> / <span class="down" id="topLosses">—</span></b></div>
+    </div>
+    <div class="topbar2">
+      <span class="runtime"><span class="run-dot"></span><span id="runtimeLabel">已连接</span> <b id="runtime">—</b></span>
+      <span class="capsule" id="capsule">等待第一拍…</span>
+      <span class="pill" id="vertag">v1.9 · 可插拔大脑</span>
+      <span id="gen" class="note" style="margin:0"></span>
+      <span class="clocks">
+        <div><span class="k">上次扫描</span><b class="num" id="lastScanAgo">—</b></div>
+        <div><span class="k">下一拍</span><b class="num" id="cdNext">—</b></div>
+        <div><span class="k">下一根 4h 收盘</span><b class="num" id="cdBar">—</b></div>
+      </span>
     </div>
     <div class="bannerline">
       <span id="banner">模拟盘 · 加载中…</span>
-      <span class="pill" id="vertag">v1.8 · 一条链</span>
-      <span id="gen"></span>
     </div>
     <div class="pickrow">
-      <span class="k" style="margin:0">扫描标的</span><span class="pill" id="pickcount">—</span>
-      <div class="chips" id="pickchips"></div>
-      <div class="row" id="pickaddrow">
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <span class="k" style="margin:0">扫描标的</span><span class="pill" id="pickcount">—</span>
+        <span class="note" id="pickhint" style="margin:0"></span>
+        <span class="note" id="pickmsg" style="margin:0"></span>
+      </div>
+      <div class="chips" id="pickchips" style="margin-top:6px"></div>
+      <div class="row" id="pickaddrow" style="margin-top:6px">
         <input class="inp" id="pickinput" placeholder="如 SOLUSDT，回车即加" autocomplete="off" spellcheck="false">
         <button class="btn" id="pickadd">添加</button>
       </div>
-      <span class="note" id="pickhint" style="margin:0"></span>
-      <span class="note" id="pickmsg" style="margin:0"></span>
     </div>
   </div>
 </header>
 
 <main>
-  <section class="rbar r-unknown" id="rbar" hidden></section>
+  <div class="shell">
+    <aside class="rail" id="organs" aria-label="六个器官"></aside>
+
+    <section class="stage">
+      <div class="card flowcard">
+        <div class="flowhead">
+          <span class="k" style="margin:0">LIVE FLOW</span>
+          <span class="note" style="margin:0">扫描 → 大脑 → 风控/仓位 → 模拟执行 → 持仓与平仓 → 账本</span>
+          <span class="flowstate" id="flowstate">静止 · 等真实事件</span>
+        </div>
+        <div class="flowbox" id="flowBox">
+          <svg class="flowline" viewBox="0 0 1000 4" preserveAspectRatio="none" aria-hidden="true">
+            <path class="flowglow" d="M 30 2 H 970"/><path d="M 30 2 H 970"/>
+          </svg>
+          <div class="flownodes" id="flowNodes">
+            <div class="fnode" data-stage="scan"><span class="fnd"></span><b>扫描</b><em>SCAN</em></div>
+            <div class="fnode" data-stage="brain"><span class="fnd"></span><b>大脑</b><em>BRAIN</em></div>
+            <div class="fnode" data-stage="risk"><span class="fnd"></span><b>风控 / 仓位</b><em>RISK</em></div>
+            <div class="fnode" data-stage="exec"><span class="fnd"></span><b>模拟执行</b><em>EXEC</em></div>
+            <div class="fnode" data-stage="pos"><span class="fnd"></span><b>持仓与平仓</b><em>POSITION</em></div>
+            <div class="fnode" data-stage="book"><span class="fnd"></span><b>账本</b><em>LEDGER</em></div>
+          </div>
+          <div class="flowdots" id="flowDots"></div>
+        </div>
+      </div>
+
+      <div class="flowstats" id="flowStats"></div>
+
+      <div class="focus">
+        <div class="tabs" id="tabs"></div>
+        <div class="card focuscard" id="focusBody"></div>
+      </div>
+
+      <div class="steps" id="steps"></div>
+
+      <div class="card resultcard" id="resultCard"></div>
+
+      <div class="card logpanel full">
+        <div class="loghead">
+          <span class="t">LOG · 逐条日志</span>
+          <span class="pill" id="logfullcount">0 条</span>
+          <span class="livebadge" id="loglive2">LIVE</span>
+        </div>
+        <div class="loglist" id="logFull"></div>
+        <div class="logfoot">只记真实发生的事：新 K 线 / 大脑回话或失败 / 信号 / 放行或拦下 / 成交 / 平仓。没变化就不刷屏；上方「第 N 拍」照样每拍更新。</div>
+      </div>
+
+      <div class="card"><div class="k">最近一根没动手的空仓 K 线 <span class="q" data-term="空仓日">?</span></div>
+        <div id="emptyday" style="font-size:13px;margin-top:4px"></div></div>
+    </section>
+
+    <aside class="tail">
+      <div class="card logpanel">
+        <div class="loghead">
+          <span class="t">$ tail -f run.log</span>
+          <span class="pill" id="logcount">0 条</span>
+          <span class="livebadge" id="loglive">LIVE</span>
+        </div>
+        <div class="scanline" id="scanline">等第一拍扫描…</div>
+        <div class="loglist" id="loglist"></div>
+        <div class="logfoot" id="logfoot">每笔都必须有理由；日志是主角，数字是证据。</div>
+      </div>
+    </aside>
+  </div>
+
+  <div class="regwrap"><section class="rbar r-unknown" id="rbar" hidden></section></div>
 
   <section class="acct" id="acct" hidden>
     <div class="accthead">
@@ -414,30 +661,6 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
     <div class="acctnote" id="ledgernote"></div>
   </section>
   <section class="bookrow" id="bookrow" hidden></section>
-  <section class="pipewrap">
-    <div class="flowbar"></div>
-    <div class="pipe" id="organs"></div>
-  </section>
-
-  <section class="mid">
-    <div class="focus">
-      <div class="tabs" id="tabs"></div>
-      <div class="card focuscard" id="focusBody"></div>
-      <div class="steps" id="steps"></div>
-      <div class="card"><div class="k">最近一根没动手的空仓 K 线 <span class="q" data-term="空仓日">?</span></div>
-        <div id="emptyday" style="font-size:13px;margin-top:4px"></div></div>
-    </div>
-    <aside class="logpanel card">
-      <div class="loghead">
-        <span class="t">实时事件流</span>
-        <span class="pill" id="logcount">0 条</span>
-        <span class="livebadge" id="loglive">LIVE</span>
-      </div>
-      <div class="scanline" id="scanline">等第一拍扫描…</div>
-      <div class="loglist" id="loglist"></div>
-      <div class="logfoot" id="logfoot">只在真的发生变化时记一条：新 K 线 / 信号 / 放行 / 拦下 / 成交 / 平仓。没变化就不刷屏 —— 上面的"第 N 拍"照样每拍更新。</div>
-    </aside>
-  </section>
 
   <section class="instrwrap">
     <div class="ihead">仪器台 <span class="note">每一张图都只用这一屏里的真实数字画：没数据的就写"暂无数据"，不画假线。</span></div>
@@ -509,6 +732,7 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
 <script>
 let DATA = JSON.parse(document.getElementById("payload").textContent || "null");
 let LIVE = false, LIVE_STATUS = null, ACT = null, missCount = 0, actMiss = 0;
+let PROC_DOWN = false, LIVE_SINCE = null, _lastQuotesAt = null;
 let current = null;
 let SYMS = null;          // GET /api/symbols 的结果：可选目录、当前选择、下载进度
 let pickBusy = false;
@@ -526,8 +750,8 @@ const GLOSSARY = {
   "交易次数":"一共开平仓多少次。次数太少（比如个位数）结论不可信，太多则手续费吃掉收益。",
   "空仓日":"空仓、也没打算买的一根 K 线。把它挑出来讲故事，是为了说明策略不是每根都动手 —— 不猜方向，只等条件成立。"
 };
-const fmtPct = v => (v*100).toFixed(2)+"%";
-const fmtSigned = v => (v>=0?"+":"")+(v*100).toFixed(2)+"%";
+const fmtPct = v => v==null ? "—" : (v*100).toFixed(2)+"%";
+const fmtSigned = v => v==null ? "—" : ((v>=0?"+":"")+(v*100).toFixed(2)+"%");
 const cls = v => v>=0 ? "up" : "down";
 const esc = s => String(s==null?"":s).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const p2 = n => String(n).padStart(2,"0");
@@ -619,17 +843,18 @@ function renderPick(){
   const p = pickData();
   const wl = p.watchlist || [], ready = p.ready || [];
   const pending = p.pending || [], errors = p.errors || {};
+  const q = (LIVE_STATUS && LIVE_STATUS.quotes) || null;
   document.getElementById('pickcount').textContent = wl.length + " / " + (p.max || 8) + " 个";
+  document.getElementById('pickaddrow').style.display = LIVE ? '' : 'none';
+  document.getElementById('pickhint').textContent = LIVE
+    ? "点一下加入或移出；新加的会先补历史行情；↗ 是此刻 24h 涨跌（来自 /api/status）"
+    : "离线快照：这些是快照里扫过的标的（不会自己动，也不能增删）";
 
   if(!LIVE){
-    el.innerHTML = `<span class="note" style="margin:0">离线快照里只有 ${esc(wl.join("、") || "—")}。</span>`;
-    document.getElementById('pickaddrow').style.display = 'none';
-    document.getElementById('pickhint').textContent = '';
+    el.innerHTML = wl.map(sym=>`<span class="chip on"><i class="cdot"></i>${esc(sym.replace("USDT",""))}` +
+      `<span style="font-size:10px;opacity:.55">/USDT</span></span>`).join("");
     return;
   }
-  document.getElementById('pickaddrow').style.display = '';
-  document.getElementById('pickhint').textContent =
-    "点一下加入或移出；新加的会先补历史行情 · 下面那排百分比是各标的对账户的贡献，不是币价涨跌";
 
   const msgEl = document.getElementById('pickmsg');
   if(msgEl && !pending.length && wl.length && wl.every(x => ready.indexOf(x) >= 0)
@@ -646,13 +871,17 @@ function renderPick(){
     const bad = on && !!errors[sym];
     const offlineOne = on && !busy && !bad && ready.indexOf(sym) < 0;
     const kls = "chip" + (on?" on":"") + (busy?" busy":"") + (bad?" err":"") + (offlineOne?" busy":"");
-    const title = bad ? errors[sym]
+    const qt = (on && q) ? q[sym] : null;
+    const chg = (qt && typeof qt.chg_pct === "number")
+      ? `<span class="chq chg ${qt.chg_pct>=0?'up':'down'}">${qt.chg_pct>=0?'+':''}${qt.chg_pct.toFixed(1)}%</span>` : "";
+    const title = (bad ? errors[sym]
       : busy ? "正在补历史行情，下好会自动出现在页面上"
       : offlineOne ? "还没有数据，正在补历史行情"
-      : on ? "点一下从扫描里移出" : "点一下加入扫描";
+      : on ? "点一下从扫描里移出" : "点一下加入扫描")
+      + (qt ? " · 此刻 " + px2(qt.last) + "（24h " + (qt.chg_pct>=0?"+":"") + qt.chg_pct.toFixed(2) + "%）" : "");
     const mark = (busy || offlineOne) ? "<span class='x'>…</span>" : (on ? "<span class='x'>×</span>" : "");
-    return `<button class="${kls}" data-sym="${sym}" title="${esc(title)}">${esc(sym.replace("USDT",""))}
-      <span style="font-size:10.5px;opacity:.55">/USDT</span>${mark}</button>`;
+    return `<button class="${kls}" data-sym="${sym}" title="${esc(title)}"><i class="cdot"></i>${esc(sym.replace("USDT",""))}` +
+      `<span style="font-size:10px;opacity:.55">/USDT</span>${chg}${mark}</button>`;
   }).join("");
 
   el.querySelectorAll('.chip').forEach(b=>{
@@ -715,6 +944,7 @@ async function applyStatus(st){
   paintQuotes(st);
   LIVE_STATUS = st; LIVE = true;
   if(!DATA) return;
+  updateOrgans(); renderFlowStats(); renderCapsule(); renderTop();
   const want = (st.symbols || []).join(",");
   const have = Object.keys(DATA.symbols || {}).join(",");
   if(want && want !== have){
@@ -722,6 +952,7 @@ async function applyStatus(st){
     await loadState();
   }
   if(symbolsChanged(st)) await loadSymbols();
+  else if(st.quotes_at !== _lastQuotesAt){ _lastQuotesAt = st.quotes_at; renderPick(); }
 }
 
 async function syncState(){
@@ -738,13 +969,13 @@ function statusInner(){
     const st = LIVE_STATUS;
     const label = st.light==="green" ? "正常"
       : st.state==="offline" ? "还没拿到行情数据" : "注意：行情没更新";
-    return `<div class="card" id="statuscard"><div class="row" style="gap:8px">
+    return `<div class="card" id="statuscard"><div class="row" style="gap:7px">
         <span class="dot" style="background:${LIGHT[st.light]||"var(--warn)"};color:${LIGHT[st.light]||"var(--warn)"}"></span>
-        <span class="v sm" style="font-size:13.5px;font-weight:600">${label}</span>
-        <span class="pill">${esc(st.mode||"paper")}</span></div>
-      <div class="sub">最后一根 4h K 线 ${st.last_bar_ts?dt(st.last_bar_ts):"—"} 开，收盘至今 ${ageText(st.stale_minutes)}</div>
-      ${st.message? '<div class="sub warnc" style="margin-top:2px">'+esc(st.message)+'</div>':''}
-    </div>`;
+        <span class="v sm" style="font-size:12.5px;font-weight:600">${label}</span>
+        <span class="pill">${esc(st.mode||"paper")}</span>
+        <span class="sub">最后 4h K 线 ${st.last_bar_ts?dt(st.last_bar_ts):"—"} 开 · 收盘至今 ${ageText(st.stale_minutes)}</span>
+        ${st.message? '<span class="sub warnc">'+esc(st.message)+'</span>':''}
+      </div></div>`;
   }
   if(!DATA) return `<div class="card" id="statuscard"><div class="sub">正在连接本地后台…</div></div>`;
   const s = DATA.symbols[current] || DATA.symbols[Object.keys(DATA.symbols)[0]];
@@ -753,33 +984,161 @@ function statusInner(){
   const state = ageH<=24 ? ["离线快照 · 数据还算新","var(--good)"]
               : ageH<=96 ? ["离线快照 · 数据不是最新的","var(--warn)"]
               : ["离线快照 · 演示数据","var(--bad)"];
-  return `<div class="card" id="statuscard"><div class="row" style="gap:8px">
+  return `<div class="card" id="statuscard"><div class="row" style="gap:7px">
       <span class="dot" style="background:${state[1]};color:${state[1]}"></span>
-      <span style="font-size:13.5px;font-weight:600">${state[0]}</span></div>
-    <div class="sub">最后一根 4h K 线 ${dt(lastTs)}，距今 ${ageH<24?ageH.toFixed(1)+" 小时":Math.round(ageH/24)+" 天"}</div>
-    <div class="sub">双击打开的静态页面：数字是真的，但不会动。</div></div>`;
+      <span style="font-size:12.5px;font-weight:600">${state[0]}</span>
+      <span class="sub">最后 4h K 线 ${dt(lastTs)} · 距今 ${ageH<24?ageH.toFixed(1)+" 小时":Math.round(ageH/24)+" 天"} · 静态页面不会自己动</span></div></div>`;
 }
 
-/* ================= 六个器官 ================= */
+/* ================= 大脑（payload.brain，字段由后端定死；没有就退回内置策略） ================= */
+function brainBlock(){
+  const b = (DATA && DATA.brain) || null;
+  if(!b || b.enabled === false) return null;
+  return b;
+}
+const BRAIN_STATUS = {
+  idle: {t:"等待", l:"wait"}, waiting: {t:"等待", l:"wait"}, request: {t:"已呼叫", l:"wait"},
+  ok: {t:"已回话", l:"ok"}, timeout: {t:"超时", l:"bad"}, invalid: {t:"格式错", l:"bad"},
+  error: {t:"出错", l:"bad"}, no_response: {t:"没回话", l:"bad"}, expired: {t:"过期", l:"bad"}
+};
+const BRAIN_MODE = {cmd:"命令式", push:"推送式", builtin:"内置"};
+function brainStatusInfo(b){
+  if(!b) return {t:"内置", l:"none"};
+  const s = String(b.status || "idle").toLowerCase();
+  return BRAIN_STATUS[s] || {t:s || "—", l:(s==="ok" ? "ok" : "wait")};
+}
+function brainIdentity(){
+  const b = brainBlock();
+  if(b) return (b.name || "外部大脑") + " · " + (BRAIN_MODE[b.mode] || b.mode || "外部");
+  const m = (DATA && DATA.meta) || {};
+  return "内置策略 · " + (m.strategy || m.slug || "—");
+}
+
+/* ================= 顶栏大数字 + RESULT 条 ================= */
+function renderTop(){
+  const a = DATA && DATA.account;
+  const s = DATA ? (DATA.symbols[current] || DATA.symbols[Object.keys(DATA.symbols)[0]]) : null;
+  let final = null, trades = null, wr = null;
+  if(a){ final = a.final; trades = a.trades; wr = a.win_rate; }
+  else if(s && s.metrics){ final = s.metrics.final; trades = s.metrics.trades; wr = s.metrics.win_rate; }
+  setText('topBalance', final==null ? "—" : "$" + Number(final).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2}));
+  setText('topTrades', trades==null ? "—" : String(trades));
+  if(trades!=null && wr!=null){
+    const wins = Math.round(trades * wr);
+    setText('topWins', String(wins));
+    setText('topLosses', String(Math.max(0, trades - wins)));
+  } else { setText('topWins', "—"); setText('topLosses', "—"); }
+}
+
+function renderResult(){
+  const box = document.getElementById('resultCard');
+  if(!box) return;
+  const a = DATA && DATA.account;
+  const s = DATA ? (DATA.symbols[current] || DATA.symbols[Object.keys(DATA.symbols)[0]]) : null;
+  let initial = null, final = null, ret = null, dd = null;
+  if(a){ initial = a.initial; final = a.final; ret = a.total_return; dd = a.max_dd; }
+  else if(s && s.metrics){ initial = s.metrics.initial; final = s.metrics.final; ret = s.metrics.total_return; dd = s.metrics.max_dd; }
+  if(final==null || initial==null){
+    box.innerHTML = '<div class="k">RESULT · 起点 vs 现在</div><div class="note">还没有账户数据</div>';
+    return;
+  }
+  const gain = final >= initial;
+  const scaleMax = Math.max(final, initial) || 1;
+  const w = Math.max(1, Math.min(100, final / scaleMax * 100));
+  box.innerHTML = `<div class="reshead"><span class="k" style="margin:0">RESULT · 起点 vs 现在</span>
+      <span class="note" style="margin:0">纸面账户 · 历史模拟，不是收益承诺</span>
+      <span class="resnow ${gain?'up':'down'}">${px2(final)}</span></div>
+    <div class="resbar"><div class="resfill ${gain?'':'down'}" style="width:${w.toFixed(1)}%"></div></div>
+    <div class="resmeta"><span>START ${px2(initial)}</span><span>NOW ${px2(final)}</span>
+      <span class="${gain?'up':'down'}">${fmtSigned(ret)}</span>
+      <span>最大回撤 ${fmtPct(dd)}</span></div>`;
+}
+
+/* ================= LIVE FLOW 四格小卡 ================= */
+function renderFlowStats(){
+  const box = document.getElementById('flowStats');
+  if(!box || !DATA) return;
+  const AC = DATA.account || null;
+  const s = DATA.symbols[current] || DATA.symbols[Object.keys(DATA.symbols)[0]] || {};
+  const d = s.last_decision || {};
+  const B = brainBlock();
+  const bs = brainStatusInfo(B);
+  const holding = AC ? (AC.holding||[]) : [];
+  const cells = [
+    {k:"SCAN · 扫描", b: AC ? AC.scanned.toLocaleString() + " 次" : "—",
+     s: (ACT && ACT.scan) ? ("第 " + ACT.scan.cycle + " 拍 · 新 K 线 " + ACT.scan.new_bars) : "离线快照"},
+    {k:"BRAIN · 大脑", b: brainIdentity(),
+     s: B ? (bs.t + (B.latency_ms!=null ? " · " + B.latency_ms + " ms" : "") + (B.error ? " · " + B.error : ""))
+          : ("当前 " + (current ? current.replace("USDT","/USDT") : "—"))},
+    {k:"RISK · 风控/仓位", b: AC ? ("通过 " + (AC.signals - AC.blocks) + " · 拦下 " + AC.blocks) : "—",
+     s: d.risk_state==="blocked" ? "最近：拦下" : d.risk_state==="pass" ? "最近：通过" : "最近：无事可做"},
+    {k:"EXEC · 执行", b: AC ? ("成交 " + AC.trades + " 笔 · 持仓 " + holding.length + "/" + AC.max_positions) : "—",
+     s: d.action || "—"}
+  ];
+  box.innerHTML = cells.map(c=>`<div class="fstat"><div class="k">${esc(c.k)}</div><b>${esc(c.b)}</b>` +
+    `<div class="fs">${esc(c.s)}</div></div>`).join("");
+}
+
+/* ================= 顶部状态胶囊：只显示最新一条真实事件 ================= */
+const EV_ORG = {bar:"SCANNER", signal:"BRAIN", pass:"RISK", block:"RISK", fill:"EXECUTOR",
+  exit:"POSITION", boot:"SYSTEM", error:"ERROR", brain:"BRAIN", brain_request:"BRAIN",
+  brain_reply:"BRAIN", brain_ok:"BRAIN", brain_timeout:"BRAIN", brain_invalid:"BRAIN",
+  brain_error:"BRAIN", position:"POSITION"};
+function renderCapsule(){
+  const el = document.getElementById('capsule');
+  const fs = document.getElementById('flowstate');
+  if(!el) return;
+  if(!LIVE){
+    el.innerHTML = '<span class="cap-org">OFFLINE</span>离线快照 · 非实时 · 数字是真的，但不会动';
+    if(fs) fs.textContent = "离线快照 · 静止";
+    return;
+  }
+  if(PROC_DOWN){
+    el.innerHTML = '<span class="cap-org">OFFLINE</span>后台断开 · 停在最后一次成功的样子';
+    if(fs) fs.textContent = "后台断开";
+    return;
+  }
+  const ev = LAST_EV;
+  if(ev){
+    const org = EV_ORG[ev.kind] || "SYSTEM";
+    el.innerHTML = `<span class="cap-org">${esc(org)}</span>${ev.symbol?esc(ev.symbol.replace("USDT",""))+" · ":""}${esc(ev.text)}` +
+      `<span class="cap-t">${hms(ev.ts)}</span>`;
+    if(fs) fs.textContent = org + " · " + ev.text;
+    return;
+  }
+  const sc = ACT && ACT.scan;
+  if(sc){
+    const txt = "第 " + sc.cycle + " 拍 · 新增 " + sc.new_bars + " 根 K 线 · 检查 " + sc.bars + " 个标的";
+    el.innerHTML = `<span class="cap-org">SCANNER</span>${esc(txt)}<span class="cap-t">${hms(sc.ts)}</span>`;
+    if(fs) fs.textContent = txt;
+  } else {
+    el.innerHTML = '<span class="cap-org">BOOT</span>等待第一拍扫描…';
+    if(fs) fs.textContent = "等待第一拍扫描…";
+  }
+}
+
+/* ================= 六个器官 + 你 ================= */
 const ORGAN_DEFS = [
-  {id:"scan",  idx:1, name:"扫描行情", latin:"SCAN"},
-  {id:"signal",idx:2, name:"策略信号", latin:"SIGNAL"},
-  {id:"screen",idx:3, name:"可交易筛选", latin:"SCREEN"},
-  {id:"exec",  idx:4, name:"模拟执行", latin:"EXEC"},
-  {id:"pos",   idx:5, name:"持仓与平仓", latin:"POSITION"},
-  {id:"book",  idx:6, name:"账本", latin:"LEDGER"}
+  {id:"scan",  idx:"01", name:"扫描行情", latin:"SCANNER",  cls:"og-scan",  rule:"只读行情，不下单"},
+  {id:"brain", idx:"02", name:"大脑",     latin:"BRAIN",    cls:"og-brain", rule:"只出判断，不碰钱"},
+  {id:"risk",  idx:"03", name:"风控 / 仓位", latin:"RISK",  cls:"og-risk",  rule:"不通过，不进场"},
+  {id:"exec",  idx:"04", name:"模拟执行", latin:"EXECUTOR", cls:"og-exec",  rule:"下一根开盘价成交，含滑点"},
+  {id:"pos",   idx:"05", name:"持仓与平仓", latin:"POSITION", cls:"og-pos", rule:"止损 / 离场按规则走"},
+  {id:"book",  idx:"06", name:"账本",     latin:"LEDGER",   cls:"og-book",  rule:"每一笔都对得上"},
+  {id:"you",   idx:"07", name:"你",       latin:"YOU",      cls:"og-you",   rule:"只读日志，不问该买什么"}
 ];
 
 function organFacts(){
-  // 2026-12-25：六格默认讲"账户"这条流水线（一个钱包、全部标的），
-  // 因为页面最上面那本账就是账户账本。单标的的明细在下面的焦点卡里。
   const AC = (DATA && DATA.account) ? DATA.account : null;
   const s = DATA ? (DATA.symbols[current] || DATA.symbols[Object.keys(DATA.symbols)[0]]) : null;
-  const d = s ? s.last_decision : {};
-  const m = s ? s.metrics : {};
+  const d = s ? (s.last_decision || {}) : {};
+  const m = s ? (s.metrics || {}) : {};
   const f = (s && s.tape && s.tape.funnel) ? s.tape.funnel : null;
   const act = ACT || {};
   const newBars = (act.new_bars==null) ? null : act.new_bars;
+  const B = brainBlock();
+  const bs = brainStatusInfo(B);
+  const ledger = LIVE_STATUS && LIVE_STATUS.ledger;
   const posCount = (LIVE_STATUS && LIVE_STATUS.positions)
     ? Object.keys(LIVE_STATUS.positions).filter(k=>LIVE_STATUS.positions[k].has_position).length : null;
   const rs = d.risk_state;
@@ -787,23 +1146,40 @@ function organFacts(){
     ? (d.exit_line!=null ? "持仓中：看离场线 " + px2(d.exit_line) : "持仓中")
     : d.signal ? "触发成立：收盘过了前 20 根最高" : "未触发：还没突破";
 
+  let brainNum, brainUnit, brainLabel, brainNow, brainState, brainLight;
+  if(B){
+    brainNum = String(B.calls==null ? "—" : B.calls); brainUnit = "次";
+    brainLabel = brainIdentity() + (B.timeout_ms ? "（超时 " + Math.round(B.timeout_ms/1000) + "s）" : "");
+    const bits = [];
+    if(B.latency_ms != null) bits.push("用时 " + B.latency_ms + " ms");
+    if(B.error) bits.push("没动手：" + B.error);
+    else if(B.errors && B.errors.length) bits.push("拒了 " + B.errors.length + " 条：" + (B.errors[0].why || ""));
+    if(B.last_reason) bits.push((B.last_symbol ? B.last_symbol.replace("USDT","/USDT") + " " : "") + (B.last_action || "") + "：" + B.last_reason);
+    if(!bits.length) bits.push(bs.t === "等待" ? "等下一根新 K 线再叫它" : "最近状态：" + bs.t);
+    brainNow = bits.join(" · ");
+    brainState = bs.t; brainLight = bs.l;
+  } else {
+    brainNum = AC ? String(AC.signals) : (f ? String(f.signals) : "—"); brainUnit = "次";
+    brainLabel = brainIdentity() + "（本地规则）";
+    brainNow = nowSig;
+    brainState = "内置"; brainLight = d.has_position ? "none" : (d.signal ? "ok" : "none");
+  }
+  const bookLedgerTxt = ledger ? (ledger.ok ? "对账 ✓" : "对不上") : (LIVE ? "待对账" : "离线");
+
   return {
     scan: {
       num: AC ? AC.scanned.toLocaleString() : (f ? f.scanned.toLocaleString() : "—"), unit: "次",
       label: AC ? "账户累计问过策略的次数（每标的每根一次）" : "当前标的累计问过策略的 4h K 线",
       now: (newBars!=null && newBars>0) ? "本拍新增 " + newBars + " 根 K 线，已入库"
          : (LIVE ? "本拍没有新 K 线，等下一根收盘" : "离线快照：不会自己扫"),
+      state: LIVE ? ((LIVE_STATUS && LIVE_STATUS.light==="red") ? "注意" : "正常") : "离线",
       light: LIVE ? ((LIVE_STATUS && LIVE_STATUS.light==="red") ? "bad" : "ok") : "none"
     },
-    signal: {
-      num: AC ? String(AC.signals) : (f ? String(f.signals) : "—"), unit: "次",
-      label: AC ? "账户累计出过的买入信号（全部标的）" : "当前标的累计出过的买入信号",
-      now: nowSig,
-      light: d.has_position ? "none" : (d.signal ? "ok" : "none")
+    brain: {
+      num: brainNum, unit: brainUnit, label: brainLabel, now: brainNow,
+      state: brainState, light: brainLight
     },
-    screen: {
-      // 这一格是"筛出来多少能做的"，所以数字用通过数，不是被拦下的数 ——
-      // 以前填 blocked，流水线就成了 86 → 0 → 86，中间凭空断一格。
+    risk: {
       num: AC ? String(AC.signals - AC.blocks) : (f ? String(f.passed) : "—"), unit: "次",
       label: AC ? ("账户：通过风控的买入信号" + (AC.blocks ? "（拦下 " + AC.blocks + " 次）" : "（一次没拦）"))
                 : ("当前标的：通过风控的买入信号"
@@ -811,13 +1187,14 @@ function organFacts(){
       now: rs==="blocked" ? "拦下：" + (d.risk_note||d.risk_code||"")
          : rs==="pass" ? "通过：两条规则都没拦，等下一根开盘"
          : "无事可做：这根没有买入信号",
+      state: rs==="blocked" ? "拦下" : rs==="pass" ? "通过" : "无事",
       light: rs==="pass" ? "ok" : rs==="blocked" ? "bad" : "none"
     },
     exec: {
       num: AC ? String(AC.trades) : (f ? String(f.bought) : "—"), unit: "笔",
       label: AC ? "账户累计买入成交（含已平仓）" : "当前标的累计模拟买入成交",
       now: d.action ? "当前动作：" + d.action : "—",
-      light: "none"
+      state: AC && AC.trades ? "已成交" : "待命", light: "none"
     },
     pos: {
       num: AC ? String((AC.holding||[]).length) : (d.has_position ? "1" : "0"), unit: "仓",
@@ -826,17 +1203,24 @@ function organFacts(){
       now: d.has_position
         ? "成本 " + px2(d.entry_px) + " · 浮动 " + (d.unrealized_pct>=0?"+":"") + (d.unrealized_pct*100).toFixed(2) + "%"
         : "空仓，不计浮动盈亏",
-      light: d.has_position ? "ok" : "none"
+      state: d.has_position ? "持仓" : "空仓", light: d.has_position ? "ok" : "none"
     },
     book: {
       num: AC ? Math.round(AC.final).toLocaleString()
               : (m.final!=null ? Math.round(m.final).toLocaleString() : "—"), unit: "",
       label: AC ? "账户净值（起点 " + Math.round(AC.initial).toLocaleString() + "）"
                 : (m.initial!=null ? "净值（起点 " + m.initial.toLocaleString() + "）" : "净值"),
-      now: AC ? ("累计 " + fmtSigned(AC.total_return) + " · 最大回撤 " + fmtPct(AC.max_dd))
+      now: AC ? ("累计 " + fmtSigned(AC.total_return) + " · 最大回撤 " + fmtPct(AC.max_dd) + " · 账本 " + bookLedgerTxt)
               : (m.total_return!=null
                  ? "累计 " + fmtSigned(m.total_return) + " · 最大回撤 " + fmtPct(m.max_dd) : "—"),
-      light: AC ? (LIVE ? "ok" : "none") : (m.total_return!=null ? (LIVE ? "ok" : "none") : "none")
+      state: bookLedgerTxt,
+      light: ledger ? (ledger.ok ? "ok" : "bad") : "none"
+    },
+    you: {
+      num: String(logSeen), unit: "条",
+      label: "读日志的人（这页已收到的真实事件）",
+      now: LIVE ? "不猜方向，只读已经写完的理由与账" : "离线快照：没有实时日志可读",
+      state: LIVE ? "在读" : "离线", light: "none"
     }
   };
 }
@@ -846,11 +1230,12 @@ function renderOrgans(){
   document.getElementById('organs').innerHTML = ORGAN_DEFS.map(o=>{
     const f = facts[o.id] || {};
     const s = (f.light && f.light!=="none") ? ` data-s="${f.light}"` : '';
-    return `<div class="organ" id="og-${o.id}">
+    return `<div class="organ ${o.cls}" id="og-${o.id}">
       <div class="ohead"><span class="oidx">${o.idx}</span><span class="oname">${o.name}</span>
-        <span class="olatin">${o.latin}</span><span class="odot"${s}></span></div>
+        <span class="olatin">${o.latin}</span><span class="ostate" id="ost-${o.id}"${s}>${esc(f.state||"")}</span><span class="odot"${s}></span></div>
       <div class="onum" id="num-${o.id}">${f.num}${f.unit?'<small>'+f.unit+'</small>':''}</div>
-      <div class="olabel" id="lab-${o.id}">${f.label||""}</div>
+      <div class="olabel" id="lab-${o.id}">${esc(f.label||"")}</div>
+      <div class="orule">铁律：${esc(o.rule)}</div>
       <div class="onow" id="now-${o.id}">${esc(f.now||"—")}</div>
     </div>`;
   }).join("");
@@ -863,7 +1248,9 @@ function updateOrgans(){
     const f = facts[o.id] || {};
     const numEl = document.getElementById('num-'+o.id);
     const nowEl = document.getElementById('now-'+o.id);
+    const labEl = document.getElementById('lab-'+o.id);
     const dotEl = document.querySelector('#og-'+o.id+' .odot');
+    const stEl = document.getElementById('ost-'+o.id);
     if(numEl){
       numEl.innerHTML = f.num + (f.unit?'<small>'+f.unit+'</small>':"");
       if(_prevNums[o.id] !== undefined && _prevNums[o.id] !== f.num){
@@ -872,31 +1259,74 @@ function updateOrgans(){
       _prevNums[o.id] = f.num;
     }
     if(nowEl && nowEl.textContent !== (f.now||"—")) nowEl.textContent = f.now || "—";
+    if(labEl && labEl.textContent !== (f.label||"")) labEl.textContent = f.label || "";
     if(dotEl){
       const l = (f.light && f.light!=="none") ? f.light : "";
       if(l) dotEl.setAttribute('data-s', l); else dotEl.removeAttribute('data-s');
     }
+    if(stEl){
+      if(stEl.textContent !== (f.state||"")) stEl.textContent = f.state || "";
+      const l = (f.light && f.light!=="none") ? f.light : "";
+      if(l) stEl.setAttribute('data-s', l); else stEl.removeAttribute('data-s');
+    }
   });
 }
 
-/* 一拍走完：让流水线按"扫描→信号→筛选→执行"真的亮一遍 */
-const STAGE_ORDER = ["scan","signal","screen","exec","pos","book"];
+/* 一拍走完：让流水线按真实事件"扫描→大脑→风控→执行→持仓→账本"亮一遍。
+   动效只在这里由真实事件触发；没有事件时页面保持静止（只有时钟/倒计时在走）。 */
+const STAGE_ORDER = ["scan","brain","risk","exec","pos","book"];
+const EVENT_FLOW = {bar:[0,1], signal:[1,2], brain:[1,2], brain_request:[1,2], brain_reply:[1,2],
+  brain_ok:[1,2], brain_timeout:[1,2], brain_invalid:[1,2], brain_error:[1,2],
+  pass:[2,3], block:[2,2], fill:[3,4], exit:[4,5], error:[0,1], boot:[0,1]};
 let pulseTimers = [];
+function pulseStage(stage){
+  const el = document.getElementById('og-'+stage);
+  if(el){ el.classList.add('pulse'); setTimeout(()=>el.classList.remove('pulse'), 950); }
+  const fn = document.querySelector('.fnode[data-stage="'+stage+'"]');
+  if(fn){ fn.classList.add('on'); setTimeout(()=>fn.classList.remove('on'), 780); }
+}
+function spawnFlowDots(events){
+  const box = document.getElementById('flowDots');
+  if(!box) return;
+  const nodes = Array.from(document.querySelectorAll('#flowNodes .fnode'));
+  if(!nodes.length) return;
+  const colors = {0:"var(--c-scan)", 1:"var(--c-brain)", 2:"var(--c-risk)",
+                  3:"var(--c-exec)", 4:"var(--c-pos)", 5:"var(--c-book)"};
+  (events||[]).slice(0, 6).forEach((e, i)=>{
+    const flow = EVENT_FLOW[e.kind];
+    if(!flow) return;
+    const a = nodes[flow[0]], b = nodes[flow[1]];
+    if(!a || !b) return;
+    const x1 = a.offsetLeft + a.offsetWidth/2, x2 = b.offsetLeft + b.offsetWidth/2;
+    const dot = document.createElement('span');
+    dot.className = 'dot-run';
+    dot.style.setProperty('--from', x1 + 'px');
+    dot.style.setProperty('--to', x2 + 'px');
+    dot.style.setProperty('--dotc', colors[flow[0]] || '#fff');
+    dot.style.animationDelay = (i * 70) + 'ms';
+    box.appendChild(dot);
+    setTimeout(()=>dot.remove(), 1000 + i * 70);
+  });
+}
 function runPulse(events){
   pulseTimers.forEach(t=>clearTimeout(t)); pulseTimers = [];
-  const kinds = new Set((events||[]).map(e=>e.kind));
-  let upto = 2;                                   // 默认：扫描 → 信号 → 筛选
-  if(kinds.has('fill') || kinds.has('exit')) upto = 5;
-  else if(kinds.has('signal')) upto = 3;
-  const seq = STAGE_ORDER.slice(0, upto+1);
+  const evs = events || [];
+  const kinds = new Set(evs.map(e=>e.kind));
+  let upto = 0;
+  if(kinds.has('bar')) upto = 1;
+  if(kinds.has('signal') || kinds.has('brain') || kinds.has('brain_request') || kinds.has('brain_reply')
+     || kinds.has('brain_ok') || kinds.has('brain_timeout') || kinds.has('brain_invalid') || kinds.has('brain_error')){
+    upto = Math.max(upto, 1);
+  }
+  if(kinds.has('pass') || kinds.has('block')) upto = Math.max(upto, 2);
+  if(kinds.has('fill')) upto = Math.max(upto, 3);
+  if(kinds.has('exit') || kinds.has('position')) upto = Math.max(upto, 4);
+  const seq = STAGE_ORDER.slice(0, Math.min(STAGE_ORDER.length, upto + 1));
+  if(!seq.length) return;
   seq.forEach((id, i)=>{
-    pulseTimers.push(setTimeout(()=>{
-      const el = document.getElementById('og-'+id);
-      if(!el) return;
-      el.classList.add('pulse');
-      setTimeout(()=>el.classList.remove('pulse'), 950);
-    }, i*150));
+    pulseTimers.push(setTimeout(()=>pulseStage(id), i * 140));
   });
+  spawnFlowDots(evs.slice(-6));
 }
 
 /* ================= 焦点卡 ================= */
@@ -941,6 +1371,22 @@ function renderFocus(){
     </div>`;
   }
 
+  const B = brainBlock();
+  const bIdentity = brainIdentity();
+  const quote = d.reason || "";
+  let extra = "";
+  if(B){
+    const bits = [];
+    if(B.last_symbol && B.last_reason) bits.push("最近一次回到系统：" + B.last_symbol.replace("USDT","/USDT")
+      + " · " + (B.last_action || "") + " · " + B.last_reason);
+    if(B.error) bits.push("没动手：" + B.error);
+    if(B.errors && B.errors.length) bits.push("校验拒了 " + B.errors.length + " 条（" + (B.errors[0].why || "") + "）");
+    if(bits.length) extra = `<div class="fextra${B.error?' bad':''}">${esc(bits.join(" ｜ "))}</div>`;
+  }
+  const judge = `<div class="fjudge">
+      <div class="k" style="margin:0">大脑 BRAIN · ${esc(bIdentity)} 的判断</div>
+      <div class="fq">“${esc(quote || "—")}”</div>${extra}</div>`;
+
   document.getElementById('focusBody').innerHTML = `
     <div class="fhead">
       <span class="fsym">${current.replace("USDT","/USDT")}</span>
@@ -950,6 +1396,7 @@ function renderFocus(){
         <span>最后一根 4h K 线：${dt(d.bar_ts)} 开 · 收 ${px2(d.close)}</span>
         <div class="flive" id="livepx"></div></div>
     </div>
+    ${judge}
     <div class="fgrid">
       <div class="fcell"><div class="k">${has?"离场线（前 10 根最低）":"触发线（前 20 根最高）"}</div>
         <div class="v">${px2(lineV)}</div>
@@ -984,7 +1431,7 @@ function renderSteps(){
     <div class="step"><div class="n">第 1 步</div><h3>数据检查</h3>
       <p>最后一根 K 线在 ${dt(d.bar_ts)} 开盘，收盘价 ${d.close.toFixed(2)}</p>
       <div class="res ${d.data_ok?"up":"down"}">${d.data_ok?"通过：数据连续，缺口 0":"拦截：数据有缺口"}</div></div>
-    <div class="step"><div class="n">第 2 步</div><h3>信号判断${qmark("Donchian 通道")}</h3>
+    <div class="step"><div class="n">第 2 步</div><h3>大脑判断${qmark("Donchian 通道")}</h3>
       ${d.has_position && d.exit_line!=null
         ? `<p>离场线（前 10 根最低）${d.exit_line.toFixed(2)}，收盘 ${d.close.toFixed(2)}<br>
              还差 <b>${((d.close-d.exit_line)/d.exit_line*100).toFixed(2)}%</b> 才跌破</p>
@@ -1006,28 +1453,40 @@ function renderSteps(){
   document.getElementById('emptyday').innerHTML = s.empty_day;
 }
 
-/* ================= 实时事件流 ================= */
+/* ================= 实时事件流（右栏 tail -f + 中栏 LOG 两处同源） ================= */
 const EV_LABEL = {bar:"K线", signal:"信号", pass:"放行", block:"拦截",
-                  fill:"成交", exit:"平仓", boot:"启动", error:"报错"};
+                  fill:"成交", exit:"平仓", boot:"启动", error:"报错",
+                  brain:"大脑", brain_request:"呼叫", brain_reply:"回话", brain_ok:"回话",
+                  brain_timeout:"超时", brain_invalid:"格式错", brain_error:"出错", position:"持仓"};
 
-let logSeen = 0;
+let logSeen = 0, LAST_EV = null;
+function evHtml(e){
+  const kind = e.kind || "bar";
+  const cls = EV_LABEL[kind] ? kind : "other";
+  const label = EV_LABEL[kind] || String(kind).slice(0,5);
+  return `<div class="ev k-${cls}">
+      <span class="t">${hms(e.ts)}</span>
+      <span class="tag">${esc(label)}</span>
+      <span class="tx">${e.symbol?'<span class="sym">'+esc(e.symbol.replace("USDT",""))+'</span>':''}${esc(e.text)}</span>
+    </div>`;
+}
 function appendEvents(events){
   const list = document.getElementById('loglist');
+  const full = document.getElementById('logFull');
   if(!list) return;
   const fresh = (events||[]).filter(e=>e.seq > logSeen);
   if(!fresh.length) return;
   fresh.forEach(e=>{ if(e.seq > logSeen) logSeen = e.seq; });
-  const html = fresh.map(e=>{
-    const kind = EV_LABEL[e.kind] ? e.kind : 'bar';
-    return `<div class="ev k-${kind}">
-      <span class="t">${hms(e.ts)}</span>
-      <span class="tag">${EV_LABEL[kind]}</span>
-      <span class="tx">${e.symbol?'<span class="sym">'+esc(e.symbol.replace("USDT",""))+'</span>':''}${esc(e.text)}</span>
-    </div>`;
-  }).join("");
+  LAST_EV = fresh[fresh.length-1];
+  const html = fresh.slice().reverse().map(evHtml).join("");
   list.insertAdjacentHTML('afterbegin', html);
-  while(list.querySelectorAll('.ev').length > 200) list.lastElementChild.remove();
-  document.getElementById('logcount').textContent = logSeen + " 条";
+  while(list.querySelectorAll('.ev').length > 60) list.lastElementChild.remove();
+  if(full){
+    full.insertAdjacentHTML('afterbegin', html);
+    while(full.querySelectorAll('.ev').length > 200) full.lastElementChild.remove();
+  }
+  const c = document.getElementById('logcount'); if(c) c.textContent = logSeen + " 条";
+  const c2 = document.getElementById('logfullcount'); if(c2) c2.textContent = logSeen + " 条";
 }
 
 function renderScanLine(){
@@ -1050,11 +1509,16 @@ function renderScanLine(){
 
 function renderLogEmpty(){
   const list = document.getElementById('loglist');
+  const full = document.getElementById('logFull');
   if(!list) return;
   if(!LIVE){
-    list.innerHTML = `<div class="logempty">离线快照没有实时事件流。<br>
+    const msg = `<div class="logempty">离线快照没有实时事件流。<br>
       这一栏在 <b>python3 run.py</b> 打开的页面里，会随每一次扫描往下走：<br>
-      新 K 线到了、出了信号、被风控拦下、模拟成交、平仓落袋 —— 一条条真事。</div>`;
+      新 K 线到了、大脑回话或失败、信号、风控拦下、模拟成交、平仓落袋 —— 一条条真事。</div>`;
+    list.innerHTML = msg;
+    if(full) full.innerHTML = msg;
+    const lf = document.getElementById('logfoot');
+    if(lf) lf.textContent = "离线快照：只显示回测留下的账本与数字，没有实时事件。";
   }
 }
 
@@ -1634,7 +2098,7 @@ function renderAccount(){
     cell('账户净值', px2(a.final), '起点 ' + px2(a.initial), cls(a.total_return)),
     cell('总收益', fmtSigned(a.total_return), '同期等权买入持有 ' + fmtSigned(a.buy_hold), cls(a.total_return)),
     cell('最深回撤', fmtPct(a.max_dd), '从最高点掉下来多少', a.max_dd < -0.2 ? 'down' : ''),
-    cell('成交笔数', a.trades, '胜率 ' + (a.win_rate*100).toFixed(1) + '% · 盈亏比 ' + (isFinite(a.profit_factor)? a.profit_factor.toFixed(2) : '—')),
+    cell('成交笔数', a.trades, '胜率 ' + ((Number(a.win_rate)||0)*100).toFixed(1) + '% · 盈亏比 ' + ((a.profit_factor!=null && isFinite(a.profit_factor))? Number(a.profit_factor).toFixed(2) : '—')),
     cell('持仓时间', (a.exposure*100).toFixed(1) + '%', '其余时间在空仓等着'),
     cell('费用合计', px2(a.fees_total), '手续费+滑点，已从净值扣掉')
   ].join('');
@@ -1753,9 +2217,11 @@ function renderBooks(){
 function render(){
   if(!current || !DATA.symbols[current]) current = Object.keys(DATA.symbols)[0];
   renderRegime(); renderAccount(); renderBooks();
-  renderTabs(); renderPick(); renderOrgans(); renderFocus(); renderSteps();
+  renderTabs(); renderPick(); renderTop(); renderResult();
+  renderOrgans(); renderFocus(); renderSteps();
   renderTape(); renderByExit(); renderChart(); renderTrades();
   renderScanLine(); renderLogEmpty(); renderInstr();
+  renderFlowStats(); renderCapsule();
   document.getElementById('taperefresh').onclick = refreshOnce;
   document.getElementById('gen').textContent = "快照生成于 " + dt(DATA.meta.generated_at);
   setText('costnote', (DATA.meta.cost || {}).note || "—");
@@ -1781,10 +2247,20 @@ function tickClock(){
   const now = Date.now();
   if(LIVE && LIVE_STATUS) paintQuotes(LIVE_STATUS);
   if(!LIVE){
+    setText('runtimeLabel', "离线");
+    setText('runtime', "非实时");
     setText('lastScanAgo', "非实时");
     setText('cdNext', "—");
     setText('cdBar', "—");
     return;
+  }
+  if(PROC_DOWN){
+    setText('runtimeLabel', "已断开");
+    setText('runtime', "—");
+  } else if(LIVE_SINCE){
+    const s = Math.max(0, Math.floor((now - LIVE_SINCE) / 1000));
+    setText('runtimeLabel', "已连接");
+    setText('runtime', p2(Math.floor(s/3600)) + ":" + p2(Math.floor(s%3600/60)) + ":" + p2(s%60));
   }
   if(ACT && ACT.last_cycle_at){
     setText('lastScanAgo', agoText(now - ACT.last_cycle_at));
@@ -1810,16 +2286,22 @@ function paintStatus(){
   if(el) el.outerHTML = statusInner();
 }
 
+function paintRunDot(state){
+  document.querySelectorAll('.run-dot').forEach(d=>d.classList.toggle('down', state === 'down'));
+}
+
 function paintProcessDown(){
-  const html = `<div class="card" id="statuscard"><div class="row" style="gap:8px">
+  PROC_DOWN = true;
+  const html = `<div class="card" id="statuscard"><div class="row" style="gap:7px">
       <span class="dot" style="background:var(--bad);color:var(--bad)"></span>
-      <span style="font-size:13.5px;font-weight:600">后台进程已停</span></div>
-    <div class="sub">页面连不上后台接口。行情和账都还在本地数据库里，重新打开一次就好。</div>
-    <div class="sub"><b>怎么办：</b>在项目目录运行 python3 run.py，然后刷新本页</div></div>`;
+      <span style="font-size:12.5px;font-weight:600">后台进程已停</span>
+      <span class="sub">连不上后台接口；行情和账都还在本地数据库里 · 在项目目录运行 python3 run.py 后刷新本页</span></div></div>`;
   const el = document.getElementById('statuscard');
   if(el) el.outerHTML = html;
   document.getElementById('banner').textContent = "模拟盘 · 后台已断开 · 页面停留在最后一次成功的样子";
+  paintRunDot('down');
   setText('cdNext', "—");
+  renderCapsule();
   if(!DATA) showFatal("后台进程已停", "重新运行 python3 run.py 就能继续");
 }
 
@@ -1833,14 +2315,16 @@ function showFatal(msg, hint){
 async function pollStatus(){
   try{
     const st = await getJson('/api/status');
-    missCount = 0; LIVE = true;
+    missCount = 0; LIVE = true; PROC_DOWN = false;
+    if(!LIVE_SINCE) LIVE_SINCE = Date.now();
+    paintRunDot('live');
     document.getElementById('banner').innerHTML =
       '模拟盘 · <span class="live">后台运行中</span> · 只记纸面账，不接真钱 · 非投资建议';
     document.body.classList.remove('offline');
-    if(DATA){ LIVE_STATUS = st; paintStatus(); }
-    else if(st.last_bar_ts){ LIVE_STATUS = st; await loadState(); }
-    else { LIVE_STATUS = st; paintStatus(); }
+    LIVE_STATUS = st;
+    paintStatus();
     paintLedger(st.ledger);
+    if(!DATA && st.last_bar_ts){ await loadState(); }
     if(DATA) await applyStatus(st);
   }catch(e){
     missCount++;
@@ -1851,7 +2335,8 @@ async function pollStatus(){
 /* 一拍走完，如果它真的动了账本（新 K 线、成交、平仓、被风控拦下），
    就把 /api/state 重新拉一次；页面上的器官计数、焦点卡、账本、仪器台都从这里来。
    不能每 5 秒盲拉 —— 两个标的就 ~1.1MB，所以只在"这一拍有事件"时拉，并留最小间隔。 */
-const STATE_KINDS = ["bar", "signal", "pass", "block", "fill", "exit"];
+const STATE_KINDS = ["bar", "signal", "pass", "block", "fill", "exit", "brain", "brain_request",
+                     "brain_reply", "brain_ok", "brain_timeout", "brain_invalid", "brain_error"];
 let _stateBusy = false, _stateAt = 0, _stateWant = false, _stateFail = 0;
 async function refreshState(){
   // 忙的时候不能把这次请求直接扔掉：扔掉就会出现"这一拍有事、页面没跟上，
@@ -1887,7 +2372,9 @@ async function pollActivity(){
     ACT = a;
     renderScanLine();
     appendEvents(a.events);
+    renderCapsule();
     updateOrgans();
+    renderFlowStats();
     refreshBeat();
     if(prevCycles !== null && a.cycles > prevCycles){
       runPulse(a.events);
@@ -1943,6 +2430,7 @@ async function boot(){
     document.getElementById('banner').innerHTML =
       '<b>离线快照 · 非实时</b> · 数字是真的，但不会自己动';
     document.getElementById('loglive').textContent = "SNAPSHOT";
+    var ll2 = document.getElementById('loglive2'); if(ll2) ll2.textContent = "SNAPSHOT";
     document.getElementById('histpill').textContent = "离线也能看，这些是历史账";
     render();
     return;
