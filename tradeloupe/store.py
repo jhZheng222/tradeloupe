@@ -16,6 +16,22 @@ import time
 # 它在不在，就是"用哪张表"的开关；要是每次启动都 CREATE IF NOT EXISTS 一下，
 # 生产库某次重启就会凭空多一张空表 —— "迁移只在副本上做"这条纪律就成了靠人自觉。
 # 建它只有一条路：scripts/migrate_klines_v2.py。
+# 参数留痕（v1.19 D）：谁在什么时候把哪几项从多少改成多少。
+# 和 klines_v2 同一个理由**不写进 SCHEMA**：SCHEMA 每次 connect 都跑，
+# 生产库一重启就会凭空多一张表 —— "12-31 前只在副本库建"就成了靠人自觉。
+# 建表只有一条路：ensure_settings_history()，由 policyapi.history_allowed 把关。
+SETTINGS_HISTORY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings_history (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts       INTEGER NOT NULL,
+  actor    TEXT    NOT NULL DEFAULT 'local',
+  changed  TEXT    NOT NULL,
+  ledger   INTEGER NOT NULL DEFAULT 0,
+  before   TEXT,
+  after    TEXT
+);
+"""
+
 KLINE_V2_SCHEMA = """
 CREATE TABLE IF NOT EXISTS klines_v2 (
   symbol     TEXT    NOT NULL,
@@ -116,6 +132,7 @@ CREATE TABLE IF NOT EXISTS account_snap (
   PRIMARY KEY (run_id, ts)
 );
 
+
 -- 信号：有身份、有结局。signals = fills + blocks 是这套流程的自检等式
 CREATE TABLE IF NOT EXISTS signals (
   run_id    TEXT    NOT NULL DEFAULT '',
@@ -169,6 +186,45 @@ DEFAULT_INTERVAL = "4h"          # 决策周期：老表里的数据全是它
 def has_table(conn, name):
     return conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
+
+def ensure_settings_history(conn):
+    """按需建 settings_history（只在副本库调用；生产库一行不动）。"""
+    conn.executescript(SETTINGS_HISTORY_SCHEMA)
+    conn.commit()
+
+
+def record_settings_change(conn, before, after, changed, ledger_keys, ts, actor="local"):
+    """写一条参数留痕。只在副本库调用（policyapi.history_allowed 决定）。"""
+    import json as _json
+    ensure_settings_history(conn)
+    conn.execute(
+        "INSERT INTO settings_history (ts, actor, changed, ledger, before, after)"
+        " VALUES (?,?,?,?,?,?)",
+        (int(ts), actor, _json.dumps(changed, ensure_ascii=False, sort_keys=True),
+         1 if ledger_keys else 0,
+         _json.dumps(before, ensure_ascii=False, sort_keys=True),
+         _json.dumps(after, ensure_ascii=False, sort_keys=True)))
+    conn.commit()
+
+
+def settings_history(conn, limit=20):
+    """最近几次参数改动（副本库才有这张表；没有就返回空列表，不抛）。"""
+    import json as _json
+    if not has_table(conn, "settings_history"):
+        return []
+    rows = conn.execute(
+        "SELECT ts, actor, changed, ledger FROM settings_history ORDER BY id DESC LIMIT ?",
+        (max(1, min(200, int(limit))),)).fetchall()
+    out = []
+    for r in rows:
+        try:
+            changed = _json.loads(r["changed"])
+        except (TypeError, ValueError):
+            changed = {}
+        out.append({"ts": r["ts"], "actor": r["actor"], "changed": changed,
+                    "ledger": bool(r["ledger"])})
+    return out
 
 
 def kline_table(conn):

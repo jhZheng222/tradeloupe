@@ -669,6 +669,31 @@ body.can-cfg #brainCfg{display:inline-flex}
 .rgtable td{vertical-align:top}
 /* 规则手册：账本指纹是一串没有空格的长 token，不折行会把整个弹窗撑出横向滚动 */
 #rulesBody code{word-break:break-all;font-size:11.5px}
+/* 设置表单（v1.19 D）：一行一个参数，左边名字、中间填、右边范围与账本标记 */
+#policyBody code{word-break:break-all;font-size:11.5px}
+#policyBody .polrow{display:grid;grid-template-columns:minmax(150px,1.1fr) 120px minmax(0,1.6fr);
+  gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.06)}
+#policyBody .polrow .pl{font-size:12.5px}
+#policyBody .polrow .pn{font-size:11.5px;color:#8b93a7;line-height:1.5}
+#policyBody .polrow .inp{width:100%}
+#policyBody .polrow select.inp{width:100%}
+#policyBody .polchip{display:inline-block;font-size:10.5px;padding:1px 6px;border-radius:9px;
+  margin-left:6px;border:1px solid rgba(255,255,255,.14);color:#9aa3b8;vertical-align:1px}
+#policyBody .polchip.led{color:#f0b45a;border-color:rgba(240,180,90,.45)}
+#policyBody .polwarn{display:none;margin:8px 0 0;padding:8px 10px;border-radius:8px;
+  background:rgba(240,180,90,.10);border:1px solid rgba(240,180,90,.35);font-size:12px;color:#f0c681}
+#policyBody .polwarn.on{display:block}
+#policyBody .polconfirm{display:none;margin:10px 0 0;padding:10px 12px;border-radius:8px;
+  background:rgba(120,160,255,.09);border:1px solid rgba(120,160,255,.35);font-size:12.5px}
+#policyBody .polconfirm.on{display:block}
+#policyBody .polhist{width:100%;border-collapse:collapse;font-size:11.5px}
+#policyBody .polhist th,#policyBody .polhist td{padding:5px 6px;text-align:left;
+  border-bottom:1px solid rgba(255,255,255,.07);vertical-align:top}
+#policyBody .polhist td.chg{color:#cbd3e6;word-break:break-word}
+@media (max-width:640px){
+  #policyBody .polrow{grid-template-columns:minmax(0,1fr) 96px;row-gap:2px}
+  #policyBody .polrow .pn{grid-column:1 / -1}
+}
 @media (max-width:640px){#rulesBody .rgtable{font-size:11px}
   #rulesBody .pnlscroll{max-width:100%}}
 @media (max-width:560px){
@@ -723,6 +748,7 @@ body.can-cfg #brainCfg{display:inline-flex}
       <span class="pill" id="livechip" hidden>实时</span>
       <span class="pill" id="vertag">v1.17 · 风险定仓</span>
       <button class="btn" id="rulesBtn" title="规则手册：红线、节奏、成本、参数区间、判断器">📖 规则</button>
+      <button class="btn" id="policyBtn" title="设置：账户级风控参数（改了重启生效，账本型会重新起算）">⚙ 设置</button>
       <button class="btn" id="beatBtn" title="看这一拍：问了什么、回了什么、被什么拦下">🔍 这一拍</button>
       <button class="btn" id="brainCfg" title="配判断从哪来：内置 / 外部命令 / 推送式 / LLM">⚙ 大脑设置</button>
       <span id="gen" class="note" style="margin:0"></span>
@@ -985,6 +1011,23 @@ body.can-cfg #brainCfg{display:inline-flex}
     <div class="modalbody" id="rulesBody"></div>
     <div class="modalfoot">
       <span class="note" style="margin:0">内置策略的规则是代码，本页只解释、不在页面里编辑；参数在「设置」里改。</span>
+    </div>
+  </div>
+</div>
+<div class="modal" id="policyModal" hidden>
+  <div class="modalbox" role="dialog" aria-modal="true" aria-labelledby="policyTitle"
+       style="width:min(860px,100%)">
+    <div class="modalhead">
+      <b id="policyTitle">设置 · 风控参数</b>
+      <span class="note" style="margin:0" id="policySub">改的是本机参数文件 · 保存后重启生效</span>
+      <button class="x" id="policyClose" title="关闭">×</button>
+    </div>
+    <div class="modalbody" id="policyBody"></div>
+    <div class="modalfoot">
+      <button class="btn" id="policySave">保存</button>
+      <button class="btn" id="policyReset" title="把全部参数写成默认值（也是一条历史记录）">恢复默认</button>
+      <button class="btn" id="policyCancel">关闭</button>
+      <div class="cfgmsg" id="policyMsg"></div>
     </div>
   </div>
 </div>
@@ -3790,6 +3833,236 @@ function rulesClose(){
     const m = q('rulesModal');
     if(!m || m.hidden) return;
     if(e.key === 'Escape') rulesClose();
+  });
+})();
+
+// ===== 设置（v1.19 D）：参数现在是什么、只能改成什么、改哪几项换账本 =====
+// 数字一个都不在页面里写：范围/默认/账本标记全从 /api/policy 来（policy.RANGES 同源）。
+const POL = {view: null, editing: false, pending: null};
+
+function polFmt(v){
+  if(v === null || v === undefined) return '—';
+  if(typeof v === 'number') return (Math.round(v * 100) / 100).toString();
+  return String(v);
+}
+function polRowHtml(p){
+  const chip = p.ledger
+    ? '<span class="polchip led" title="改了会换账本：重启后账户重新起算，旧账保留">账本型</span>'
+    : '<span class="polchip" title="只影响看得到多少，不改变已有成交">展示型</span>';
+  let field;
+  if(p.options && p.options.length){
+    field = '<select class="inp" data-pol="' + esc(p.key) + '">' +
+      p.options.map(o => '<option value="' + esc(o.value) + '"' +
+        (String(o.value) === String(p.now) ? ' selected' : '') + '>' +
+        esc(o.text) + '</option>').join('') + '</select>';
+  }else{
+    const int = ['max_positions', 'max_adds', 'max_symbols'].indexOf(p.key) >= 0;
+    field = '<input class="inp" type="number" data-pol="' + esc(p.key) + '" value="' +
+      esc(polFmt(p.now)) + '" step="' + (int ? '1' : '0.05') + '">';
+  }
+  const hint = '现在 ' + polFmt(p.now) + ' · 默认 ' + polFmt(p.default) +
+               ' · 范围 ' + p.range;
+  return '<div class="polrow"><div class="pl">' + esc(p.label) + chip + '</div>' +
+    field + '<div class="pn">' + esc(hint) + '<br>' + esc(p.effect || '') + '</div></div>';
+}
+function polChangedText(changed){
+  const d = changed || {};
+  const keys = Object.keys(d);
+  if(!keys.length) return '—';
+  return keys.map(k => {
+    const c = d[k] || {};
+    return k + '：' + polFmt(c.from) + ' → ' + polFmt(c.to);
+  }).join('；');
+}
+function renderPolicy(v){
+  const rows = (v.params || []).map(polRowHtml).join('');
+  const probs = (v.problems || []);
+  const hist = (v.history || {});
+  const hrows = (hist.rows || []);
+  const out = [];
+  out.push('<div><div class="k">1 · 现在跑的是什么</div>' +
+    '<div class="note" style="margin:4px 0 0">' + esc(v.summary || '—') + '</div>' +
+    '<div class="note" style="margin:2px 0 0">参数文件 <code>' + esc(v.config_path || '—') +
+    '</code> · 账本指纹 <code>' + esc(v.fingerprint || '—') + '</code></div>' +
+    (probs.length ? '<div class="polwarn on">文件里有几项不算数，现在按默认值跑：' +
+      esc(probs.join('；')) + '</div>' : '') + '</div>');
+  out.push('<div><div class="k">2 · 改参数</div>' +
+    '<div class="note" style="margin:2px 0 6px">每项后面写着范围与默认值；' +
+    '标「账本型」的改了会重新起算账户（旧账保留，可查）。</div>' +
+    '<div id="polRows">' + rows + '</div>' +
+    '<div class="polwarn" id="polLedgerWarn">改这些会让账户重新起算：' +
+    '重启后按新参数开始新的 run_id，旧账留在库里还能查。</div>' +
+    '<div class="polconfirm" id="polConfirm"></div></div>');
+  out.push('<div><div class="k">3 · 观察池</div>' +
+    '<div class="note" style="margin:4px 0 0">现在 ' + (v.watchlist_n == null ? '—' : v.watchlist_n) +
+    ' 个标的。加/减标的在页面顶部的芯片里做（那是另一条路：增删算账本型改动，会换账本）；' +
+    '「观察池上限」这一项只管最多看几个，不换账本。</div></div>');
+  out.push('<div><div class="k">4 · 变更历史</div>' +
+    (hist.allowed
+      ? (hrows.length
+          ? '<table class="polhist"><thead><tr><th>时间</th><th>改了哪些</th><th>账本</th></tr></thead><tbody>' +
+            hrows.map(r => '<tr><td>' + esc(dt(r.ts)) + '</td>' +
+              '<td class="chg">' + esc(polChangedText(r.changed)) + '</td>' +
+              '<td>' + (r.ledger ? '换账本' : '不换') + '</td></tr>').join('') +
+            '</tbody></table>'
+          : '<div class="note" style="margin:4px 0 0">还没有改过参数。</div>')
+      : '<div class="note" style="margin:4px 0 0">' + esc(hist.note || '这台实例不留痕') + '</div>') +
+    '</div>');
+  const body = q('policyBody');
+  body.innerHTML = out.join('');
+  POL.view = v;
+  bindPolicyInputs();
+  polDirty();
+}
+function polDirty(){
+  const v = POL.view; if(!v) return {changed: {}, ledger: []};
+  const changed = {}, ledger = [];
+  (v.params || []).forEach(p => {
+    const el = q('policyBody').querySelector('[data-pol="' + p.key + '"]');
+    if(!el) return;
+    let val = el.value;
+    if(p.options && p.options.length) val = String(val);
+    else val = Number(val);
+    const now = (p.options && p.options.length) ? String(p.now) : Number(p.now);
+    if(String(val) !== String(now)){
+      changed[p.key] = {from: p.now, to: val};
+      if(p.ledger) ledger.push(p.key);
+    }
+  });
+  const warn = q('polLedgerWarn');
+  if(warn) warn.classList.toggle('on', ledger.length > 0);
+  const save = q('policySave');
+  if(save) save.disabled = Object.keys(changed).length === 0;
+  return {changed: changed, ledger: ledger};
+}
+function bindPolicyInputs(){
+  const rows = q('polRows'); if(!rows) return;
+  rows.addEventListener('input', polDirty);
+  rows.addEventListener('change', polDirty);
+}
+async function policyLoad(){
+  const body = q('policyBody');
+  if(!body) return;
+  if(!LIVE){
+    body.innerHTML = '<div class="note">离线快照没有参数接口：参数文件只在本机后台里改' +
+      '（双击 打开看板.command 或 python3 run.py 之后再看这里）。</div>';
+    return;
+  }
+  body.innerHTML = '<div class="note">正在读参数…</div>';
+  try{
+    const r = await fetch('/api/policy', {cache:'no-store'});
+    const obj = await r.json();
+    if(!obj || obj.ok === false){ body.innerHTML = '<div class="note">' +
+      esc((obj && (obj.error || obj.hint)) || '参数读不出来') + '</div>'; return; }
+    renderPolicy(obj);
+  }catch(e){
+    body.innerHTML = '<div class="note">连不上本地后台，参数读不出来。</div>';
+  }
+}
+function polCollect(){
+  const v = POL.view; if(!v) return {};
+  const out = {};
+  (v.params || []).forEach(p => {
+    const el = q('policyBody').querySelector('[data-pol="' + p.key + '"]');
+    if(!el) return;
+    if(p.options && p.options.length) out[p.key] = el.value;
+    else out[p.key] = Number(el.value);
+  });
+  return out;
+}
+function polConfirmHtml(kind){
+  const st = polDirty();
+  const keys = Object.keys(st.changed);
+  if(kind === 'reset'){
+    return '<b>确认恢复默认？</b><div class="note" style="margin:4px 0 0">' +
+      '全部参数会写成默认值（见每行「默认」那一栏）。' +
+      '这也是一条历史记录，不是清空历史。保存后重启才生效。</div>' +
+      polConfirmButtons('reset');
+  }
+  if(!keys.length){
+    return '';
+  }
+  const lines = keys.map(k => {
+    const c = st.changed[k];
+    const led = st.ledger.indexOf(k) >= 0;
+    return esc(k) + '：' + esc(polFmt(c.from)) + ' → ' + esc(polFmt(c.to)) + (led ? '（账本型）' : '');
+  }).join('<br>');
+  return '<b>确认改动 ' + keys.length + ' 项？</b><div class="note" style="margin:4px 0 0">' + lines + '</div>' +
+    '<div class="note" style="margin:6px 0 0">' +
+    (st.ledger.length
+      ? '其中 ' + st.ledger.length + ' 项是账本型：重启后会开始新的 run_id、账户重新起算（旧账保留）。'
+      : '这些不影响下单，不换账本。') +
+    '保存后要重启才生效（参数进账本指纹）。</div>' + polConfirmButtons('save');
+}
+function polConfirmButtons(kind){
+  return '<div style="margin-top:8px;display:flex;gap:8px">' +
+    '<button class="btn" id="polDoIt" data-kind="' + kind + '">' +
+    (kind === 'reset' ? '真的恢复默认' : '真的保存') + '</button>' +
+    '<button class="btn" id="polDoCancel">取消</button></div>';
+}
+function polShowConfirm(kind){
+  const box = q('polConfirm'); if(!box) return;
+  const html = polConfirmHtml(kind);
+  if(!html){ box.classList.remove('on'); box.innerHTML = ''; return; }
+  box.innerHTML = html;
+  box.classList.add('on');
+  const ok = q('polDoIt'); if(ok) ok.onclick = () => polSubmit(kind);
+  const no = q('polDoCancel'); if(no) no.onclick = () => { box.classList.remove('on'); box.innerHTML = ''; };
+}
+async function polSubmit(kind){
+  const box = q('polConfirm'); const msg = q('policyMsg');
+  if(box){ box.classList.remove('on'); box.innerHTML = ''; }
+  const body = (kind === 'reset') ? {reset: true} : {params: polCollect()};
+  if(msg) msg.textContent = '正在保存…';
+  try{
+    const r = await fetch('/api/policy', {method:'POST',
+      headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+    const obj = await r.json();
+    if(!obj || obj.ok === false){
+      const probs = (obj && obj.problems) || [];
+      if(msg) msg.innerHTML = '<span class="down">' + esc((obj && obj.error) || '没保存成功') + '</span>' +
+        (probs.length ? '<br>' + esc(probs.join('；')) : '') +
+        '<br><span class="note" style="margin:0">' + esc((obj && obj.hint) || '') + '</span>';
+      return;
+    }
+    if(msg) msg.innerHTML = '<span class="up">' + esc(obj.message || '已保存') + '</span>' +
+      (obj.history && obj.history.note ? '<br><span class="note" style="margin:0">' +
+        esc(obj.history.note) + '</span>' : '') +
+      (obj.restart_required ? '<br><span class="note" style="margin:0">重启 python3 run.py 才生效。' +
+        '</span>' : '');
+    await policyLoad();
+  }catch(e){
+    if(msg) msg.textContent = '连不上本地后台，这次没保存（原来的设置没动）。';
+  }
+}
+function policyOpen(){
+  const m = q('policyModal'); if(!m) return;
+  const msg = q('policyMsg'); if(msg) msg.textContent = '';
+  const box = q('polConfirm'); if(box){ box.classList.remove('on'); box.innerHTML = ''; }
+  policyLoad();
+  m.hidden = false;
+  document.body.classList.add('modal-open');
+  const btn = q('policyClose'); if(btn) btn.focus();
+}
+function policyClose(){
+  const m = q('policyModal'); if(!m || m.hidden) return;
+  m.hidden = true;
+  document.body.classList.remove('modal-open');
+  const btn = q('policyBtn'); if(btn) btn.focus();
+}
+(function bindPolicy(){
+  if(q('policyBtn')) q('policyBtn').onclick = policyOpen;
+  if(q('policyClose')) q('policyClose').onclick = policyClose;
+  if(q('policyCancel')) q('policyCancel').onclick = policyClose;
+  if(q('policyModal')) q('policyModal').onclick = e => {
+    if(e.target && e.target.id === 'policyModal') policyClose();
+  };
+  if(q('policySave')) q('policySave').onclick = () => polShowConfirm('save');
+  if(q('policyReset')) q('policyReset').onclick = () => polShowConfirm('reset');
+  document.addEventListener('keydown', e => {
+    const m = q('policyModal');
+    if(!m || m.hidden) return;
+    if(e.key === 'Escape') policyClose();
   });
 })();
 

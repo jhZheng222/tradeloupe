@@ -124,6 +124,7 @@ class LiveServer:
                  page_fn=None, symbols_fn=None, set_symbols_fn=None,
                  activity_fn=None, brain_context_fn=None, brain_decision_fn=None,
                  settings_fn=None, set_settings_fn=None, cycle_fn=None,
+                 policy_fn=None, set_policy_fn=None,
                  light_fn=None, rules_fn=None, log=print):
         self.host = host
         self.port = port
@@ -151,6 +152,12 @@ class LiveServer:
         # /api/rules：规则手册（只读，数字全部来自 policy / costs / 策略声明）
         self.rules_fn = rules_fn or (lambda: {
             "hint": "这个版本没有规则手册（用 python3 run.py 启动后再试）"})
+        # 风控参数（v1.19 D）：GET 只读，POST 保存。和上面「大脑设置」是两回事：
+        # 那个改的是供应商/key，这个改的是账户级风控参数（换不换账本由参数自己说）。
+        self.policy_fn = policy_fn or (lambda: (
+            200, {"ok": False, "error": "这个实例没接参数读写", "hint": "重启 run.py 再试"}))
+        self.set_policy_fn = set_policy_fn or (lambda body: (
+            501, {"ok": False, "error": "这个实例还不能改参数", "hint": "重启 run.py 再试"}))
         self.settings_fn = settings_fn or (lambda: (
             200, {"brain": {"kind": "builtin"}, "effective": None,
                   "restart_required": False,
@@ -236,6 +243,9 @@ class LiveServer:
                         self._json(200, server.light_fn())
                     elif path == "/api/rules":
                         self._json(200, server.rules_fn())
+                    elif path == "/api/policy":
+                        code, obj = server.policy_fn()
+                        self._json(code, obj)
                     elif path == "/api/brain/context":
                         self._json(200, server.brain_context_fn())
                     elif path == "/api/settings":
@@ -246,8 +256,8 @@ class LiveServer:
                     else:
                         self._json(404, {"error": "没有这个地址",
                                          "hint": ("首页是 /，接口是 /api/status、/api/state、"
-                                     "/api/cycle、/api/light、/api/rules、/api/activity、/api/symbols、"
-                                     "/api/brain/context")})
+                                     "/api/cycle、/api/light、/api/rules、/api/policy、"
+                                     "/api/activity、/api/symbols、/api/brain/context")})
                 except Exception as exc:  # 任何内部错误都翻译成人话，绝不给白页
                     self._json(500, {"error": "页面这里出了点问题", "detail": f"{type(exc).__name__}",
                                      "hint": "数据没丢，重启 python3 run.py 通常就好"})
@@ -255,10 +265,12 @@ class LiveServer:
             def do_POST(self):
                 path = self.path.split("?")[0].rstrip("/") or "/"
                 try:
-                    if path not in ("/api/symbols", "/api/brain/decision", "/api/settings"):
+                    if path not in ("/api/symbols", "/api/brain/decision",
+                                    "/api/settings", "/api/policy"):
                         self._json(404, {"error": "没有这个地址",
                                          "hint": ("只有 POST /api/symbols、"
-                                                  "POST /api/brain/decision 和 POST /api/settings")})
+                                                  "POST /api/brain/decision、POST /api/settings "
+                                                  "和 POST /api/policy")})
                         return
                     # 只收 JSON：text/plain 这类"简单请求"不触发预检，任何网页都能跨站
                     # 打到 127.0.0.1 改本机列表；要求 application/json 会先发预检，挡在外面。
@@ -293,6 +305,8 @@ class LiveServer:
                         fn = server.brain_decision_fn
                     elif path == "/api/settings":
                         fn = server.set_settings_fn
+                    elif path == "/api/policy":
+                        fn = server.set_policy_fn
                     else:
                         fn = server.set_symbols_fn
                     code, obj = fn(body)

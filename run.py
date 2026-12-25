@@ -45,7 +45,8 @@ BOOKS = ["regime_portfolio", "donchian_atr"]   # 页面策略矩阵要看的几�
 
 
 from tradeloupe import (brain, context as context_mod, costs, cycle as cycle_mod,  # noqa: E402
-                        datafeed, live, livefeed, proxy, settings, snapshot, store, watchlist)
+                        datafeed, live, livefeed, policyapi, proxy, settings, snapshot,
+                        store, watchlist)
 from tradeloupe import policy as policy_mod  # noqa: E402
 from tradeloupe import rules as rules_mod  # noqa: E402
 from tradeloupe import strategies  # noqa: E402
@@ -114,7 +115,7 @@ class Runner:
                  brain_cmd=None, brain_timeout=60_000, brain_name=None, brain_warmup=0,
                  brain_push=False, brain_env=None, brain_fp=None,
                  quote_stream=False, quotes=None, policy=None, kline_stream=False,
-                 raw_path=None):
+                 raw_path=None, policy_path=None):
         self.log = log
         self.strategy = strategy
         if brain_cmd and brain_push:
@@ -154,6 +155,8 @@ class Runner:
             brain.install(self.brain_session)
             self.strategy = "brain"
         self.db_path = db_path
+        # 参数文件路径（页面「设置」写的就是这个文件）。测试传 /tmp，别动仓库那份。
+        self.policy_path = policy_path or policy_mod.CONFIG_PATH
         self.base_url = base_url
 
         # 显式给了 --symbols 就用它（并写进库），否则接着上次的选择；都没有就用默认两个。
@@ -628,6 +631,26 @@ class Runner:
     def rules(self):
         """GET /api/rules：规则手册（只读）。数字全部来自 policy / costs / 策略声明。"""
         return rules_mod.rules_view(self.policy, self.strategy)
+
+    def policy_view(self):
+        """GET /api/policy：参数现在是什么、只能改成什么、改哪几项会换账本、改过几次。"""
+        def _rows():
+            # 只读副本库的历史：生产库没有这张表，settings_history() 自己返回 []
+            with self.store.lock:
+                return store.settings_history(self.store.conn, limit=20)
+
+        return 200, policyapi.view(self.policy_path, self.db_path,
+                                   watchlist_n=len(self.watchlist), history_reader=_rows)
+
+    def policy_save(self, body):
+        """POST /api/policy：校验 → 写文件 → 说清换不换账本、要不要重启、有没有留痕。"""
+        def _write(before, after, changed, ledger_keys):
+            with self.store.lock:
+                store.record_settings_change(self.store.conn, before, after,
+                                             changed, ledger_keys, now_ms())
+
+        return policyapi.save(body, self.policy_path, self.db_path,
+                              history_writer=_write, watchlist_n=len(self.watchlist))
 
     def live_valuation(self):
         """此刻值多少钱：实时价 × 持仓 + 现金。
@@ -1531,6 +1554,8 @@ def main(argv=None):
                          "第一次启动默认 BTCUSDT、ETHUSDT")
     ap.add_argument("--strategy", default="regime_portfolio")
     ap.add_argument("--db", default=os.path.join(ROOT, "data", "tradeloupe.db"))
+    ap.add_argument("--settings", default=policy_mod.CONFIG_PATH,
+                    help="风控参数文件（页面「设置」写这个）。测试/演示指到 /tmp，别动仓库那份")
     ap.add_argument("--template", default=os.path.join(ROOT, "web", "template.html"))
     ap.add_argument("--base-url", default=datafeed.BASE_URL, help="行情地址（测试时可换成假服务）")
     ap.add_argument("--poll", type=int, default=60, help="多少秒问一次行情")
@@ -1645,6 +1670,7 @@ def main(argv=None):
                         # 原始往返跟数据库同目录：临时库不往仓库 data/ 里写（ZCode P2）
                         raw_path=cycle_mod.raw_path_for(
                             os.path.dirname(os.path.abspath(args.db)) or os.path.join(ROOT, "data")),
+                        policy_path=args.settings,
                         policy=pol)
     except watchlist.WatchlistError as exc:
         print(f"  标的列表有问题：{exc}")
@@ -1675,7 +1701,7 @@ def main(argv=None):
     print(f"  标的  ：{', '.join(runner.watchlist)} · 4h")
     print(f"          页面里可以自己加减（最多 {pol['max_symbols']} 个），选过会自动记住。")
     print(f"  仓位  ：{policy_mod.summary(pol)}")
-    print("          参数在 data/system_settings.json（没有就用默认），改了重启生效；"
+    print(f"          参数在 {args.settings}（没有就用默认），改了重启生效；"
           "买不买由策略/大脑决定，买多少只由这里算。")
     if args.offline:
         print("  模式  ：离线（不联网）")
@@ -1714,6 +1740,8 @@ def main(argv=None):
                              activity_fn=runner.activity,
                              brain_context_fn=runner.brain_context,
                              brain_decision_fn=runner.brain_decision,
+                             policy_fn=runner.policy_view,
+                             set_policy_fn=runner.policy_save,
                              settings_fn=lambda: settings.api_get(
                                  effective=effective_desc, effective_fp=effective_fp),
                              set_settings_fn=settings.api_post,
