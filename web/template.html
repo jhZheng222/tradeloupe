@@ -3560,9 +3560,42 @@ const q = id => document.getElementById(id);
    **取数只有一处**：实时读 /api/cycle（服务端内存里最近 12 拍）；
    离线快照没有服务端，就用快照里的最后一拍拼成同一个形状 —— 渲染只有一套。 */
 const BEAT = {view: null, loading: false, error: null, sel: null};
+const BEATS = (DATA && DATA.beats) || [];          // 离线快照里装的最近几拍（新→旧）
+const OFFLINE_META = (DATA && DATA.meta && DATA.meta.offline) || null;
+
+// 离线：从快照装的拍里挑一条（默认最新）。只有"问什么/答什么"，没有仓位与成交。
+function beatViewFromBeats(){
+  if(!BEATS.length) return null;
+  let e = null;
+  if(BEAT.sel != null) e = BEATS.filter(x => Number(x.bar_ts) === Number(BEAT.sel))[0] || null;
+  if(!e) e = BEATS[0];
+  const rq = e.request || {};
+  const brain = {name: null, kind: null, state: e.status, status: e.status,
+                 request_id: rq.request_id, latency_ms: e.latency_ms,
+                 decisions_n: null, rejects: e.rejects || [], error: e.error || null,
+                 request: {as_of: e.bar_ts, request_id: rq.request_id,
+                           symbols: rq.symbols, chars: rq.chars, version: rq.version,
+                           intervals: rq.intervals || [], prompt_source: rq.prompt_source},
+                 answer: e.answer || null,
+                 answer_truncated: !!e.answer_truncated,
+                 answer_source: e.source, asked_this_beat: true};
+  const notes = ['离线快照装了最近 ' + BEATS.length + ' 拍（最新 '
+                 + ((OFFLINE_META && OFFLINE_META.beats_full) || 0) + ' 拍带回答原文）',
+                 '离线只装"问了什么、回了什么"：这一拍当时的仓位、排单、成交都没有重放，'
+                 + '第 4–6 段在这里没有内容'];
+  if(e.dups) notes.push('这一拍另外还问过 ' + e.dups + ' 次（重启补问 / 回放），'
+                        + '这里只装代表这一拍的那一次（优先实时问的那次）');
+  if(OFFLINE_META && OFFLINE_META.note) notes.push(OFFLINE_META.note);
+  return {found: true, beatsOnly: true, bar_ts: e.bar_ts, cycle: null, new_bars: null,
+          brain: brain, symbols: [], account: null, notes: notes,
+          recent_bar_ts: BEATS.map(x => x.bar_ts),
+          answer_dropped: e.answer_dropped || null};
+}
 
 // 离线：拿快照里的最后一拍（account.last_eval + brain）拼成 /api/cycle 的形状
 function beatViewOffline(){
+  const fromBeats = beatViewFromBeats();
+  if(fromBeats) return fromBeats;
   const a = (DATA && DATA.account) || {};
   const ev = a.last_eval || {};
   const syms = Object.keys(ev).sort().map(sym => {
@@ -3622,10 +3655,60 @@ function beatBrainText(st){
            replay:"回放/预热问的，不是实时那一拍"})[st] || (st || "—");
 }
 
+function renderBeatsOnly(body, v){
+  const b = v.brain || {};
+  const rq = b.request || {};
+  const out = [];
+  out.push('<div><div class="k">1 · 这一拍看的是什么</div>' +
+    '<div class="note" style="margin:4px 0 0">' + esc(dt(v.bar_ts + STEP4H)) +
+    ' 收盘那根 · 问的是 ' + (rq.symbols == null ? '—' : rq.symbols) + ' 个标的' +
+    (rq.intervals && rq.intervals.length ? ' · 上下文周期 ' + esc(rq.intervals.join(' / ')) : '') +
+    '</div></div>');
+  out.push('<div><div class="k">2 · 问了大脑什么</div>' +
+    '<div class="note" style="margin:4px 0 0">发出去 ' +
+    (rq.chars == null ? '—' : rq.chars.toLocaleString()) + ' 个字符' +
+    (rq.version != null ? ' · 上下文 v' + esc(String(rq.version)) : '') +
+    ' · 请求号 ' + esc(rq.request_id || '—') +
+    (rq.prompt_source ? ' · 提示词：' + (rq.prompt_source === 'default' ? '内置默认' : '自定义') : '') +
+    '</div></div>');
+  out.push('<div><div class="k">3 · 大脑回了什么</div>' +
+    '<div class="note" style="margin:4px 0 0">' + esc(beatBrainText(b.state || b.status)) +
+    ' · 耗时 ' + (b.latency_ms == null ? '—' : (b.latency_ms / 1000).toFixed(1) + ' 秒') +
+    (b.error ? ' · <span class="down">' + esc(b.error) + '</span>' : '') + '</div>' +
+    (b.answer
+      ? '<pre style="white-space:pre-wrap;word-break:break-word;margin:6px 0 0;' +
+        'max-height:200px;overflow:auto;font-size:11.5px;line-height:1.5;' +
+        'background:rgba(255,255,255,.03);border:1px solid var(--line2);border-radius:6px;' +
+        'padding:8px 10px">' + esc(b.answer) + '</pre>' +
+        '<div class="note" style="margin:4px 0 0">' + esc(
+          '回答原文' + (b.answer_source ? '（当时来源 ' + b.answer_source + '）' : '') +
+          (b.answer_truncated ? ' · 已截断，只显示前 2000 字' : '')) + '</div>'
+      : '<div class="note" style="margin:6px 0 0">' + esc(
+          v.answer_dropped || '这一拍没记录原文') + '</div>') +
+    ((b.rejects || []).length ? '<div class="note" style="margin:6px 0 0">被拒：' +
+      b.rejects.map(r => esc((r.symbol || '?') + ' · ' + (r.text || r.code || '—'))).join('<br>') +
+      '</div>' : '') + '</div>');
+  out.push('<div><div class="k">4 · 这一拍的缺口</div><div class="note" style="margin:4px 0 0">' +
+    (v.notes || []).map(n => esc(n)).join('<br>') + '</div></div>');
+  const rts = (v.recent_bar_ts || []).slice().reverse();
+  if(rts.length > 1){
+    out.push('<div><div class="k">翻看</div><div class="note" style="margin:4px 0 0">' +
+      rts.map(t => (Number(t) === Number(v.bar_ts))
+        ? '<b>' + esc(dt(t + STEP4H)) + '</b>'
+        : '<a href="#" data-bar="' + esc(String(t)) + '">' + esc(dt(t + STEP4H)) + '</a>'
+      ).join(' · ') + '</div></div>');
+  }
+  body.innerHTML = out.join('');
+  body.querySelectorAll('a[data-bar]').forEach(el => {
+    el.onclick = ev => { ev.preventDefault(); beatLoad(Number(el.getAttribute('data-bar'))); };
+  });
+}
+
 function renderBeat(){
   const body = q('beatBody');
   if(!body) return;
   const v = BEAT.view || {};
+  if(v && v.beatsOnly){ renderBeatsOnly(body, v); return; }
   const rows = (v.symbols || []).slice();
   const notes = (v.notes || []).slice();
   const out = [];
