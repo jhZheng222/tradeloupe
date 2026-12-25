@@ -74,6 +74,8 @@ def run(bars, strat, initial=10_000.0, symbol=None):
                 "gross": pos["qty"] * (b["open"] - pos["entry_raw"]),
                 "fees": pos["entry_fee"] + costs.fee(proceeds),
                 "net": cash - pos["cash_before"], "reason": pending_sell["code"],
+                # 快照里"浮动盈亏 = 市值 − 成本"要用这两个；缺了它就静悄悄算成 0.00%
+                "qty": pos["qty"], "entry_fee": pos["entry_fee"],
                 "reason_text": pending_sell["text"],
                 "slippage": pos["qty"] * (pos["entry_px"] - pos["entry_raw"])
                             + pos["qty"] * (b["open"] - costs.sell_fill(b["open"])),
@@ -111,6 +113,7 @@ def run(bars, strat, initial=10_000.0, symbol=None):
                 "gross": pos["qty"] * (pos["stop"] - pos["entry_raw"]),
                 "fees": pos["entry_fee"] + costs.fee(proceeds),
                 "net": cash - pos["cash_before"], "reason": "atr_stop",
+                "qty": pos["qty"], "entry_fee": pos["entry_fee"],
                 "reason_text": "触发止损",
                 "slippage": pos["qty"] * (pos["entry_px"] - pos["entry_raw"])
                             + pos["qty"] * (pos["stop"] - costs.sell_fill(pos["stop"])),
@@ -167,6 +170,7 @@ def run(bars, strat, initial=10_000.0, symbol=None):
             "gross": pos["qty"] * (last["close"] - pos["entry_raw"]),
             "fees": pos["entry_fee"] + costs.fee(proceeds),
             "net": cash - pos["cash_before"], "reason": "open_at_end",
+            "qty": pos["qty"], "entry_fee": pos["entry_fee"],
             "reason_text": "样本结束时仍持仓，按收盘价估值",
             "slippage": pos["qty"] * (pos["entry_px"] - pos["entry_raw"])
                         + pos["qty"] * (last["close"] - costs.sell_fill(last["close"])),

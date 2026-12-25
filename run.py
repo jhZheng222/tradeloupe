@@ -501,11 +501,15 @@ class Runner:
             return dict(snap, valuation=None, why="还没有账户快照")
         pv = unreal = cost = 0.0
         rows, missing = [], []
+        stale_s = snap.get("stale_s") or 20.0
         for p in held:
             sym = p.get("symbol")
             q = items.get(sym) or {}
             px = q.get("mid")
-            fresh = px is not None
+            age = q.get("age_s")
+            # 新鲜度按**每只标的自己的报价年龄**判：全板最新那条只代表别人新鲜。
+            # 一只 120 秒没动、另一只 0.2 秒前刚动时，前者绝不能被写成"实时 · 0s"。
+            fresh = px is not None and age is not None and age <= stale_s
             if not fresh:
                 px = p.get("close")
                 if px is None:
@@ -525,14 +529,19 @@ class Runner:
             unreal += pnl
             cost += pcost
             rows.append({"symbol": sym, "price": round(px, 6), "fresh": fresh,
-                         "age_s": q.get("age_s"), "market_value": round(mv, 2),
+                         "stale": (not fresh) or (age is not None and age > stale_s),
+                         "age_s": age, "quote_ts": q.get("ts"),
+                         "market_value": round(mv, 2),
                          "unrealized": round(pnl, 2),
                          # 比率也在服务端算：页面一旦自己除，就会出现两套百分比
                          "unrealized_pct": (round(pnl / pcost, 6) if pcost else None),
                          "stop": p.get("stop")})
         for row in rows:            # 权重 = 占持仓市值（也是服务端算）
             row["weight_pct"] = (round(row["market_value"] / pv, 6) if pv else None)
-        return dict(snap, valuation={
+        # 顶栏那个"实时 · Ns"胶囊：持仓里有任何一只的价不新鲜，整块就不许说新鲜 ——
+        # 全板最新那条只代表别人在动，不代表你手上这只在动。
+        board_stale = bool(snap.get("stale")) or any(not r["fresh"] for r in rows)
+        return dict(snap, stale=board_stale, valuation={
             "equity": round(cash + pv, 2),
             "cash": round(cash, 2),
             "positions_value": round(pv, 2),
@@ -542,6 +551,9 @@ class Runner:
             "missing": missing,
             "priced_n": len(rows) - len(missing),
             "using_close_n": len(missing),
+            # 最旧的那只报价多久了：胶囊要说"旧多久"，不能拿最新那条的 0.2s 充数
+            "oldest_age_s": (max([r["age_s"] for r in rows if r["age_s"] is not None],
+                                 default=None)),
         })
 
     def status(self):
@@ -777,8 +789,17 @@ class Runner:
     def _rebuild_state_locked(self):
         ready = self._scan_symbols()
         missing = [s for s in self.watchlist if s not in ready]
+        # 冷启动（还一次都没算出来过）不必等：先把到位的算一份挂上，横幅照实写"在等谁"。
+        # 否则"只有 AAA 的数据 + 另选了一个还没下载完"的实例每次重启都要白等 180 秒。
+        # 运行中新增标的仍按 HOLD_FOR_DATA_S 等 —— 那是为了不按少算一份的预算去成交。
+        if missing and self._state_json is None:
+            now = now_ms()
+            with self._lock:
+                for s in missing:
+                    self._missing_since.setdefault(s, now)
+                self._waiting = list(missing)
         # 缺了就等（页面写"等 XXX 到位再算"）；不缺了这里顺手把 _waiting 清掉
-        if self._hold_for_missing(missing):
+        elif self._hold_for_missing(missing):
             # 这一拍不重算：保留上一拍的快照（页面会写"等 XXX 历史到位再算"）。
             # 冷启动时还没有快照，state_json 那边会回"还没有数据 + 在等谁"。
             return False
@@ -1182,6 +1203,12 @@ class Runner:
         for t in list(self._threads):
             t.join(timeout=3.0)
         self._threads = []
+        qt = getattr(self, "_quote_thread", None)
+        if qt is not None:
+            # 报价线程是 daemon，不 join 也能退；但让它把 socket 收干净，
+            # 免得退出瞬间和"库已关"撞在一起（最多等 2 秒，超时就走）。
+            qt.join(timeout=2.0)
+            self._quote_thread = None
         if self.brain is not None:
             try:
                 self.brain.close()      # 收掉还活着的 brain 子进程，别留孤儿

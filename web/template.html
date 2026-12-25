@@ -1332,10 +1332,13 @@ function applyLive(st){
   const v = L && L.valuation;
   if(!v || !DATA){ return; }
   const age = (L.age_s == null) ? null : L.age_s;
+  // 旧了就说最旧的那只旧了多久：拿全板最新那条的 0.2s 来充数，等于替旧价撒谎
+  const oldAge = (v.oldest_age_s == null) ? age : v.oldest_age_s;
   const src = L.source === "ws" ? "Binance 推流"
             : L.source === "rest" ? "Binance REST 轮询" : "实时行情";
   const freshTxt = L.stale
-    ? "行情 " + (age == null ? "?" : age) + " 秒没更新（这是上一次收到的价）"
+    ? "有价已旧：最旧的一只 " + (oldAge == null ? "?" : Math.round(oldAge)) +
+      " 秒没更新（那只是上一次收到的价）"
     : src + " · " + (age == null ? "刚刚" : age + " 秒前");
   const usesClose = v.using_close_n > 0;
   const a = DATA.account || {};
@@ -1361,7 +1364,8 @@ function applyLive(st){
     chip.hidden = false;
     chip.className = 'pill' + (L.stale ? ' warnc' : '');
     chip.textContent = (L.stale ? '实时价已旧 · ' : '实时 · ') +
-      (age == null ? "—" : age + "s");
+      (L.stale ? (oldAge == null ? "—" : Math.round(oldAge) + "s")
+               : (age == null ? "—" : age + "s"));
     chip.title = freshTxt + (L.error ? (" · " + L.error) : "");
   }
   // 账户卡（#pnlCard）也吃同一份实时数：不然顶栏是"此刻"、下面那张卡是"上一根收盘"，
@@ -2522,7 +2526,8 @@ function liveAccount(){
       unrealized_amount: q.unrealized,
       unrealized_pct: (q.unrealized_pct == null ? p.unrealized_pct : q.unrealized_pct),
       weight_pct: (q.weight_pct == null ? p.weight_pct : q.weight_pct),
-      live: true, live_age_s: q.age_s
+      // 这只标的自己的价新不新鲜，由服务端算（fresh / stale），页面不猜
+      live: !!q.fresh, live_stale: !!q.stale, live_age_s: q.age_s
     });
   });
   return Object.assign({}, a, {
@@ -2591,7 +2596,11 @@ function renderPnl(){
         return '<tr><td class="sym">' + esc(pnlSym(p.symbol)) + '</td>' +
           '<td class="qty">' + qtyText(p.qty) + '</td>' +
           '<td>' + px2(p.entry_px) + '</td>' +
-          '<td>' + px2(p.close) + (p.live ? ' <span class="note" style="margin:0">实时</span>' : '') + '</td>' +
+          '<td>' + px2(p.close) +
+            (p.live ? ' <span class="note" style="margin:0">实时</span>'
+             : p.live_stale ? ' <span class="warnc" style="font-size:11.5px">旧价' +
+                 (p.live_age_s != null ? ' · ' + Math.round(p.live_age_s) + 's 前' : '') + '</span>'
+             : '') + '</td>' +
           '<td>' + px2(p.market_value) + ' <span class="note" style="margin:0">' +
             ((Number(p.weight_pct)||0)*100).toFixed(0) + '%</span></td>' +
           '<td class="' + (amt>=0?'up':'down') + '">' + signedMoney(amt) + ' <span class="note" style="margin:0">' +
