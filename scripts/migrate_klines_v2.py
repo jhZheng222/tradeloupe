@@ -53,7 +53,9 @@ def check_guards(src, dst, now=None):
             "拒绝在生产库上迁移：%s。第二轮 7 天无人值守记录要留到 %s，"
             "在那之前只在副本上演练（--dst 指到 /tmp 下）"
             % (PROD_DB, PROD_SWITCH_OK_AT.strftime("%Y-%m-%d %H:%M")))
-    if os.path.exists(dst) and _real(dst) == _real(PROD_DB):
+    # 不看 dst 存不存在：副本还没建的时候把 --dst 指到生产库，正好是最危险的那一刻
+    # （脚本会一路写下去，把半截数据落进生产库）。路径相同就该拒绝。
+    if _real(dst) == _real(PROD_DB):
         raise GuardError("--dst 是生产库：迁移只写副本，不往生产库上落半截数据")
 
 

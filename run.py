@@ -74,7 +74,9 @@ def block_line(d):
 
 
 def pass_line(d):
-    """一条"通过"的日志：空仓买入和持仓加仓是两件事，别写成同一句。"""
+    """一条"通过"的日志：空仓买入、持仓加仓、持仓出场是三件不同的事。"""
+    if d.get("has_position") and d.get("exit"):
+        return "持仓中、出场条件成立 → 下一根开盘卖出"
     if d.get("has_position") and d.get("add"):
         return "持仓中、加仓条件成立 → 下一根开盘加仓"
     return "空仓、止损距离有值 → 通过，下一根开盘成交"

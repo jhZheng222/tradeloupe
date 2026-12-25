@@ -171,6 +171,56 @@ class BuildSymbolLiveEvalTest(unittest.TestCase):
         self.assertIsNone(blk["last_decision"]["risk_code"])
 
 
+class ExitIsAccountActionTest(unittest.TestCase):
+    """持仓中给出 exit 的那一拍：账户下一根开盘就卖，页面不许写"继续持有，不动"。"""
+
+    def test_exit_on_last_bar_says_sell_next_open(self):
+        class ExitAtEnd(Scripted):
+            plan = {}
+
+            def on_bar(self, bars, i, has_position, cache):
+                if i == 0 and not has_position:
+                    return Decision(enter=True, stop_distance=10.0, reason="开仓")
+                if has_position and i == 2:
+                    return Decision(exit=True, reason="跌破出场线")
+                return Decision(reason="等")
+
+        res = engine.run_portfolio({"AAAUSDT": mk_bars([100.0, 100.5, 101.0])},
+                                   ExitAtEnd, initial=10_000.0,
+                                   policy=policy.defaults())
+        ev = res["account"]["last_eval"]["AAAUSDT"]
+        self.assertTrue(ev["exit"])
+        self.assertEqual(ev["outcome"], "pending_sell")
+        rows = snapshot.eval_rows(res["account"], [])
+        row = rows["AAAUSDT"]
+        self.assertTrue(row["has_position"])
+        self.assertTrue(row["exit"])
+        self.assertEqual(row["risk_state"], "pass")
+        self.assertEqual(row["action"], "下一根开盘卖出")
+        self.assertNotIn("继续持有", row["action"])
+        # 日志那一行也不能说"买入成交"
+        line = runmod.pass_line(dict(row, has_position=True))
+        self.assertIn("卖出", line)
+
+    def test_exit_wins_over_add_rejection(self):
+        """同一条既说加又说出：出场优先，页面说的是"卖出"，不是"加仓被拒"。"""
+
+        class AddAndExit(Scripted):
+            def on_bar(self, bars, i, has_position, cache):
+                if i == 0 and not has_position:
+                    return Decision(enter=True, stop_distance=10.0, reason="开仓")
+                if has_position and i == 1:
+                    return Decision(add=True, exit=True, reason="又加又出")
+                return Decision(reason="等")
+
+        res = engine.run_portfolio({"AAAUSDT": mk_bars([100.0, 100.5])},
+                                   AddAndExit, initial=10_000.0,
+                                   policy=policy.defaults())
+        row = snapshot.eval_rows(res["account"], [])["AAAUSDT"]
+        self.assertTrue(row["exit"])
+        self.assertEqual(row["action"], "下一根开盘卖出")
+
+
 class LogLineTest(unittest.TestCase):
     """日志那两行文案：拦下说真实原因，通过分清买入和加仓。"""
 
@@ -188,6 +238,11 @@ class LogLineTest(unittest.TestCase):
     def test_pass_line_distinguishes_add(self):
         self.assertIn("加仓", runmod.pass_line({"has_position": True, "add": True}))
         self.assertIn("成交", runmod.pass_line({"has_position": False}))
+
+    def test_pass_line_says_sell_when_exiting(self):
+        line = runmod.pass_line({"has_position": True, "exit": True})
+        self.assertIn("卖出", line)
+        self.assertNotIn("成交", line)
 
 
 if __name__ == "__main__":

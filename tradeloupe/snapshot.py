@@ -201,6 +201,13 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
                                if live_eval.get("has_position") else 0.0),
             "stop": live_eval.get("stop"),
             "action": live_eval.get("action"),
+            "exit": live_eval.get("exit"),
+            # 出场线：账户里这个仓的止损才是页面上该看的那条线；
+            # 单标的回测的 low10 只属于它自己的平行宇宙，别拿来冒充账户的出口。
+            "exit_line": (live_eval.get("stop")
+                          if live_eval.get("has_position") else
+                          (live_eval.get("upper")
+                           or last_decision.get("exit_line"))),
             "source": "account",
         })
 
@@ -342,11 +349,17 @@ def eval_rows(acc, open_rows):
         d = e.get("decision")
         held = bool(e.get("held"))
         has_sig = bool(getattr(d, "enter", False) or getattr(d, "add", False))
+        # 出场是账户动作，不是"没想买卖"：这一拍已经排了 pending_sell，
+        # 下一根开盘就卖。写成 idle/「继续持有，不动」就是骗人。
+        exit_sig = bool(e.get("exit", getattr(d, "exit", False))) and held
         diag = getattr(d, "diag", None) or {}
         row = pos_by_sym.get(sym)
         outcome = e.get("outcome") or "idle"
         if outcome == "blocked":
             state = "blocked"
+        elif exit_sig:
+            # 出场是规则允许的动作（没有任何风控拦它），risk_state 只能是 pass
+            state = "pass"
         elif not has_sig:
             # 没想买卖的那一拍是 idle：screen() 对这种拍也回 ok=False（code 为空），
             # 混成 blocked 就会让页面把"没想动手"写成"被拦下"。
@@ -355,7 +368,10 @@ def eval_rows(acc, open_rows):
             state = "pass"
         else:
             state = "blocked"
-        if outcome == "pending_buy":
+        if outcome == "pending_sell" or (exit_sig and outcome not in
+                                        ("pending_buy", "pending_add")):
+            action = "下一根开盘卖出"
+        elif outcome == "pending_buy":
             action = "下一根开盘买入"
         elif outcome == "pending_add":
             action = "下一根开盘加仓"
@@ -368,6 +384,7 @@ def eval_rows(acc, open_rows):
         last_eval[sym] = {
             "bar_ts": e.get("ts"), "close": e.get("close"),
             "signal": has_sig, "add": bool(getattr(d, "add", False)),
+            "exit": exit_sig,
             "has_position": held, "outcome": outcome,
             "risk_state": state,
             "risk_code": None if state == "pass" else e.get("block_code"),

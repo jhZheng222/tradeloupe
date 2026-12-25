@@ -848,8 +848,14 @@ class PortfolioPipeline:
                 # 没有买卖信号的那一拍是 idle，不是 blocked ——
                 # screen() 对"这根没出信号"也回 ok=False（code 为空），
                 # 混成 blocked 会让页面把"没想买卖"写成"被拦下"。
-                "outcome": ("pending_add" if addable
-                            else ("blocked" if ((d.enter or d.add) and not ok) else "idle")),
+                # exit 也是一个"账户动作"：这一拍排了卖出单，下一根开盘就卖。
+                # 不记它的话 outcome 只能是 idle，页面会写"继续持有，不动"，
+                # 而引擎已经排了 pending_sell —— 用户看到的就是"页面说的 ≠ 账户做的"。
+                "exit": bool(held and d.exit),
+                "outcome": ("pending_sell" if (held and d.exit)
+                            else ("pending_add" if addable
+                                  else ("blocked" if ((d.enter or d.add) and not ok)
+                                        else "idle"))),
             }
             if ok:
                 wanted.append({"symbol": s, "stop_distance": d.stop_distance,

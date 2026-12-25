@@ -17,6 +17,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -110,15 +111,33 @@ class MigrateGuardTest(unittest.TestCase):
         with self.assertRaises(mig.GuardError):        # 相对路径/符号链接也算同一个
             mig.check_guards(self.src, os.path.join(self.tmp, ".", "src.db"))
 
+    def _fake_prod(self):
+        """假"生产库"：必须在临时目录里，绝不碰真的 data/tradeloupe.db。
+
+        干净检出（CI / 别人 clone）里没有 data/tradeloupe.db（gitignore），
+        测试要是直接用 mig.PROD_DB，就会在别人的机器上红 —— 而它测的其实是"路径守卫"，
+        跟那个文件有没有内容无关。
+        """
+        fake = os.path.join(self.tmp, "prod.db")
+        conn = new_db(fake)
+        store.upsert_klines(conn, "AAAUSDT", mk_bars([100.0]))
+        conn.close()
+        return fake
+
     def test_refuses_prod_before_switch_day(self):
-        with self.assertRaises(mig.GuardError):
-            mig.check_guards(mig.PROD_DB, self.dst, now=datetime(2026, 12, 25, 12, 0))
-        # 判完第二轮 7 天记录之后才允许
-        mig.check_guards(mig.PROD_DB, self.dst, now=datetime(2027, 1, 1, 0, 0))
+        fake_prod = self._fake_prod()
+        with mock.patch.object(mig, "PROD_DB", fake_prod):
+            with self.assertRaises(mig.GuardError):
+                mig.check_guards(fake_prod, self.dst, now=datetime(2026, 12, 25, 12, 0))
+            # 判完第二轮 7 天记录之后才允许
+            mig.check_guards(fake_prod, self.dst, now=datetime(2027, 1, 1, 0, 0))
 
     def test_refuses_dst_is_prod(self):
-        with self.assertRaises(mig.GuardError):
-            mig.check_guards(self.src, mig.PROD_DB)
+        # dst 还没建也得拦：那一刻正是脚本会把半截数据落进生产库的时候
+        fake_prod = os.path.join(self.tmp, "prod-not-yet.db")
+        with mock.patch.object(mig, "PROD_DB", fake_prod):
+            with self.assertRaises(mig.GuardError):
+                mig.check_guards(self.src, fake_prod)
 
 
 class MigrateTest(unittest.TestCase):
