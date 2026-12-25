@@ -130,6 +130,7 @@ python3 scripts/backtest.py --strategy donchian_atr --db data/tradeloupe.db
 | v1.5 账本修三处（`open_at_end` 不再伪造卖出、三张账本表加 `run_id` 隔离配置、`account_snap` 改成按拍覆盖） | ✅ 已通：持仓跨三种长度重算，账本只长不短且对账不红；换标的清单另起一本账，旧账原样留着；对账比的是**现金**不是净值；219 条测试 |
 | v1.6 修 v1.5 带出的三处（持仓时 `holding` 显示空仓、`signals.state` 缺 `cancelled`、`run_id` 不带参数/代码指纹） | ✅ 已通：末尾持仓时 holding/快照/open 三处同源；四种拦截码归三类有测试钉死；代码一改就另起一本账，旧账留着不参与核对；219 条测试 |
 | v1.7 末尾挂单补终态（`pending_at_end` → `cancelled`，不再留 `new`） | ✅ 已通：最后一根出信号时 signals/trades/blocks 守恒；真实样本数字一位没变；219 条测试 |
+| v1.8 信号终态可改判 + 对账不假绿（上一拍 `pending_at_end` 下一根成交改判 `filled`、`reconcile` ts 不一致/缺快照置红、未知拦截码直接报错、`rows_added` 只算真新增、整段写库失败回滚、`cash=0` 不再退回净值、页面账本行补 `cancelled`） | ✅ 已通：5 根末根信号→落库 cancelled→加第 6 根成交→库内改判 filled 且 code/text 清空；末拍 ts 不一致/无快照均 `ok=False`；未知码/同信号既成交又拦截均报错且回滚；同结果写两次 `rows_added=0`；真实样本一位没变（equal 8,949.851849/211、full 6,849.891654/97）；224 条测试（3.9.6 与 3.11 双跑） |
 | v1.0 多策略观测台（`/api/state` 增 `regime` 与 `books`；页面顶部制度条 + 策略矩阵，大字给当前标的、小字给多标的合计） | ✅ 已通：Chrome 实测离线页与 8090 实时页，切换标的时矩阵与六器官数字同步；`books` 与 `symbols` 由同一次 `engine.run` 产出（`tests/test_books.py` 钉住逐位相等） |
 | 连续 7 天无人值守 | 🚧 正在记录，**未满 7 天一律算"未验证"**；进度以 `python3 scripts/uptime_report.py` 当时的输出为准，文档里不写死拍数 |
 | 真人新手计时试跑（≤30 分钟） | ⚠️ **用户 2026-12-24 决定跳过，状态保持"未验证"**（不写作通过；唯一验收判据因此永远停在待验证） |

@@ -81,11 +81,11 @@ class LedgerTest(unittest.TestCase):
         r = _run()
         a = r["account"]
         st = store.Store(self.path)
-        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
-                         run_id="r1")
+        n1 = st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                              run_id="r1")
         first = st.ledger_summary("r1")
-        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
-                         run_id="r1", open_positions=a.get("open"))
+        n2 = st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                              run_id="r1", open_positions=a.get("open"))
         second = st.ledger_summary("r1")
         snaps = st.conn.execute("SELECT COUNT(*) AS c FROM account_snap"
                                 " WHERE run_id='r1'").fetchone()["c"]
@@ -94,6 +94,9 @@ class LedgerTest(unittest.TestCase):
         # account_snap 是"账户此刻长什么样"，同一拍覆盖，行数只能是 1。
         self.assertEqual(first["fills"], second["fills"])
         self.assertEqual(snaps, 1)
+        # 返回值是"真正新写入的行数"：第一遍 > 0，第二遍必须是 0。
+        self.assertGreater(n1, 0)
+        self.assertEqual(n2, 0)
 
     def test_signal_conservation_in_db(self):
         """signals 表里每一条都有结局：filled / rejected / lost_slot，不留 new。"""
@@ -277,6 +280,59 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(cnt.get("filled", 0),
                          sum(1 for t in a["trades"] if t.get("reason") != "open_at_end"))
 
+    def test_reconcile_flags_snap_ts_mismatch(self):
+        """库里末拍 ts 和重算末拍不是同一拍 → 必须 ok=False，不能只写 diff 还亮绿。"""
+        a = _run()["account"]
+        st = store.Store(self.path)
+        st.append_ledger(a["trades"], {"ts": 1, "cash": a["equity"][-1]["cash"],
+                                       "equity": a["final"], "in_pos": False,
+                                       "symbols": [], "sizing": "equal"},
+                         a["signals"], a["blocks"], run_id="r1")
+        rep = st.reconcile(a["initial"], a["equity"][-1]["cash"],
+                           a["equity"][-1], "r1")
+        st.close()
+        self.assertFalse(rep["ok"], rep)
+        self.assertTrue(any("末拍 ts" in x for x in rep["diff"]), rep["diff"])
+
+    def test_reconcile_flags_missing_snap(self):
+        """库里有 fills 但没有账户快照 → 也不能算对上了。"""
+        a = _run()["account"]
+        st = store.Store(self.path)
+        st.append_ledger(a["trades"], None, a["signals"], a["blocks"], run_id="r1")
+        rep = st.reconcile(a["initial"], a["equity"][-1]["cash"],
+                           a["equity"][-1], "r1")
+        st.close()
+        self.assertFalse(rep["ok"], rep)
+        self.assertTrue(any("没有这个 run 的账户快照" in x for x in rep["diff"]), rep["diff"])
+
+    def test_block_state_table_covers_every_code(self):
+        """拦截码 → 终态一张表覆盖全部 code；未知码在 append_ledger 里直接报错。"""
+        from tradeloupe import engine as eng
+        codes = set(eng.BLOCK_TEXT) | set(eng.PIPELINE_BLOCK_TEXT)
+        self.assertEqual(codes - set(store._BLOCK_STATE), set())
+
+        st = store.Store(self.path)
+        sigs = [{"id": "s1", "ts": 1, "symbol": "AAAUSDT", "reason": "r"}]
+        with self.assertRaises(ValueError):
+            st.append_ledger([], {"ts": 1, "equity": 1.0, "cash": 1.0,
+                                  "in_pos": 0, "symbols": []}, sigs,
+                             [{"signal_id": "s1", "code": "made_up_code"}], run_id="r1")
+        # 整段事务回滚：快照、信号一条都不留
+        self.assertEqual(st.ledger_summary("r1")["signals"], {})
+        self.assertIsNone(st.ledger_summary("r1")["last_snap_ts"])
+        st.close()
+
+    def test_signal_cannot_be_both_filled_and_blocked(self):
+        """同一个信号既在成交里又在拦截里 → 结果自相矛盾，报错并回滚。"""
+        st = store.Store(self.path)
+        sigs = [{"id": "s1", "ts": 1, "symbol": "AAAUSDT", "reason": "r"}]
+        with self.assertRaises(ValueError):
+            st.append_ledger([{"signal_id": "s1"}], {"ts": 1, "equity": 1.0,
+                             "cash": 1.0, "in_pos": 0, "symbols": []}, sigs,
+                             [{"signal_id": "s1", "code": "slot_taken"}], run_id="r1")
+        self.assertEqual(st.ledger_summary("r1")["signals"], {})
+        st.close()
+
 
 class _BuyOnLast:
     """只在最后一根出买信号 —— 逼出"还挂着没成交"的那张单。"""
@@ -330,6 +386,38 @@ class PendingAtEndTest(unittest.TestCase):
         cnt = st.ledger_summary("r1")["signals"]
         st.close()
         self.assertEqual(cnt, {"cancelled": 1})     # 不留 new
+
+    def test_pending_at_end_then_filled_on_next_bar(self):
+        """末根信号上一拍落成 cancelled，下一根 K 线到来成交后必须改判 filled。
+
+        旧写法 `UPDATE ... WHERE state='new'` 会把 cancelled 钉死：
+        库里同时出现"信号已取消"和"同一 signal_id 有买卖成交"。
+        """
+        bars5 = [{"ts": i * 1000, "open": 100.0 + i, "high": 101.0 + i,
+                  "low": 99.0 + i, "close": 100.5 + i} for i in range(5)]
+        st = store.Store(tempfile.mktemp(suffix=".db"))
+        a = engine.run_portfolio({"AAAUSDT": bars5},
+                                 lambda: _BuyOnLast(5), sizing="equal")["account"]
+        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                         run_id="r1")
+        self.assertEqual(st.ledger_summary("r1")["signals"], {"cancelled": 1})
+
+        # 第 6 根 K 线到来：第 5 根开盘成交，持仓到末尾
+        bars6 = bars5 + [{"ts": 5 * 1000, "open": 105.0, "high": 106.0,
+                          "low": 104.0, "close": 105.5}]
+        a = engine.run_portfolio({"AAAUSDT": bars6},
+                                 lambda: _BuyOnLast(5), sizing="equal")["account"]
+        st.append_ledger(a["trades"], a["equity"][-1], a["signals"], a["blocks"],
+                         run_id="r1", open_positions=a.get("open"))
+        info = st.ledger_summary("r1")
+        row = st.conn.execute("SELECT state, code, text FROM signals"
+                              " WHERE run_id='r1' AND id=1").fetchone()
+        st.close()
+        self.assertEqual(info["signals"], {"filled": 1}, "cancelled 必须能改判 filled")
+        self.assertEqual(row["state"], "filled")
+        self.assertIsNone(row["code"])
+        self.assertIsNone(row["text"])
+        self.assertGreaterEqual(info["fills"], 1, "成交了就该有买入腿")
 
 
 if __name__ == "__main__":

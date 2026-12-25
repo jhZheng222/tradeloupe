@@ -555,9 +555,11 @@ class Runner:
             snap = None
             if acc.get("last_ts"):
                 snap = {"ts": acc["last_ts"], "equity": acc.get("final")}
+            cash = acc.get("cash")
+            if cash is None:               # 现金恰好 0（全押）是合法值，不能拿 or 退回净值
+                cash = acc.get("final", 0.0)
             rep = self.store.reconcile(acc.get("initial", 10_000.0),
-                                       acc.get("cash") or acc.get("final", 0.0),
-                                       snap, run_id)
+                                       cash, snap, run_id)
         except Exception as e:
             with self._lock:
                 self._ledger = {"ok": False, "error": str(e), "rows_added": 0}

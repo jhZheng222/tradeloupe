@@ -383,7 +383,7 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
     </div>
     <div class="bannerline">
       <span id="banner">模拟盘 · 加载中…</span>
-      <span class="pill" id="vertag">v1.7 · 一条链</span>
+      <span class="pill" id="vertag">v1.8 · 一条链</span>
       <span id="gen"></span>
     </div>
     <div class="pickrow">
@@ -1687,7 +1687,7 @@ function paintLedger(L){
 function ledgerLine(L) {
   if (!L) return '';
   var s = '<br>账本：库里记着 <b>' + (L.fills || 0) + ' 行成交</b>（一笔进出算两行）';
-  var LBL = {filled: '成交', rejected: '被规则拦', lost_slot: '没抢到仓位', new: '还没结局'};
+  var LBL = {filled: '成交', rejected: '被规则拦', lost_slot: '没抢到仓位', cancelled: '订单没成立', new: '还没结局'};
   if (L.signals) {
     var parts = [];
     Object.keys(LBL).forEach(function (k) {

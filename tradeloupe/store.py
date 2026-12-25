@@ -179,86 +179,113 @@ _REJECTED = ("already_in_position", "no_stop_distance")   # 规则不允许
 _LOST = ("slot_taken",)                                    # 允许，但仓位/现金没抢到
 _CANCELLED = ("unfilled", "no_bar", "duplicate", "pending_at_end")   # 订单没成立
 
+# 拦截码 → 信号终态。写死成一张表，未知码直接 ValueError：
+# 不给"想不起来归哪边就默认 lost_slot"的后门，新码必须显式选边。
+_BLOCK_STATE = {}
+for _c in _REJECTED:
+    _BLOCK_STATE[_c] = "rejected"
+for _c in _LOST:
+    _BLOCK_STATE[_c] = "lost_slot"
+for _c in _CANCELLED:
+    _BLOCK_STATE[_c] = "cancelled"
+
 
 def append_ledger(conn, trades, snap, signals=None, blocks=None, strategy=None,
                   run_id="", open_positions=None):
     """把 Pipeline 算出的成交、信号、净值落库。重复调用不会重复记账。
 
-    fills 是 append-only 的（一笔成交两行：买入、卖出），
-    signals 允许改 state —— 它就是状态机本身，信号从 new 走到 filled/lost_slot。
-    返回本次真正新写入的行数。
+    fills 是 append-only 的（一笔成交两行：买入、卖出）。
+    signals 的结局**按本次完整重算的结果覆盖写**，而不是"只能从 new 往前走"：
+    上一拍末尾还挂着（pending_at_end → cancelled）的信号，下一根 K 线到来后
+    真的成交了，必须能从 cancelled 改成 filled。整段写库一个事务，出错回滚。
+    返回本次真正新写入的行数（fills + signals + 新快照；重复写同一份结果是 0，
+    不能用 total_changes —— 它把 UPDATE 和 UPSERT 覆盖也算成"新增"）。
     """
-    before = conn.total_changes
-    # 1) 账户快照：一次重算的末拍一行。同一个 (run_id, ts) 再算一遍要覆盖 ——
-    #    这只描述"账户此刻长什么样"，不是成交记录，覆盖不会让历史失真。
-    if snap:
-        conn.execute(
-            "INSERT INTO account_snap(run_id, ts, cash, equity, in_pos, symbols, sizing)"
-            " VALUES (?,?,?,?,?,?,?)"
-            " ON CONFLICT(run_id, ts) DO UPDATE SET cash=excluded.cash,"
-            " equity=excluded.equity, in_pos=excluded.in_pos,"
-            " symbols=excluded.symbols, sizing=excluded.sizing",
-            (run_id, snap["ts"], snap.get("cash") or 0.0, snap["equity"],
-             1 if snap.get("in_pos") else 0, ",".join(snap.get("symbols") or []),
-             snap.get("sizing")),
-        )
-    # 2) 信号先全部落成 new（有 id 才不会被覆盖）
-    if signals:
-        conn.executemany(
-            "INSERT OR IGNORE INTO signals(run_id, id, ts, symbol, strategy, action,"
-            " reason, state) VALUES (?,?,?,?,?,?,?,?)",
-            [(run_id, g["id"], g["ts"], g["symbol"], strategy or g.get("strategy"), "enter",
-              g.get("reason"), "new") for g in signals],
-        )
-    # 3) 没成交的记结局
-    per_sig = {}
-    for b in (blocks or []):
-        sid = b.get("signal_id")
-        if sid is None:
-            continue
-        code = b.get("code")
-        state = ("rejected" if code in _REJECTED
-                 else "cancelled" if code in _CANCELLED
-                 else "lost_slot")
-        per_sig[sid] = (state, b.get("code"), b.get("text"))
-    if per_sig:
-        conn.executemany("UPDATE signals SET state=?, code=?, text=?"
-                         " WHERE run_id=? AND id=?",
-                         [(v[0], v[1], v[2], run_id, k) for k, v in per_sig.items()])
-    # 4) 成交的记 filled
-    done = sorted({t["signal_id"] for t in (trades or []) if t.get("signal_id") is not None})
-    if done:
-        conn.executemany("UPDATE signals SET state='filled'"
-                         " WHERE run_id=? AND id=? AND state='new'",
-                         [(run_id, i) for i in done])
-    # 5) 账本：一笔成交两行
-    # open_at_end 是"样本末尾还拿着，按收盘价估个值"，它**不是一笔卖出**。
-    # 写进账本就等于伪造成交：每跨一根新 K 线就多一条同仓位的卖单，旧的那条还留着，
-    # 重放出来的现金会一路虚高（实测第 2 根就差 10,171）。未平仓只由 holdings 快照表达。
-    rows = []
-    for t in (trades or []):
-        qty = t.get("qty")
-        if qty is None or t.get("reason") == "open_at_end":
-            continue
-        rows.append((run_id, t["entry_ts"], t["symbol"], t.get("strategy"),
-                     t.get("signal_id"), "buy", t["entry_px"], qty, t["entry_fee"], "entry"))
-        rows.append((run_id, t["exit_ts"], t["symbol"], t.get("strategy"),
-                     t.get("signal_id"), "sell", t["exit_px"], qty,
-                     t["fees"] - t["entry_fee"], t.get("reason")))
-    # 末尾还拿着的仓位只记"买入"这条腿。少了它，重放出来的现金会比真实现金多出
-    # 一笔持仓成本；多记一条"卖出"，又会凭空造出一笔没发生的平仓。
-    for p in (open_positions or []):
-        if p.get("qty") is None:
-            continue
-        rows.append((run_id, p["entry_ts"], p["symbol"], p.get("strategy"),
-                     p.get("signal_id"), "buy", p["entry_px"], p["qty"],
-                     p.get("entry_fee") or 0.0, "entry"))
-    if rows:
-        conn.executemany(
-            "INSERT OR IGNORE INTO fills(run_id, ts, symbol, strategy, signal_id, side,"
-            " px, qty, fee, reason) VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
-    conn.commit()
-    return conn.total_changes - before
+    def _count(table):
+        return conn.execute("SELECT COUNT(*) FROM %s WHERE run_id=?" % table,
+                            (run_id,)).fetchone()[0]
+    fills_before, signals_before = _count("fills"), _count("signals")
+    snaps_before = conn.execute("SELECT COUNT(*) FROM account_snap WHERE run_id=?",
+                                (run_id,)).fetchone()[0]
+    try:
+        # 1) 账户快照：一次重算的末拍一行。同一个 (run_id, ts) 再算一遍要覆盖 ——
+        #    这只描述"账户此刻长什么样"，不是成交记录，覆盖不会让历史失真。
+        if snap:
+            conn.execute(
+                "INSERT INTO account_snap(run_id, ts, cash, equity, in_pos, symbols, sizing)"
+                " VALUES (?,?,?,?,?,?,?)"
+                " ON CONFLICT(run_id, ts) DO UPDATE SET cash=excluded.cash,"
+                " equity=excluded.equity, in_pos=excluded.in_pos,"
+                " symbols=excluded.symbols, sizing=excluded.sizing",
+                (run_id, snap["ts"], snap.get("cash") or 0.0, snap["equity"],
+                 1 if snap.get("in_pos") else 0, ",".join(snap.get("symbols") or []),
+                 snap.get("sizing")),
+            )
+        # 2) 信号先全部落成 new（有 id 才不会被覆盖）
+        if signals:
+            conn.executemany(
+                "INSERT OR IGNORE INTO signals(run_id, id, ts, symbol, strategy, action,"
+                " reason, state) VALUES (?,?,?,?,?,?,?,?)",
+                [(run_id, g["id"], g["ts"], g["symbol"], strategy or g.get("strategy"), "enter",
+                  g.get("reason"), "new") for g in signals],
+            )
+        # 3) 没成交的记结局（未知拦截码在查表时直接炸，不静默归到 lost_slot）
+        per_sig = {}
+        for b in (blocks or []):
+            sid = b.get("signal_id")
+            if sid is None:
+                continue
+            code = b.get("code")
+            if code not in _BLOCK_STATE:
+                raise ValueError("未知拦截码 %r：必须在 _REJECTED/_LOST/_CANCELLED 里选一边"
+                                 % (code,))
+            per_sig[sid] = (_BLOCK_STATE[code], code, b.get("text"))
+        # 4) 成交的记 filled —— 不限制原 state，允许 cancelled/new 改判为 filled
+        done = sorted({t["signal_id"] for t in (trades or []) if t.get("signal_id") is not None})
+        both = sorted(set(done) & set(per_sig))
+        if both:
+            raise ValueError("信号 %s 同时既有成交又有拦截，本次结果自相矛盾" % (both,))
+        if per_sig:
+            conn.executemany("UPDATE signals SET state=?, code=?, text=?"
+                             " WHERE run_id=? AND id=?",
+                             [(v[0], v[1], v[2], run_id, k) for k, v in per_sig.items()])
+        if done:
+            conn.executemany("UPDATE signals SET state='filled', code=NULL, text=NULL"
+                             " WHERE run_id=? AND id=?",
+                             [(run_id, i) for i in done])
+        # 5) 账本：一笔成交两行
+        # open_at_end 是"样本末尾还拿着，按收盘价估个值"，它**不是一笔卖出**。
+        # 写进账本就等于伪造成交：每跨一根新 K 线就多一条同仓位的卖单，旧的那条还留着，
+        # 重放出来的现金会一路虚高（实测第 2 根就差 10,171）。未平仓只由 holdings 快照表达。
+        rows = []
+        for t in (trades or []):
+            qty = t.get("qty")
+            if qty is None or t.get("reason") == "open_at_end":
+                continue
+            rows.append((run_id, t["entry_ts"], t["symbol"], t.get("strategy"),
+                         t.get("signal_id"), "buy", t["entry_px"], qty, t["entry_fee"], "entry"))
+            rows.append((run_id, t["exit_ts"], t["symbol"], t.get("strategy"),
+                         t.get("signal_id"), "sell", t["exit_px"], qty,
+                         t["fees"] - t["entry_fee"], t.get("reason")))
+        # 末尾还拿着的仓位只记"买入"这条腿。少了它，重放出来的现金会比真实现金多出
+        # 一笔持仓成本；多记一条"卖出"，又会凭空造出一笔没发生的平仓。
+        for p in (open_positions or []):
+            if p.get("qty") is None:
+                continue
+            rows.append((run_id, p["entry_ts"], p["symbol"], p.get("strategy"),
+                         p.get("signal_id"), "buy", p["entry_px"], p["qty"],
+                         p.get("entry_fee") or 0.0, "entry"))
+        if rows:
+            conn.executemany(
+                "INSERT OR IGNORE INTO fills(run_id, ts, symbol, strategy, signal_id, side,"
+                " px, qty, fee, reason) VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return ((_count("fills") - fills_before) + (_count("signals") - signals_before)
+            + (conn.execute("SELECT COUNT(*) FROM account_snap WHERE run_id=?",
+                            (run_id,)).fetchone()[0] - snaps_before))
 
 
 def ledger_summary(conn, run_id=""):
@@ -307,8 +334,13 @@ def reconcile(conn, initial, final_cash, snap=None, run_id=""):
                 out["ok"] = False
                 out["diff"].append("末拍净值差 %.6f（库 vs 重算）" % d)
         elif last:
+            # 末拍对不上就是没对上 —— 只写 diff 不置红会让页面显示"一致 ✓"。
+            out["ok"] = False
             out["diff"].append("库里末拍 ts=%s，重算末拍 ts=%s，不是最后一拍已挪走"
                                % (last["ts"], snap["ts"]))
+        else:
+            out["ok"] = False
+            out["diff"].append("库里没有这个 run 的账户快照（重算末拍 ts=%s）" % snap["ts"])
     return out
 
 
