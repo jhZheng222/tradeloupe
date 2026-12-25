@@ -162,6 +162,33 @@ class BreakdownThroughPageTest(unittest.TestCase):
         self.assertEqual(view["symbols"][0]["spend_breakdown"]["binding"], "want")
 
 
+class ExecutedThroughBeatTest(unittest.TestCase):
+    """成交明细（价/量/费/净额/信号号）要能进档案件，页面第 6 段才念得出数字。"""
+
+    def test_build_entry_keeps_executed_data_and_history(self):
+        executed = {"AAAUSDT": {
+            "kind": "exit", "text": "模拟卖出", "ts": T0 + 10,
+            "data": {"exit_px": 120.5, "qty": 19.5, "proceeds": 2349.75, "fee": 2.35,
+                     "net": 349.75, "net_pct": 0.1748, "bars": 65,
+                     "reason": "atr_stop", "reason_text": "触发止损", "signal_id": 7},
+            "all": [
+                {"kind": "fill", "text": "模拟买入", "ts": T0,
+                 "data": {"entry_px": 102.43, "qty": 19.5, "spend": 2000.0,
+                          "fee": 2.0, "signal_id": 7}},
+                {"kind": "exit", "text": "模拟卖出", "ts": T0 + 10,
+                 "data": {"exit_px": 120.5, "net": 349.75, "signal_id": 7}},
+            ]}}
+        entry = cycle.build_entry(T0, 3, T0, 0, None,
+                                  {"AAAUSDT": {"action": "下一根开盘卖出"}},
+                                  executed)
+        ex = entry["symbols"]["AAAUSDT"]["executed"]
+        self.assertEqual(ex["kind"], "exit")
+        self.assertEqual(ex["data"]["signal_id"], 7)
+        self.assertEqual([x["kind"] for x in ex["all"]], ["fill", "exit"])
+        # 同一标的先买后卖两条都留着 —— 只剩"卖出"会把买入从这一拍抹掉
+        self.assertEqual(ex["all"][0]["data"]["entry_px"], 102.43)
+
+
 class LightMoneyTest(unittest.TestCase):
     def _view(self):
         acc = {"equity_now": 10061.93, "final": 9900.0, "cash": 2000.0,
@@ -259,9 +286,21 @@ class TemplateTest(unittest.TestCase):
         self.assertIn("瓶颈：", self.tpl)
         self.assertIn("spend_breakdown", self.tpl)
 
+    def test_order_section_present_and_numbered(self):
+        # B 档：第 6 段是排单与成交，缺口段退到第 7 段，编号不缺不重
+        self.assertIn("6 · 排单与成交", self.tpl)
+        self.assertIn("7 · 这一拍的缺口", self.tpl)
+        self.assertIn("已排队：下一根开盘成交", self.tpl)
+        self.assertIn("信号 #", self.tpl)
+
+    def test_no_double_percent_sign(self):
+        # fmtSigned 自己会补 %；外面再拼一个就是 "-155.00%%" 这种给用户看的丑字
+        import re as _re
+        self.assertEqual(_re.findall(r"fmtSigned\([^)]*\)\s*\+\s*'%'", self.tpl), [])
+
     def test_no_browser_side_arithmetic_of_money(self):
         # 页面不算账：5b 段只念服务端给的数，不得出现"净值 - 现金"这类推导
-        block = self.tpl.split("每一单的钱怎么算的")[1].split("6 · 这一拍的缺口")[0]
+        block = self.tpl.split("每一单的钱怎么算的")[1].split("6 · 排单与成交")[0]
         self.assertNotIn("equity", block)
         self.assertNotIn("cash -", block)
 

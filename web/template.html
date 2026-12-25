@@ -3583,9 +3583,48 @@ function renderBeat(){
       '（被拦下的那几单拦截原因写在第 4 段）。</div></div>');
   }
 
-  // 6. 缺什么就说什么（服务端 notes 原样念，不加工、不掩盖）
+  // 6. 排单与成交：这一拍真发生了什么（排上的单 + 成交/平仓）
+  //    数字全来自服务端（fills / entries / trades 已经算好的），页面只排句子。
+  const ORD_TXT = {fill:'买入成交', exit:'卖出/平仓'};
+  const ordRows = rows.filter(r => r.executed || (r.action && r.action.indexOf('下一根开盘') === 0));
+  out.push('<div><div class="k">6 · 排单与成交</div>' +
+    (ordRows.length ? ordRows.map(r => {
+      const ex = r.executed || null;
+      if(!ex){
+        // 排上了但还没成交：下一根开盘按开盘价 ± 滑点成交，金额就是 5b 那笔
+        const bd = r.spend_breakdown;
+        return '<div class="beatrow"><b class="s">' + esc(r.symbol) + '</b>' +
+          '<span class="a">' + esc(r.action) + '</span>' +
+          '<span class="note w">' + esc('已排队：下一根开盘成交（按开盘价 ± 滑点）' +
+            (bd && bd.spend != null ? '，预计花 ' + px2(bd.spend) : '')) + '</span>' +
+          '<span class="note st">等成交</span></div>';
+      }
+      const list = (ex.all && ex.all.length) ? ex.all : [ex];
+      return list.map(e => {
+        const d = e.data || {};
+        const bits = [];
+        if(d.entry_px != null) bits.push('成交价 ' + px2(d.entry_px));
+        if(d.exit_px != null) bits.push('卖出价 ' + px2(d.exit_px));
+        if(d.qty != null) bits.push('数量 ' + d.qty);
+        if(d.spend != null) bits.push('花掉 ' + px2(d.spend) + '（含费 ' + px2(d.fee || 0) + '）');
+        if(d.proceeds != null) bits.push('到账 ' + px2(d.proceeds) + '（扣费 ' + px2(d.fee || 0) + '）');
+        if(d.net != null) bits.push('本笔 ' + signedMoney(d.net) +
+          (d.net_pct != null ? '（' + fmtSigned(Number(d.net_pct)) + '）' : ''));
+        if(d.bars != null) bits.push('持有 ' + d.bars + ' 根');
+        if(d.reason_text || d.reason) bits.push('原因 ' + (d.reason_text || d.reason));
+        if(d.signal_id != null) bits.push('信号 #' + d.signal_id);
+        const tone = (e.kind === 'exit') ? ((d.net || 0) >= 0 ? 'up' : 'down') : 'up';
+        return '<div class="beatrow"><b class="s">' + esc(r.symbol) + '</b>' +
+          '<span class="a ' + tone + '">' + esc(ORD_TXT[e.kind] || e.kind) + '</span>' +
+          '<span class="note w">' + esc(bits.join(' · ') || (e.text || '—')) + '</span>' +
+          '<span class="note st">' + esc(dt(e.ts)) + '</span></div>';
+      }).join('');
+    }).join('') : '<div class="note" style="margin:4px 0 0">这一拍没有排单，也没有成交。' +
+      '（没信号、被风控拦下、或钱不够，第 4 段会写原因。）</div>') + '</div>');
+
+  // 7. 缺什么就说什么（服务端 notes 原样念，不加工、不掩盖）
   if(notes.length){
-    out.push('<div><div class="k">6 · 这一拍的缺口</div><div class="note" ' +
+    out.push('<div><div class="k">7 · 这一拍的缺口</div><div class="note" ' +
       'style="margin:4px 0 0">' + notes.map(n => esc(n)).join('<br>') + '</div></div>');
   }
 

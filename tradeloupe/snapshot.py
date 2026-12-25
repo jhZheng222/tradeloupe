@@ -509,7 +509,9 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
         return {"symbol": e.get("symbol"), "ts": e.get("ts"),
                 "entry_px": e.get("px"), "qty": e.get("qty"),
                 "notional": notional, "fee": fee,
-                "spend": notional + fee, "stop": e.get("stop")}
+                "spend": notional + fee, "stop": e.get("stop"),
+                # 信号编号：页面第 6 段要说清"这一笔是哪个信号成的"
+                "signal_id": e.get("signal_id")}
     # 最近 20 笔买入（新→旧）。日志要写"这一笔花了多少"，一拍里可能有两个标的
     # 同时成交，只留"最后一笔"会让另一条日志退化成没有数字的占位话。
     recent_entries = [_entry_row(e) for e in

@@ -382,7 +382,8 @@ class Runner:
             f" · 花掉 {self._money(e.get('spend'))} USDT（含手续费 {e.get('fee') or 0:,.2f}）"
             f"{stop_txt}",
             {"entry_px": px, "qty": e.get("qty"), "spend": e.get("spend"),
-             "fee": e.get("fee"), "stop": stop, "ts": e.get("ts")})
+             "fee": e.get("fee"), "stop": stop, "ts": e.get("ts"),
+             "notional": e.get("notional"), "signal_id": e.get("signal_id")})
 
     def _event_exit(self, sym):
         """一条平仓日志：卖出价、数量、到账、手续费、本笔净赚/净亏、持有几根、为什么走。"""
@@ -408,7 +409,8 @@ class Runner:
             f" · 持有 {t.get('bars') or 0} 根 4h · {why}",
             {"exit_px": t.get("exit_px"), "qty": t.get("qty"), "proceeds": got,
              "fee": fee, "net": net, "net_pct": t.get("net_pct"),
-             "bars": t.get("bars"), "reason": t.get("reason")})
+             "bars": t.get("bars"), "reason": t.get("reason"),
+             "reason_text": why, "signal_id": t.get("signal_id")})
 
     def _record_cycle(self, inserted):
         """每拍结束时记下"本拍扫描"摘要 + 有意义的变化。
@@ -550,8 +552,15 @@ class Runner:
         executed = {}
         for ev in list(self._events)[-40:]:
             if ev.get("kind") in ("fill", "exit") and ev.get("symbol"):
+                # 同一标的同一拍可能先买入又止损出场：两条都留着（末条当"最新"），
+                # 页面第 6 段能按顺序念完，不会只剩最后一条把买入抹掉。
+                prev = executed.get(ev["symbol"]) or {}
+                all_ev = list(prev.get("all") or [])
+                all_ev.append({"kind": ev["kind"], "text": ev.get("text"),
+                               "ts": ev.get("ts"), "data": ev.get("data")})
                 executed[ev["symbol"]] = {"kind": ev["kind"], "text": ev.get("text"),
-                                          "ts": ev.get("ts")}
+                                          "ts": ev.get("ts"), "data": ev.get("data"),
+                                          "all": all_ev[-4:]}
         acct = self._account() or {}
         money = {"final": acct.get("final"), "equity_now": acct.get("equity_now"),
                  "cash": acct.get("cash"),
