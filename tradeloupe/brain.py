@@ -582,6 +582,10 @@ class Brain:
             "decisions_n": len(decided),
             "rejects_n": len(last.get("rejects") or []),
             "rejects": last.get("rejects") or [],
+            # 旧字段名（errors/why）：老页面在读它。新代码请用 rejects + code。
+            "errors": [{"symbol": r.get("symbol"), "why": r.get("text"),
+                        "code": r.get("code")}
+                       for r in (last.get("rejects") or [])],
             "last_symbol": one_sym,
             "last_reason": (one.reason if one else None),
             "last_action": ("进场" if (one and one.enter) else
