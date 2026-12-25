@@ -1299,7 +1299,7 @@ function renderTop(){
     ? Math.round(100 - a.policy_raw.max_total_exposure_pct) : null;
   setText('topCashNote', cash==null ? "—"
     : "占净值 " + ((net ? (cash/net*100) : 0).toFixed(0)) + "%" +
-      (bufMin==null ? " · 还没买成仓位的钱" : " · 现金缓冲（底线 " + bufMin + "%）"));
+      (bufMin==null ? " · 还没买成仓位的钱" : " · 现金缓冲（下单时保证不低于 " + bufMin + "%）"));
   setText('topPos', posv==null ? "—" : px2(posv));
   setText('topPosNote', posv==null ? "—"
     : (held.length ? held.length + " 个标的按最新收盘估" : "此刻空仓，钱全在现金里"));
@@ -2606,9 +2606,11 @@ function renderPnl(){
           '<td class="' + (amt>=0?'up':'down') + '">' + signedMoney(amt) + ' <span class="note" style="margin:0">' +
             fmtSigned(p.unrealized_pct||0) + '</span></td>' +
           '<td>' + (p.stop!=null ? px2(p.stop) : '—') +
-            (p.risk_amount!=null ? '<br><span class="note" style="margin:0">最多亏 ' +
-              px2(p.risk_amount) + (p.risk_pct_equity!=null ? '（' + p.risk_pct_equity + '% 净值）' : '') +
-              '</span>' : '') +
+            (p.locked_profit
+              ? '<br><span class="note" style="margin:0">止损已锁盈 ' + px2(p.locked_profit) + '</span>'
+              : (p.risk_amount!=null ? '<br><span class="note" style="margin:0">最多亏 ' +
+                px2(p.risk_amount) + (p.risk_pct_equity!=null ? '（' + p.risk_pct_equity + '% 净值）' : '') +
+                '</span>' : '')) +
             (p.adds ? ' <span class="note" style="margin:0">· 加过 ' + p.adds + ' 次</span>' : '') + '</td>' +
           '<td>' + (p.bars_held==null ? '—' : (p.bars_held + ' 根')) + '</td></tr>';
       }).join('') + '</tbody></table></div>';
@@ -2648,7 +2650,7 @@ function renderPnl(){
     (a.realized_count||0) + ' 笔。' +
     (a.policy ? '<br>买多少由这张表算：<b>' + esc(a.policy) + '</b>' +
       (a.cash_buffer_pct!=null ? '；此刻现金占净值 <b>' + a.cash_buffer_pct + '%</b>。' : '。') +
-      '每一笔都写着"最多亏多少"——它是止损打到时的亏损，不是预测。' : '');
+      '每一笔都写着"最多亏多少"——它是止损打到时的亏损，不是预测（估算，不含卖出费/滑点，跳空会更差）。' : '');
 }
 
 /* ================= 账户 ================= */

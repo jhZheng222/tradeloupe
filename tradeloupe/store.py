@@ -196,7 +196,7 @@ def count_trades(conn, symbol=None):
 
 
 _REJECTED = ("already_in_position", "no_stop_distance",
-             "nothing_to_add")   # 规则不允许
+             "nothing_to_add", "add_rejected")   # 规则不允许
 _LOST = ("slot_taken", "too_small")                        # 允许，但仓位/现金没抢到
 _CANCELLED = ("unfilled", "no_bar", "duplicate", "pending_at_end")   # 订单没成立
 
@@ -209,6 +209,27 @@ for _c in _LOST:
     _BLOCK_STATE[_c] = "lost_slot"
 for _c in _CANCELLED:
     _BLOCK_STATE[_c] = "cancelled"
+
+
+def _append_buy_legs(rows, run_id, item, reason):
+    """把一次买入写成 fill 行：有 legs 就**一笔一行**，没有才退回聚合行。
+
+    为什么必须按笔：fills 的唯一键是 (run_id, ts, symbol, side)。一个仓位加过仓之后，
+    聚合行（首笔 entry_ts + 加权总量）会撞上第一笔买入那一行的键，
+    INSERT OR IGNORE 把新行整条丢掉 —— 账本里永远只有第一笔的量，
+    重放出来的现金跟 Pipeline 差出正好一笔加仓（ZCode 实测 P0），
+    而且后面平仓也一直被那行旧 buy 卡住。
+    """
+    legs = item.get("legs") or []
+    if legs:
+        for leg in legs:
+            rows.append((run_id, leg["ts"], item["symbol"], item.get("strategy"),
+                         item.get("signal_id"), "buy", leg["px"], leg["qty"],
+                         leg.get("fee") or 0.0, reason))
+        return
+    rows.append((run_id, item["entry_ts"], item["symbol"], item.get("strategy"),
+                 item.get("signal_id"), "buy", item["entry_px"], item["qty"],
+                 item.get("entry_fee") or 0.0, reason))
 
 
 def append_ledger(conn, trades, snap, signals=None, blocks=None, strategy=None,
@@ -283,8 +304,7 @@ def append_ledger(conn, trades, snap, signals=None, blocks=None, strategy=None,
             qty = t.get("qty")
             if qty is None or t.get("reason") == "open_at_end":
                 continue
-            rows.append((run_id, t["entry_ts"], t["symbol"], t.get("strategy"),
-                         t.get("signal_id"), "buy", t["entry_px"], qty, t["entry_fee"], "entry"))
+            _append_buy_legs(rows, run_id, t, "entry")
             rows.append((run_id, t["exit_ts"], t["symbol"], t.get("strategy"),
                          t.get("signal_id"), "sell", t["exit_px"], qty,
                          t["fees"] - t["entry_fee"], t.get("reason")))
@@ -293,9 +313,7 @@ def append_ledger(conn, trades, snap, signals=None, blocks=None, strategy=None,
         for p in (open_positions or []):
             if p.get("qty") is None:
                 continue
-            rows.append((run_id, p["entry_ts"], p["symbol"], p.get("strategy"),
-                         p.get("signal_id"), "buy", p["entry_px"], p["qty"],
-                         p.get("entry_fee") or 0.0, "entry"))
+            _append_buy_legs(rows, run_id, p, "entry")
         if rows:
             conn.executemany(
                 "INSERT OR IGNORE INTO fills(run_id, ts, symbol, strategy, signal_id, side,"

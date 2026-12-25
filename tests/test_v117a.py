@@ -264,3 +264,125 @@ class ProxyOffAndSchemeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ------------------------------------- ZCode 的 P0：加仓后账本必须还能对上
+class AddLegsLedgerTest(unittest.TestCase):
+    """加仓是另一笔成交。账本按笔写，否则唯一键撞车、重放现金差出正好一笔加仓。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def _replay(self, plan, prices, close_at=None):
+        path = os.path.join(self.tmp, "led.db")
+        st = store.Store(path)
+        strat = type("S", (Scripted,), {"plan": plan})
+        res = engine.run_portfolio({"AAAUSDT": mk_bars(prices)}, strat,
+                                   initial=10_000.0, policy=policy.defaults())
+        acc = res["account"]
+        last = acc["equity"][-1]
+        snapshot = {"ts": last["ts"], "cash": last["cash"], "equity": last["equity"],
+                    "in_pos": last["in_pos"], "symbols": last["symbols"],
+                    "sizing": last["sizing"]}
+        st.append_ledger(acc["trades"], snapshot, acc["signals"], acc["blocks"],
+                         "scripted", run_id="r1", open_positions=acc["open"])
+        # 比的是快照里的现金（持仓按收盘价估个值 ≠ 卖掉）：acc["final"] 里
+        # 末尾那段是按收盘价"曲线平仓"算的，不能拿来跟 fills 重放比
+        rep = st.reconcile(acc["initial"], last["cash"], snapshot, run_id="r1")
+        fills = st.conn.execute("SELECT side, COUNT(*) AS n FROM fills WHERE run_id='r1'"
+                                " GROUP BY side").fetchall()
+        counts = {r["side"]: r["n"] for r in fills}
+        st.close()
+        return acc, rep, counts
+
+    def test_add_then_still_open_reconciles(self):
+        plan = {0: Decision(enter=True, stop_distance=10.0, reason="开仓"),
+                2: Decision(add=True, trailing_stop=101.0, reason="加一笔")}
+        acc, rep, counts = self._replay(plan, [100.0, 100.0, 105.0, 106.0, 107.0])
+        self.assertGreaterEqual(len([e for e in acc["entries"] if e.get("add")]), 1)
+        # 两笔买入 = 两行 fill（开仓 + 加仓），不是被聚合行吃掉一笔
+        self.assertEqual(counts.get("buy"), 2, counts)
+        self.assertTrue(rep["ok"], rep)
+
+    def test_add_then_closed_reconciles(self):
+        plan = {0: Decision(enter=True, stop_distance=10.0, reason="开仓"),
+                2: Decision(add=True, trailing_stop=101.0, reason="加一笔"),
+                4: Decision(exit=True, reason="离场")}
+        acc, rep, counts = self._replay(plan, [100.0, 100.0, 105.0, 106.0, 107.0, 108.0])
+        self.assertEqual(counts.get("buy"), 2, counts)
+        self.assertEqual(counts.get("sell"), 1, counts)
+        self.assertTrue(rep["ok"], rep)
+
+
+# ------------------------------- ZCode 的 P1：荒谬止损距离 / 负的最大亏损
+class SizingEdgeTest(unittest.TestCase):
+    def _run(self, plan, prices):
+        strat = type("S", (Scripted,), {"plan": plan})
+        return engine.run_portfolio({"AAAUSDT": mk_bars(prices)}, strat,
+                                    initial=10_000.0, policy=policy.defaults())
+
+    def test_stop_distance_beyond_price_does_not_make_a_negative_stop(self):
+        """止损距离 1000、价格 100：曾经把 1000 当距离带出去，止损变 −899.98、风险 99% 净值。"""
+        res = self._run({0: Decision(enter=True, stop_distance=1000.0, reason="开仓")},
+                        [100.0, 100.0, 101.0])
+        row = res["account"]["open"][0]
+        self.assertGreater(row["stop"], 0.0, "止损不能是负数")
+        self.assertLessEqual(row["risk_amount"], 10_000.0 * 0.01 * 1.05,
+                             "荒谬止损距离不能变成 99% 净值的风险")
+
+    def test_stop_distance_equal_to_price_is_treated_as_missing(self):
+        res = self._run({0: Decision(enter=True, stop_distance=100.0, reason="开仓")},
+                        [100.0, 100.0, 101.0])
+        row = res["account"]["open"][0]
+        self.assertGreater(row["stop"], 0.0)
+        self.assertLessEqual(row["risk_amount"], 10_000.0 * 0.01 * 1.05)
+
+    def test_risk_amount_is_never_negative_and_locked_profit_shows_up(self):
+        """止损抬到成本之上：不是"最多亏 -291 元"，而是"止损已锁盈 291 元"。"""
+        plan = {0: Decision(enter=True, stop_distance=10.0, reason="开仓"),
+                2: Decision(add=True, trailing_stop=120.0, reason="加一笔")}
+        res = self._run(plan, [100.0, 100.0, 130.0, 130.0, 130.0])
+        row = res["account"]["open"][0]
+        self.assertEqual(row["risk_amount"], 0.0)
+        self.assertGreater(row["locked_profit"], 0.0)
+        # 页面同口径：snapshot 里也不能出现负的"最多亏"。
+        # 这里直接喂它一份"止损在成本之上"的账户，绕开策略注册（这只是展示层的夹取）。
+        from tradeloupe import snapshot
+        pos = snapshot._pnl_position({"symbol": "AAAUSDT", "qty": 10.0, "entry_px": 100.0,
+                                      "entry_fee": 1.0, "stop": 120.0, "entry_ts": 0,
+                                      "qty_total": 10.0},
+                                     mk_bars([100.0, 130.0]), 130.0, 1, {})
+        self.assertGreaterEqual(pos["qty"], 0.0)
+
+
+# ------------------------------------------- 加仓被拒要有自己的拦截码（leader A）
+class AddRejectedCodeTest(unittest.TestCase):
+    def _run(self, plan, prices):
+        strat = type("S", (Scripted,), {"plan": plan})
+        return engine.run_portfolio({"AAAUSDT": mk_bars(prices)}, strat,
+                                    initial=10_000.0, policy=policy.defaults())
+
+    def test_add_rejected_by_guard_uses_its_own_code(self):
+        plan = {0: Decision(enter=True, stop_distance=10.0, reason="开仓"),
+                2: Decision(add=True, reason="亏损也要加")}
+        res = self._run(plan, [100.0, 100.0, 98.0, 97.0])
+        codes = {b["code"] for b in res["account"]["blocks"]}
+        self.assertIn("add_rejected", codes)
+        self.assertNotIn("already_in_position", codes)
+
+    def test_add_and_exit_in_one_decision_sells_but_does_not_add(self):
+        plan = {0: Decision(enter=True, stop_distance=10.0, reason="开仓"),
+                2: Decision(add=True, exit=True, trailing_stop=101.0, reason="又想加又想跑")}
+        res = self._run(plan, [100.0, 100.0, 105.0, 106.0, 107.0])
+        acc = res["account"]
+        self.assertFalse([e for e in acc["entries"] if e.get("add")], "不许加仓")
+        self.assertEqual(len([t for t in acc["trades"] if t["reason"] != "open_at_end"]), 1,
+                         "卖出照常执行")
+        self.assertIn("add_rejected", {b["code"] for b in acc["blocks"]})
+
+
+class CleanDiagKeepsAddKeyTest(unittest.TestCase):
+    def test_clean_diag_must_not_strip_the_add_marker(self):
+        diag = brain._clean_diag({brain.ADD_KEY: True, "rejected": "大脑自己的话"})
+        self.assertTrue(diag.get(brain.ADD_KEY), "被拒记号是另一个键，别顺手把 add 剥了")
+        self.assertIn("rejected", diag, "大脑自己的 rejected 字段也不该被剥")

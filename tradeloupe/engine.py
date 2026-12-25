@@ -51,7 +51,9 @@ def _finite(x, default=None):
 def screen(decision, has_position, sizing="equal"):
     """能不能买：返回 (ok, code, text)。ok=False 且 code 为空表示"这根没出信号"。
 
-    规则按顺序：已经有仓位 -> 拦（risk 模式下改由加仓护栏单独判，它不吃这条）；
+    规则按顺序：已经有仓位 -> 拦。**加仓不在这里判**：加仓只认显式的 d.add，
+    由 step() 里的 _plan_add 管（v1.17a 起）。持仓时只说 enter 就是"我还想买"，
+    按老口径拦下，绝不偷偷变成加仓。
     没给止损距离 -> equal/full 拦（不知道最坏亏多少就不开仓）；
     risk 模式下放行但只给"单仓上限的一半"，并在成交记录里写明为什么。
 
@@ -293,6 +295,8 @@ def _trade_row(pos, exit_ts, exit_px, bars_held, net, reason, reason_text, sell_
         "reason_text": reason_text,
         "slippage": pos["qty"] * (pos["entry_px"] - pos["entry_raw"])
                     + pos["qty"] * (sell_px_raw - exit_px),
+        # 这个仓位是几笔买进来的（开仓 + 加仓）：账本按笔写，不然唯一键会撞车
+        "legs": list(pos.get("legs") or []),
         "upper": pos.get("upper"), "atr": pos.get("atr"),
     }
 
@@ -417,6 +421,10 @@ class PortfolioPipeline:
             implied = (px * (eq * pol["risk"]) / want) if want > 0 else 0.0
             note = ("没给止损线：按单仓上限的一半下单（最多 %.0f 元，"
                     "止损自动放在 −%.1f%%）" % (cap, implied / px * 100 if px else 0.0))
+            # 关键一步：把反推出来的距离**真的换成** stop_dist。
+            # 只算出来不赋值的话，返回的仍是"没给（0）"或者那个荒谬的大数，
+            # 止损就变成 px（一开就止损）或者负数（账面风险 99% 净值）。
+            stop_dist = implied
         else:
             risk_amt = eq * pol["risk"]
             want = risk_amt * px / stop_dist          # 名义额 = 风险额 ÷ 止损距离占比
@@ -457,7 +465,11 @@ class PortfolioPipeline:
                 text = PIPELINE_BLOCK_TEXT["too_small"].format(
                     x=spend, y=pol["min_order"] * 100)
             return 0.0, note, text, stop_dist
-        return spend, note, None, (stop_dist if stop_dist > 0 else implied)
+        # 走到这里说明 stop_dist 是合法距离（0 < stop_dist < px）；
+        # "没给/给了个荒谬距离"那两种都在上面用 implied 换掉了 ——
+        # 曾经这里写 stop_dist if stop_dist > 0 else implied，
+        # 于是 stop_distance=1000、价 100 时把 1000 当距离带出去，止损变 -899.98。
+        return spend, note, None, stop_dist
 
     def _plan_add(self, sym, d, px_now):
         """能不能给这个仓位加仓。只回答规则，不管钱（钱还是 _plan_spend 算）。
@@ -538,7 +550,11 @@ class PortfolioPipeline:
                              "entry_i": i, "stop": px - (stop_dist or 0.0),
                              "entry_fee": costs.fee(qty * px), "cash_before": spend,
                              "upper": pb["diag"].get("upper"), "atr": pb["diag"].get("atr"),
-                             "signal_id": pb.get("signal_id")}
+                             "signal_id": pb.get("signal_id"),
+                             # 账本要按"每一笔买入"记账：加仓是另一笔成交，
+                             # 把它并进一条聚合行会让 fills 的唯一键撞车（ZCode 实测 P0）
+                             "legs": [{"ts": b["ts"], "px": px, "qty": qty,
+                                       "fee": costs.fee(qty * px), "add": False}]}
             self.entries.append({"ts": b["ts"], "symbol": sym, "px": px, "qty": qty,
                                  "notional": qty * px, "fee": self.pos[sym]["entry_fee"],
                                  "stop": self.pos[sym]["stop"],
@@ -548,7 +564,9 @@ class PortfolioPipeline:
                                  "signal_upper": pb.get("signal_upper"),
                                  # sizing_note / risk_amount：页面上写"这笔最多亏 X 元"
                                  "sizing_note": note,
-                                 "risk_amount": qty * (px - self.pos[sym]["stop"])})
+                                 "risk_amount": max(0.0, qty * (px - self.pos[sym]["stop"])),
+                                 "locked_profit": max(
+                                     0.0, qty * (self.pos[sym]["stop"] - px))})
 
         # 1.5) 执行上一拍排下的加仓单（同样本拍开盘成交）
         for sym in list(self.pending_add):
@@ -590,6 +608,8 @@ class PortfolioPipeline:
             p["entry_fee"] += fee
             p["cash_before"] += spend
             p["adds"] = int(p.get("adds") or 0) + 1
+            p.setdefault("legs", []).append({"ts": b["ts"], "px": px, "qty": qty,
+                                             "fee": fee, "add": True})
             self.cash -= spend
             self._last_expo += spend
             # 加仓也要能把止损提到"加完仍然赚"的位置：止损价不动，
@@ -608,7 +628,9 @@ class PortfolioPipeline:
                                  "signal_id": pa.get("signal_id"),
                                  "signal_ts": pa.get("signal_ts"),
                                  "sizing_note": note,
-                                 "risk_amount": p["qty"] * (p["entry_px"] - p["stop"])})
+                                 "risk_amount": max(0.0, p["qty"] * (p["entry_px"] - p["stop"])),
+                                 "locked_profit": max(
+                                     0.0, p["qty"] * (p["stop"] - p["entry_px"]))})
 
         # 2) 盘中止损：每个持仓各自查
         for sym in list(self.pos):
@@ -665,6 +687,12 @@ class PortfolioPipeline:
                     add_text = ("这一版只有按风险定仓（sizing=risk）才加仓；"
                                 "现在用的是 %s，不拆新仓的钱" % self.sizing)
                 ok = False          # 加了仓就不去排"新开仓"的单
+            elif d.add and held and d.exit:
+                # 一条里既说加又说出：卖出照常排（出场的优先级更高），加仓不执行。
+                # 不给它混进 already_in_position —— 那是在说"你已经有了"，说的不是这件事。
+                ok = False
+                block_code = "add_rejected"
+                block_text = ("同一条里既说加仓又说出：先按出场处理，这次不加仓")
             elif d.add and not held:
                 # 空仓说"加"没有对象：说清原因，别让它悄悄变成开新仓
                 ok = False
@@ -676,6 +704,9 @@ class PortfolioPipeline:
                                    gap_pct=d.diag.get("gap_pct"), reason=d.reason,
                                    add=bool(d.add and held), state="new")
                 ev["signals"].append(sig)
+                if not addable and not block_code:
+                    block_code = "add_rejected"
+                    block_text = add_text or "这次不加仓"
                 if addable:
                     # 加仓单排进下一拍开盘；信号同样落库（成交后由 fills 标 filled）
                     self.pending_add[s] = {"stop_distance": d.stop_distance, "diag": d.diag,
@@ -764,7 +795,11 @@ class PortfolioPipeline:
         for row, p in zip(open_positions, self.pos.values()):
             # 加过几次、加权成本、这笔"现在最多还亏多少"：页面与账本都用得到
             row["adds"] = int(p.get("adds") or 0)
-            row["risk_amount"] = p["qty"] * (p["entry_px"] - p["stop"])
+            # 止损抬到成本之上时 qty*(成本−止损) 是负数 —— 那不是"最多亏 -291 元"，
+            # 而是"止损打掉反而锁定盈利"。风险额只认 ≥0，锁盈另外给一个数。
+            row["risk_amount"] = max(0.0, p["qty"] * (p["entry_px"] - p["stop"]))
+            row["locked_profit"] = max(0.0, p["qty"] * (p["stop"] - p["entry_px"]))
+            row["legs"] = list(p.get("legs") or [])
         open_at_end = False
         if self.pos:
             last_ts = max(self.bars[s][-1]["ts"] for s in self.pos)

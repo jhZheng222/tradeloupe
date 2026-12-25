@@ -363,10 +363,13 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
         row["adds"] = int(p_.get("adds") or 0)
     for row in open_rows:                      # 权重得等总市值算完才知道
         row["weight_pct"] = (row["market_value"] / positions_value) if positions_value else 0.0
-        # "这笔最多还亏多少"：止损打到时的亏损（止损在成本之上就是负数=已经锁定利润）
-        row["risk_amount"] = round(row.get("qty") * (row.get("cost") / row.get("qty")
-                                                     - row.get("stop"))
-                                   if row.get("qty") else 0.0, 2)
+        # "这笔最多还亏多少"：止损打到时的亏损。止损被抬到成本之上时这个式子是负数，
+        # 那不是"最多亏 -291 元"（页面会照直印出来），而是"止损打掉反而锁住了盈利"：
+        # 风险额只认 ≥0，锁住的利润单独给一个数，页面按它换话术。
+        risk = (row.get("qty") * (row.get("cost") / row.get("qty") - row.get("stop"))
+                if row.get("qty") else 0.0)
+        row["risk_amount"] = round(max(0.0, risk), 2)
+        row["locked_profit"] = round(max(0.0, -risk), 2)
     unreal_pct = (unrealized_pnl / positions_cost) if positions_cost else 0.0
     cash_now = last.get("cash") or 0.0
     # 净值（此刻）= 现金 + 持仓按最新收盘估值。和 final 差的就是"真卖掉才付"的
