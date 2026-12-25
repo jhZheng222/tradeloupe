@@ -27,6 +27,7 @@ pipeline 每一拍都会把历史从头重算一遍（见 docs/流程设计-v2�
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shlex
@@ -37,6 +38,14 @@ import threading
 import time
 
 from . import context
+
+
+def _bar_text(ms):
+    """毫秒时间戳 → “2026-12-25 20:00”（本地时区）。只为把话说清楚，不参与任何判断。"""
+    try:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(int(ms) / 1000.0))
+    except (TypeError, ValueError, OverflowError):
+        return str(ms)
 from . import costs, indicators
 from .strategies.base import Decision, Strategy
 
@@ -456,7 +465,8 @@ class Brain:
     def __init__(self, mode="cmd", cmd=None, timeout_ms=DEFAULT_TIMEOUT_MS,
                  name=None, log_path=None, store=None, run_id_fn=None,
                  watchlist_fn=None, stop_event=None, extra_env=None, fp_suffix=None,
-                 raw_path=None, prompt_source=None, dryrun_path=None):
+                 raw_path=None, prompt_source=None, dryrun_path=None,
+                 prompt_source_fn=None, latest_bar_fn=None):
         self.mode = mode
         self.cmd = cmd
         # 只给这个子进程的环境变量（LLM 的 key / base_url / model 从这里进去）。
@@ -470,8 +480,10 @@ class Brain:
         # 每次真问一次的原始往返（0600、约 200 行轮转、不进 SQLite）。
         # 页面「这一拍」的回答原文从这里取 —— push 模式原来恒为空就是因为没有这一层。
         self.raw_path = raw_path
-        # prompt 是人写的还是默认的：只记来源，绝不记 prompt 原文
+        # prompt 是人写的还是默认的：只记来源，绝不记 prompt 原文。
+        # 优先级：现读文件的 prompt_source_fn（用户刚改过就算 custom）> 启动时的快照 > default
         self.prompt_source = prompt_source
+        self.prompt_source_fn = prompt_source_fn
         self.store = store                 # 判断落库（SQLite）
         self.run_id_fn = run_id_fn         # 写进哪一本账
         # 此刻的扫描清单。POST 到达时按它重校验 —— 建请求时的那份可能已经变了。
@@ -487,6 +499,8 @@ class Brain:
         # 否则"改完提示词再问"跟原来那一拍比的不是同一个东西，等于白问。
         self._last_context = None
         self._last_positions = None
+        # 最新一根 K 线的时间（拍的边界）。试问只认"当下这一拍"，历史拍不给试问。
+        self.latest_bar_fn = latest_bar_fn
         # 试问流水（data/brain_dryrun.jsonl，0600、200 行轮转）；不进库、不占 run_id
         self.dryrun_path = dryrun_path
         self._source_hint = "live"   # live / replay：只决定原始往返日志怎么标来源
@@ -861,7 +875,8 @@ class Brain:
         """
         self.calls += 1
         self._last_context = context
-        self._last_positions = positions or {}
+        # 深拷贝：仓位是按拍算出来的临时字典，别让后面改账本时连带改掉"这一拍问的是什么"
+        self._last_positions = copy.deepcopy(positions or {})
         if self.mode == "push":
             res = self._ask_push(context, positions)   # 校验/落库在 submit 里做完了
             res.setdefault("request_id", context["request_id"])
@@ -910,6 +925,18 @@ class Brain:
         self._append_raw(res, context, source=getattr(self, "_source_hint", "live"))
         return res
 
+    def _prompt_source_now(self):
+        """这一笔流水该标的提示词来源：能现读就现读，读不出来退回启动时的快照。"""
+        fn = getattr(self, "prompt_source_fn", None)
+        if callable(fn):
+            try:
+                got = fn()
+                if got in ("default", "custom"):
+                    return got
+            except Exception:       # 读文件失败不该影响判断，退回快照
+                pass
+        return self.prompt_source or "default"
+
     # ---------- 试问一拍（dry-run） ----------
 
     @staticmethod
@@ -939,6 +966,21 @@ class Brain:
             return 409, {"ok": False,
                          "error": "这一拍还没问过大脑，没有可以复用的问题",
                          "hint": "等这一根 K 线跑完一拍（收盘后会自己问一次）再点"}
+        # 只拿当下这一拍问：库里存的上一拍上下文如果已经过期，试问出来的答案
+        # 回答的不是"现在"，容易误导 —— 摆明拒绝，别拿历史问题冒充此刻。
+        want = None
+        fn = getattr(self, "latest_bar_fn", None)
+        if callable(fn):
+            try:
+                want = fn()
+            except Exception:            # 拿不到就当没有这层检查
+                want = None
+        got = ctx.get("as_of")
+        if want is not None and got is not None and got != want:
+            return 409, {"ok": False,
+                         "error": "手上这份问题已经过期（问的是 %s 那一拍，现在最新是 %s）"
+                                  % (_bar_text(got), _bar_text(want)),
+                         "hint": "试问只问当下这一拍：等这根 K 线收盘、系统重新问过一次再来"}
         from . import cycle as cycle_mod          # 局部导入：cycle 也会 import 本模块的常量
         try:
             asked = json.loads(json.dumps(ctx, ensure_ascii=False))
@@ -977,7 +1019,7 @@ class Brain:
                             "reason": (getattr(d, "reason", "") or "")[:200]}
                            for sym, d in sorted(decisions.items())],
                 "rejects": rejects,
-                "prompt_source": self.prompt_source or "default",
+                "prompt_source": self._prompt_source_now(),
                 "req_symbols": len(asked.get("symbols") or []),
                 "req_bytes": asked.get("ctx_bytes"),
                 "req_chars": len(json.dumps(asked, ensure_ascii=False))}
@@ -1043,7 +1085,7 @@ class Brain:
                     "chars": res.get("req_chars"),
                     "context_version": context.get("context_version"),
                     "intervals": list(context.get("context_tfs") or []),
-                    "prompt_source": self.prompt_source or "default",
+                    "prompt_source": self._prompt_source_now(),
                 },
                 "answer_raw": answer[:cycle_mod.ANSWER_MAX],
                 "answer_truncated": len(answer) > cycle_mod.ANSWER_MAX,

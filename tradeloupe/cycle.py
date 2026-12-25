@@ -251,6 +251,8 @@ def build_entry(bar_ts, cycle, at, new_bars, brain_block, decisions, executed,
                         "as_of": req.get("as_of")},
             "answer": (brain_block.get("answer") or "")[:ANSWER_MAX] or None,
             "answer_truncated": bool(brain_block.get("answer_truncated")),
+            # 判断是"启动前问过、现在从库里沿用"的：展示口径要靠它说一句实话
+            "decisions_from_db": bool(brain_block.get("decisions_from_db")),
         }
         # 请求的 as_of 跟这一拍对不上 = 这份上下文不是给这一拍问的。
         # 那种时候宁可说"没问过"，也不能把上一拍的判断挂到这一拍上。
@@ -318,9 +320,17 @@ def cycle_view(book, bar_ts=None, symbol=None, raw_path=None):
             # （以前 ts == 最新根一律写 live，重启那一次会被当成"今晚这一拍真问过"。）
             if rc.get("source"):
                 b["answer_call"] = rc.get("source")
+        reused = bool(b.get("decisions_from_db"))
         if not b.get("asked_this_beat"):
-            out.setdefault("notes", []).append(
-                "这一拍没问大脑（请求号属于另一拍），下面各标的的判断不是这一拍问出来的")
+            if reused:
+                # 同一根 4h 内重启过：这一拍不重问（对），判断直接沿用库里的。
+                # 以前这里写"没问大脑 / 回放 / 没记录原文"，读起来像"这一拍没判断"。
+                out.setdefault("notes", []).append(
+                    "这一拍用的是启动前已问过的判断（来自库里 brain_decisions）"
+                    "：这次进程没再问一遍，所以没有新的回答原文")
+            else:
+                out.setdefault("notes", []).append(
+                    "这一拍没问大脑（请求号属于另一拍），下面各标的的判断不是这一拍问出来的")
             if not b.get("asked_this_beat"):
                 # 原文是有，但不是给这一拍问的：连"取自哪里/截没截断"一起清掉，
                 # 否则页面会同时写"这一拍没问大脑"和"答案取自 brain_raw.jsonl"。
@@ -331,14 +341,14 @@ def cycle_view(book, bar_ts=None, symbol=None, raw_path=None):
                 b.pop("answer_call", None)
         if b.get("state") == "superseded":
             out.setdefault("notes", []).append("这一拍被下一拍顶掉了：没等到回答，按不动手处理")
-        if b.get("state") == "replay":
+        if b.get("state") == "replay" and not reused:
             out.setdefault("notes", []).append("这一拍是回放/预热问的，不是实时心跳")
         # 启动补问：只有"这一拍真问过"时才提 —— 否则同时说"没问大脑"和
         # "这一拍的回答是补问的"是自相矛盾（第 4 段那些判断根本不是这拍的）。
         if b.get("answer_call") == "warmup" and b.get("asked_this_beat"):
             out.setdefault("notes", []).append(
                 "这一拍的回答是启动时补问的（不是心跳那一拍问的），原始往返里标 warmup")
-        if not b.get("answer"):
+        if not b.get("answer") and not reused:
             out.setdefault("notes", []).append(MISSING_DOC)
 
     syms = out.get("symbols") or {}

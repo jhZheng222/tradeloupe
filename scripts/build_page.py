@@ -140,17 +140,34 @@ def html_with(template, blob):
     return template.replace("__DATA_JSON__", blob)
 
 
+def _with_note(template, payload, notes):
+    """把"让了什么"写进 payload 再渲染 —— 说明必须和最终那份 HTML 一起生出来。
+
+    以前是先渲染、再往 payload 补 note，结果 demo.json 有说明、index.html 里没有。
+    """
+    off = payload.setdefault("meta", {}).setdefault("offline", {})
+    off["note"] = "；".join(notes) if notes else None
+    html, _ = render(template, payload)
+    return html
+
+
 def fit(template, payload):
-    """装到 ≤ 500 KB：先砍老拍的原文，再细画曲线。返回 (html, payload, 说明)。"""
+    """装到 ≤ 500 KB：先砍老拍的原文，再细画曲线。返回 (html, payload, 说明)。
+
+    每一档都从**原始 payload** 重新退让一次（不是在上一次的结果上再砍），
+    所以说明里写的"每 N 点取一"就是最终真实的采样间隔。
+    """
     payload = copy.deepcopy(payload)
     notes = []
-    html, _ = render(template, payload)
+    html = _with_note(template, payload, notes)
     if len(html.encode("utf-8")) <= MAX_BYTES:
         return html, payload, notes
 
-    beats = payload.get("beats") or []
+    base = copy.deepcopy(payload)
     trimmed = 0
-    for item in beats[1:]:                    # 只保最新一拍带原文
+    for i, item in enumerate(payload.get("beats") or []):
+        if i == 0:
+            continue                          # 最新一拍留着原文
         if item.pop("answer", None) is not None:
             item["answer_dropped"] = "为了把快照压到 500 KB 以内，这一拍的原文没装"
             item.pop("rejects", None)
@@ -160,18 +177,23 @@ def fit(template, payload):
         # 页面会说"最新 N 拍带原文"，那个 N 必须跟着实际剩下的一致
         meta = (payload.get("meta") or {}).get("offline")
         if isinstance(meta, dict):
-            meta["beats_full"] = sum(1 for it in beats if it.get("answer") is not None)
-        html, _ = render(template, payload)
+            meta["beats_full"] = sum(1 for it in payload.get("beats") or []
+                                     if it.get("answer") is not None)
+        html = _with_note(template, payload, notes)
         if len(html.encode("utf-8")) <= MAX_BYTES:
             return html, payload, notes
+        base = copy.deepcopy(payload)         # 再往下细画曲线时，从"已砍原文"的这版起
 
     for factor in SHRINK_STEPS:
-        shrink(payload, factor)
-        notes.append("图表曲线按每 %d 点取一（点都是真的，只是画得细）" % factor)
-        html, _ = render(template, payload)
+        cand = copy.deepcopy(base)
+        shrink(cand, factor)
+        trial = notes + ["图表曲线按每 %d 点取一（点都是真的，只是画得细）" % factor]
+        html = _with_note(template, cand, trial)
         if len(html.encode("utf-8")) <= MAX_BYTES:
-            return html, payload, notes
-    return html, payload, notes
+            return html, cand, trial
+    cand = copy.deepcopy(base)             # 保险：SHRINK_STEPS 为空时也有返回
+    # 全都压不下去：返回最后一档 + 全部说明，由 main 决定"不落盘"
+    return html, cand, trial
 
 
 def main():
@@ -217,16 +239,24 @@ def main():
     with open(TEMPLATE, encoding="utf-8") as fh:
         template = fh.read()
     html, payload, notes = fit(template, payload)
-    # 让了什么必须落在最终这份 payload 上（fit 里是深拷贝，改原 dict 不会传回来）
-    off = payload.setdefault("meta", {}).setdefault("offline", {})
-    off["note"] = "；".join(notes) if notes else None
     size = len(html.encode("utf-8"))
+    if size > MAX_BYTES:
+        # 先验后写：压不下去就一个字节都不落盘，别把上一版好快照换成超限的那份
+        print("  ！还是超过 %d KB：这份快照不该发出去（没有写文件）"
+              % (MAX_BYTES // 1024))
+        print("     减 --beats 或裁曲线后再跑")
+        return 1
+
+    def _atomic_write(path, text):
+        """临时文件写完再 os.replace：中途失败也不会留下半个文件。"""
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
 
     os.makedirs(os.path.dirname(os.path.abspath(args.out_json)), exist_ok=True)
-    with open(args.out_json, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, ensure_ascii=False)
-    with open(args.out_html, "w", encoding="utf-8") as fh:
-        fh.write(html)
+    _atomic_write(args.out_json, json.dumps(payload, ensure_ascii=False))
+    _atomic_write(args.out_html, html)
 
     print("策略 %s｜demo.json %.0f KB｜index.html %.0f KB（上限 %d KB）"
           % (payload["meta"]["slug"], os.path.getsize(args.out_json) / 1024.0,
@@ -235,10 +265,6 @@ def main():
     print("  离线拍：%d 条（带原文 %d 条）%s"
           % (off.get("beats", 0), off.get("beats_full", 0),
              ("｜" + off["note"]) if off.get("note") else ""))
-    if size > MAX_BYTES:
-        print("  ！还是超过 %d KB：这份快照不该发出去，减少 --beats 或裁曲线"
-              % (MAX_BYTES // 1024))
-        return 1
     for sym, s in payload["symbols"].items():
         m = s["metrics"]
         print("  %s: 收益 %+.2f%% 交易 %d" % (sym, m["total_return"] * 100, m["trades"]))

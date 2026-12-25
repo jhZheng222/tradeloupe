@@ -155,7 +155,11 @@ class Runner:
                 watchlist_fn=lambda: list(self.watchlist),
                 stop_event=self._brain_stop,
                 # LLM 的 key/base_url/model 只给这个子进程（见 settings.llm_env）
-                extra_env=brain_env, fp_suffix=brain_fp)
+                extra_env=brain_env, fp_suffix=brain_fp,
+                # 提示词来源现读文件：用户刚在页面里改成自定义，下一笔流水就标 custom
+                prompt_source_fn=settings.prompt_source,
+                # 试问只认当下这一拍：拿最新一根 K 线的时间做"是否过期"的判据
+                latest_bar_fn=self._last_bar_ts)
             self.brain_session = brain.BrainSession(self.brain)
             brain.install(self.brain_session)
             self.strategy = "brain"
@@ -640,12 +644,33 @@ class Runner:
                  "open_risk_cap": acct.get("open_risk_cap"),
                  # 第 5 段"上限是怎么算的"要念这句；以前只有 light_view 带，实时 /api/cycle 缺
                  "open_risk_cap_note": acct.get("open_risk_cap_note")}
+        brain_block = self.brain_block()
+        # 这一拍的判断是不是"启动前就问过、现在从库里接着用"的？同一根 4h 内重启时
+        # 不会重问（对），但面板上会写"没问大脑/回放/没记录原文"，读起来像"这一拍没判断"。
+        # 标出来，让下面能说一句实话。
+        brain_block["decisions_from_db"] = self._beat_decisions_from_db(bar_ts)
         entry = cycle_mod.build_entry(
             bar_ts, self.cycles, now_ms(), inserted,
-            self.brain_block(), defs, executed, money)
+            brain_block, defs, executed, money)
         with self._lock:
             self._cycle_book.put(entry)
         return entry
+
+    def _beat_decisions_from_db(self, bar_ts):
+        """这一拍的判断是否已经在库里（= 启动前问过，重启后沿用）。"""
+        if self.brain_session is None or bar_ts is None:
+            return False
+        try:
+            rows = self.store.brain_decisions(self._config_run_id())
+        except Exception:              # 读不出来的话就当没有，宁可少说一句
+            return False
+        for key in rows or {}:
+            try:
+                if int(key[0]) == int(bar_ts):
+                    return True
+            except (TypeError, ValueError, IndexError):
+                continue
+        return False
 
     def cycle_view(self, bar_ts=None, symbol=None):
         """GET /api/cycle：这一拍的全部标的 + 大脑往返。缺什么说什么。"""

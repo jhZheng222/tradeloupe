@@ -694,9 +694,9 @@ body.can-cfg #brainCfg{display:inline-flex}
 #policyBody .polwarn{display:none;margin:8px 0 0;padding:8px 10px;border-radius:8px;
   background:rgba(240,180,90,.10);border:1px solid rgba(240,180,90,.35);font-size:12px;color:#f0c681}
 #policyBody .polwarn.on{display:block}
-#policyBody .polconfirm{display:none;margin:10px 0 0;padding:10px 12px;border-radius:8px;
+#policyBody .polconfirm,#pickconfirm{display:none;margin:10px 0 0;padding:10px 12px;border-radius:8px;
   background:rgba(120,160,255,.09);border:1px solid rgba(120,160,255,.35);font-size:12.5px}
-#policyBody .polconfirm.on{display:block}
+#policyBody .polconfirm.on,#pickconfirm.on{display:block}
 #policyBody .polhist{width:100%;border-collapse:collapse;font-size:11.5px}
 #policyBody .polhist th,#policyBody .polhist td{padding:5px 6px;text-align:left;
   border-bottom:1px solid rgba(255,255,255,.07);vertical-align:top}
@@ -779,6 +779,7 @@ body.can-cfg #brainCfg{display:inline-flex}
         <span class="note" id="pickmsg" style="margin:0"></span>
       </div>
       <div class="chips" id="pickchips" style="margin-top:6px"></div>
+      <div id="pickconfirm"></div>
       <div class="row" id="pickaddrow" style="margin-top:6px">
         <input class="inp" id="pickinput" placeholder="如 SOLUSDT，回车即加" autocomplete="off" spellcheck="false">
         <button class="btn" id="pickadd">添加</button>
@@ -1256,7 +1257,8 @@ function renderPick(){
       if(i >= 0) next.splice(i, 1); else next.push(sym);
       if(next.length === 0){ setPickMsg("至少要留 1 个标的在扫描", true); return; }
       if(next.length > (p.max || 8)){ setPickMsg("已经到 " + (p.max || 8) + " 个上限了，先移出一个再加", true); return; }
-      submitSymbols(next);
+      // 增/删标的是账本型改动（清单进账本指纹，重启后账户重新起算）——先问一句再动
+      pickAskLedger(i >= 0 ? "remove" : "add", sym, next);
     };
   });
 
@@ -1270,6 +1272,34 @@ async function loadSymbols(){
     SYMS = await getJson('/api/symbols');
     renderPick();
   }catch(e){ /* 后台刚好在重启，下一轮轮询会再试 */ }
+}
+
+/* 增删标的＝账本型改动：清单进账本指纹，重启后就是另一本账。
+   芯片点一下就把钱换一本账，太重了，所以先摆明白再动手；
+   纯改顺序（不增不减）不弹 —— 这一条留给以后有排序界面时用。 */
+function pickLedgerNote(kind, sym, next){
+  const add = (kind === "add");
+  return '<b>确认' + (add ? "加入" : "移出") + ' ' + esc(sym) + ' 吗？</b>' +
+    '<div class="note" style="margin:4px 0 0">改扫描清单是<b>账本型</b>改动：清单记在账本指纹里，' +
+    '重启后开始新的 run_id、账户重新起算（旧账保留）。' +
+    (add ? '新标的会先补一段历史行情，补好才会出现在扫描里。'
+         : '移出只改扫描清单，不会自动平掉它已有的仓位。') + '</div>' +
+    '<div class="note" style="margin:4px 0 0">改完是这 ' + next.length + ' 个：' + esc(next.join(" · ")) + '</div>' +
+    '<div style="margin-top:8px;display:flex;gap:8px">' +
+    '<button class="btn" id="pickDoIt">真的' + (add ? "加" : "移出") + '</button>' +
+    '<button class="btn" id="pickDoCancel">算了</button></div>';
+}
+function pickAskLedger(kind, sym, next){
+  const box = document.getElementById('pickconfirm');
+  if(!box){ submitSymbols(next); return; }          // 拿不到确认区（老页面）就直接提交
+  box.innerHTML = pickLedgerNote(kind, sym, next);
+  box.classList.add('on');
+  const ok = document.getElementById('pickDoIt');
+  const no = document.getElementById('pickDoCancel');
+  const shut = ()=>{ box.classList.remove('on'); box.innerHTML = ''; };
+  if(ok) ok.onclick = ()=>{ shut(); submitSymbols(next); };
+  if(no) no.onclick = ()=>{ shut(); setPickMsg("这次没改扫描清单"); };
+  if(no) no.focus();
 }
 
 async function submitSymbols(list){
@@ -3271,7 +3301,7 @@ function bindPicker(){
     if(wl.length >= (p.max || 8)){ setPickMsg("已经到 " + (p.max || 8) + " 个上限了，先移出一个再加", true); return; }
     wl.push(v);
     input.value = "";
-    submitSymbols(wl);
+    pickAskLedger("add", v, wl);
   };
   add.onclick = go;
   input.onkeydown = e => { if(e.key === "Enter") go(); };
@@ -3303,6 +3333,7 @@ async function boot(){
 /* ================= 大脑设置（页面里配供应商 / 模型 / key，保存后重启生效） ================= */
 /* key 只往本地 /api/settings 送一次，页面不存、不回显；读回来只有"有没有 + 尾号"。 */
 let cfgBusy = false;
+let CFG_PROMPT_DEFAULT = '';   // 内置默认提示词原文：用来判断文本框里的东西是不是"没改过"
 
 function cfgMsg(text, kind){
   const el = document.getElementById('cfgMsg');
@@ -3353,6 +3384,9 @@ function fillCfg(obj){
   }
   if(q('cfgKeyClearRow')) q('cfgKeyClearRow').hidden = !llm.has_key;
   if(q('cfgClearKey')) q('cfgClearKey').checked = false;
+  // 记下"内置默认那一段"：用户只改 base_url 时，框里回填的就是默认全文，
+  // 保存时必须认出来"没改过"，不能把这坨默认文本当真·自定义提交上去。
+  CFG_PROMPT_DEFAULT = b.default_prompt || '';
   if(q('cfgPrompt')) q('cfgPrompt').value = b.prompt || b.default_prompt || '';
   if(q('cfgPromptReset')) q('cfgPromptReset').checked = false;
   if(q('cfgPromptNote')){
@@ -3462,10 +3496,16 @@ async function saveBrainCfg(){
     if(q('cfgClearKey').checked) body.brain.llm.clear_key = true;
     // 提示词：勾了"恢复默认"就交 reset_prompt（服务端写回空 = 用内置那份），
     // 否则交文本框里的原文（留空同样等于用默认）
-    if(q('cfgPromptReset') && q('cfgPromptReset').checked){
+    const box = q('cfgPrompt');
+    const text = box ? (box.value || '') : '';
+    // 勾"恢复默认"、留空、或者框里逐字就是内置默认（回填没动过）→ 都算用默认，
+    // 交 reset_prompt。否则交原文。这样"只改模型/base_url"不会把默认提示词抄成自定义。
+    if((q('cfgPromptReset') && q('cfgPromptReset').checked)
+       || !text.trim()
+       || text.trim() === String(CFG_PROMPT_DEFAULT || '').trim()){
       body.brain.reset_prompt = true;
-    } else if(q('cfgPrompt')){
-      body.brain.prompt = q('cfgPrompt').value || '';
+    } else {
+      body.brain.prompt = text;
     }
   }
   cfgBusy = true;

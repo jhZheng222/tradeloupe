@@ -88,7 +88,25 @@ def _clean_prompt(brain, prev):
     if len(raw) > MAX_PROMPT:
         raise SettingsError("提示词太长了（最多 %d 个字符，现在 %d）"
                             % (MAX_PROMPT, len(raw)))
+    if raw == prompts_mod.DEFAULT_PROMPT.strip():
+        # 和内置默认逐字一样 → 就等于"没改"。否则用户只改 base_url、提示词框里是回填的
+        # 默认全文时，保存一次就变成"你自己写的提示词"，以后默认升级也不跟随了。
+        return ""
     return raw
+
+
+def prompt_source(data=None):
+    """现在用的是自定义提示词还是内置默认（流水/页面都照这一句说）。
+
+    读文件现判，不缓存：用户改完提示词，下一次问大脑就该标成 custom。
+    """
+    if data is None:
+        try:
+            data = load()
+        except (OSError, ValueError, SettingsError):
+            data = {}
+    text = (((data or {}).get("brain") or {}).get("prompt") or "")
+    return "custom" if str(text).strip() else "default"
 
 
 def normalize(raw, previous=None):

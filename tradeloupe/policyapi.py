@@ -15,15 +15,37 @@ import os
 from . import policy as policy_mod
 from . import rules as rules_mod
 
-PROD_DB = os.path.join("data", "tradeloupe.db")
+# 生产库的判定**必须锚在仓库根**上：以前写的是相对路径 "data/tradeloupe.db"，
+# 从别的目录启动（`python3 /Users/.../run.py`、`.command` 没 cd）时 abspath 会跟着 cwd
+# 变成 "<cwd>/data/tradeloupe.db"，于是真生产库被判成"不是生产库"，
+# 页面一保存参数就会在生产库建表 —— 直接破掉"12-31 前生产库不动 schema"。
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROD_DB = os.path.join(ROOT, "data", "tradeloupe.db")
 PROD_HINT = "12-31 前只有副本库（/tmp）留痕；生产库保存只改文件，不留痕"
+
+
+def _same_file(a, b):
+    """两条路径是不是同一个文件：先 realpath（防 symlink / `..`），再 abspath 兜底。"""
+    try:
+        return os.path.realpath(a) == os.path.realpath(b)
+    except (OSError, ValueError):
+        return os.path.abspath(a) == os.path.abspath(b)
 
 
 def history_allowed(db_path):
     """12-31 前：只有非生产库才建 settings_history 表。"""
     if not db_path:
         return False
-    return os.path.abspath(db_path) != os.path.abspath(PROD_DB)
+    if _same_file(db_path, PROD_DB):
+        return False
+    # 同一个文件名也算生产库（有人把 --db 写成别的相对路径指到同一处）
+    try:
+        if os.path.exists(db_path) and os.path.exists(PROD_DB):
+            if os.stat(db_path).st_ino == os.stat(PROD_DB).st_ino:
+                return False
+    except OSError:
+        pass
+    return True
 
 
 def view(path=None, db_path=None, watchlist_n=None, history_reader=None):
