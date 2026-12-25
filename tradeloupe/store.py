@@ -227,8 +227,21 @@ def ensure_manual_events(conn):
 
 def add_manual_event(conn, run_id, kind, ts, bar_ts, symbol=None, px=None, qty=None,
                      fee=None, basis=None, note=None, actor="local"):
-    """落一条手动动作。返回这一行的 id（重复提交同 (run_id, ts, kind, symbol) 返回原 id）。"""
+    """落一条手动动作。返回这一行的 id。
+
+    幂等有两层：
+    - 通用键 `(run_id, ts, kind, IFNULL(symbol,''))`（唯一索引，同一个时间点不写两条）；
+    - `close` 另按 **`(run_id, bar_ts, symbol)`** 判（leader seq591 小项）：同一拍对同一个标的
+      连点两次，ts 不同但语义是同一笔平仓，必须回那次的结果，不能平两遍。
+    """
     ensure_manual_events(conn)
+    if kind == "close" and symbol:
+        row = conn.execute(
+            "SELECT id FROM manual_events WHERE run_id=? AND kind='close'"
+            " AND bar_ts=? AND symbol=? ORDER BY ts LIMIT 1",
+            (run_id, int(bar_ts), symbol)).fetchone()
+        if row is not None:
+            return row["id"]
     cur = conn.execute(
         "INSERT OR IGNORE INTO manual_events"
         "(run_id, ts, bar_ts, kind, symbol, px, qty, fee, basis, note, actor, created_at)"
@@ -280,6 +293,41 @@ def paused_at(conn, run_id, bar_ts):
         " AND bar_ts < ? ORDER BY ts DESC, id DESC LIMIT 1",
         (run_id, int(bar_ts))).fetchone()
     return bool(row) and row["kind"] == "pause"
+
+
+def manual_closes(conn, run_id):
+    """手动平仓事件，按 `bar_ts` 分组给引擎重放：{bar_ts: {symbol: {"px", "ts", "note"}}}。
+
+    `px` 是点下按钮那一刻冻结的成交价，重放**照抄**（不再叠滑点，leader seq591 第 3 条）。
+    表不存在就回空 —— 老库第一次用之前不该因为"没有这张表"就报错。
+    """
+    if not has_table(conn, "manual_events"):
+        return {}
+    out = {}
+    for row in conn.execute(
+            "SELECT bar_ts, symbol, px, ts, note FROM manual_events"
+            " WHERE run_id = ? AND kind = 'close' AND symbol IS NOT NULL"
+            " ORDER BY ts, id", (run_id,)):
+        bar_ts = row["bar_ts"]
+        if bar_ts is None or row["px"] is None:
+            continue
+        out.setdefault(bar_ts, {})[row["symbol"]] = {
+            "px": float(row["px"]), "ts": row["ts"], "note": row["note"]}
+    return out
+
+
+def manual_close_result(conn, run_id, bar_ts, symbol):
+    """同一 (run_id, bar_ts, symbol) 已经平过 → 回那次的结果（幂等，leader seq591 小项）。"""
+    if not has_table(conn, "manual_events"):
+        return None
+    row = conn.execute(
+        "SELECT ts, px, qty, fee, note FROM manual_events"
+        " WHERE run_id = ? AND kind = 'close' AND bar_ts = ? AND symbol = ?"
+        " ORDER BY ts LIMIT 1", (run_id, bar_ts, symbol)).fetchone()
+    if row is None:
+        return None
+    return {"ts": row["ts"], "px": row["px"], "qty": row["qty"],
+            "fee": row["fee"], "note": row["note"]}
 
 
 def manual_gate(conn, run_id):
@@ -939,6 +987,14 @@ class Store:
     def manual_gate(self, run_id):
         with self.lock:
             return manual_gate(self.conn, run_id)
+
+    def manual_closes(self, run_id):
+        with self.lock:
+            return manual_closes(self.conn, run_id)
+
+    def manual_close_result(self, run_id, bar_ts, symbol):
+        with self.lock:
+            return manual_close_result(self.conn, run_id, bar_ts, symbol)
 
     def close(self):
         try:

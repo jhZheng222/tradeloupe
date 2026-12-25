@@ -407,7 +407,8 @@ def eval_rows(acc, open_rows):
 
 
 def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_000.0,
-                  sizing=None, order=None, ledger=None, policy=None, paused_at=None):
+                  sizing=None, order=None, ledger=None, policy=None, paused_at=None,
+                  manual_close_at=None):
     """账户级：一个账户、一笔现金、多标的共享。这是页面默认要展示的那本账。
 
     与 build_symbol 的关系：账户是"我到底赚了多少"，标的是"钱是从哪来的"。
@@ -419,7 +420,8 @@ def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_0
         return None
     res = engine.run_portfolio(bars, lambda: strategies.load(strategy_name),
                                initial=initial, order=order, sizing=sizing,
-                               policy=policy, paused_at=paused_at)
+                               policy=policy, paused_at=paused_at,
+                               manual_close_at=manual_close_at)
     m = engine.portfolio_metrics(res, bars)
     acc = res["account"]
     eq = _downsample([[p["ts"], p["equity"]] for p in acc["equity"]])
@@ -604,7 +606,8 @@ def jsonable(obj):
 def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
                   window=None, generated_at=None, initial=10_000.0, live=None,
                   books=None, regime_symbol="BTCUSDT", sizing=None,
-                  with_account=True, ledger=None, policy=None, paused_at=None):
+                  with_account=True, ledger=None, policy=None, paused_at=None,
+                  manual_close_at=None):
     strat = strategies.load(strategy_name)
     # 定仓口径必须从 policy 里捞出来，不能等调用方传：
     # run.py 只传 policy（sizing 写在 policy 里），漏传就成了 None → screen() 按 equal 判，
@@ -626,7 +629,8 @@ def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
                                 policy=policy,
                                 # v1.20：暂停只作用于账户那本；单标的明细是"各 10,000 的
                                 # 平行宇宙"，不受手动开关影响（它本来就不代表能花的钱）。
-                                paused_at=paused_at)
+                                paused_at=paused_at,
+                                manual_close_at=manual_close_at)
             if one:
                 accounts[name] = one
     runs = {}

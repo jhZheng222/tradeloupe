@@ -712,6 +712,21 @@ class Runner:
 
         return _paused
 
+    def _manual_close_at_fn(self, run_id):
+        """把手动平仓事件变成 pipeline 用的 `manual_close_at(bar_ts)`。
+
+        只读一次库、闭包拿着字典 —— 重算时每次都要用同一份"冻结价"，
+        不能一边重放一边再问行情（那样同一个动作每次重算卖价都不一样）。
+        """
+        closes = self.store.manual_closes(run_id)
+        if not closes:
+            return None
+
+        def _closes(bar_ts):
+            return closes.get(bar_ts) or {}
+
+        return _closes
+
     def manual_view(self):
         """GET /api/manual：现在是不是暂停、从哪条事件起、最近手动动作。"""
         st = self.store.manual_state(self._config_run_id())
@@ -733,9 +748,10 @@ class Runner:
         if self.offline:
             return 409, {"ok": False, "error": "离线快照不能下单",
                          "hint": "这是离线页，什么都不会落到账本上"}
-        if action in ("close", "preview"):
-            return 501, {"ok": False, "error": "手动平仓还没上线",
-                         "hint": "v1.20b 接上；现在先用「暂停交易」把自动买卖停住"}
+        if action == "preview":
+            return self._manual_close_plan(body)
+        if action == "close":
+            return self._manual_close_do(body)
         run_id = self._config_run_id()
         want_pause = action == "pause"
         before = self.store.manual_state(run_id)
@@ -760,6 +776,135 @@ class Runner:
                      "bar_ts": bar_ts,
                      "note": ("进程还在跑，只是不再自动买卖" if want_pause
                               else "下一根收盘起照常自动买卖")}
+
+    # ---- 手动平仓（v1.20b）----------------------------------------------
+    def _manual_price(self, symbol):
+        """手动平仓用的价：优先实时中间价，没有就退回最新收盘价并**注明**。
+
+        页面/接口都要把"这个价是哪来的"说清楚：实时价和 4h 前的收盘价差很多，
+        不注明就是在拿一个旧价格替用户做决定（见 docs/v1.20 §7.3）。
+        """
+        items = {}
+        try:
+            items = (self.quotes.snapshot() or {}).get("items") or {}
+        except Exception:                    # 行情还没起 / 快照坏了：退回收盘价，不报错
+            items = {}
+        q = items.get(symbol) or {}
+        px, age = q.get("mid"), q.get("age_s")
+        stale_s = q.get("stale_s") or 20.0
+        if px and age is not None and age <= stale_s:
+            return float(px), "realtime", age
+        bars = self.store.bars(symbol) or []
+        if bars:
+            return float(bars[-1]["close"]), "close", None
+        return None, None, None
+
+    def _manual_close_plan(self, body):
+        """算"如果现在平，大概卖多少、扣多少费、到手多少"，**什么都不写**。
+
+        单独一个 /api/trade/preview（已拍第 4 条）：页面二次确认弹窗上的数字必须来自
+        同一次服务端计算，不能让前端自己乘一遍 —— 页面不算账是三条铁律之一。
+        """
+        symbol = ((body or {}).get("symbol") or "").strip().upper()
+        if not symbol:
+            return 400, {"ok": False, "error": "没说平哪个标的",
+                         "hint": "body 里要有 {\"symbol\": \"BTCUSDT\"}"}
+        acct = self._account() or {}
+        held = {p.get("symbol"): p for p in (acct.get("open_positions") or [])}
+        p = held.get(symbol)
+        if not p:
+            return 409, {"ok": False, "error": "现在没有 %s 的仓位" % symbol,
+                         "hint": "只有真有仓位的标的才能手动平仓",
+                         "positions": sorted(k for k in held if k)}
+        px, source, age = self._manual_price(symbol)
+        if not px:
+            return 503, {"ok": False, "error": "拿不到 %s 的价格" % symbol,
+                         "hint": "行情还没到位（也没收盘价可退），等下一拍再试"}
+        qty = float(p.get("qty") or 0.0)
+        gross = qty * px
+        fee = costs.fee(gross)
+        net = gross - fee
+        cost = p.get("cost")
+        if cost is None:
+            cost = float(p.get("entry_px") or 0.0) * qty + float(p.get("entry_fee") or 0.0)
+        return 200, {
+            "ok": True, "preview": True, "symbol": symbol,
+            "px": px, "px_source": source, "px_age_s": age,
+            "qty": qty, "gross": gross, "fee": fee, "net": net,
+            "pnl": net - float(cost), "cost": float(cost),
+            "entry_px": p.get("entry_px"), "entry_ts": p.get("entry_ts"),
+            # 持有几拍：账户快照里这份叫 bars_held（"bars" 是另一个字段名，别再猜错一次）
+            "bars": (p.get("bars_held") if p.get("bars_held") is not None else p.get("bars")),
+            "fee_note": "手续费 %.2f%% / 边，来源 tradeloupe/costs.py" % (
+                costs.FEE_RATE * 100.0),
+            "price_note": ("实时中间价" if source == "realtime"
+                           else "没有实时价，退回最新一根收盘价（不是此刻的价）"),
+            "hint": "确认按钮会按这个价成交；成交价会记进账本，之后重算照抄这个价、不再叠滑点",
+        }
+
+    def _manual_close_do(self, body):
+        """真平：落一条 close 事件（冻结价 + 数量 + 费用），然后**同步重算**账户。
+
+        为什么必须重算：账户是"从历史起点重放出来"的，光在库里写一条事件不动内存里的
+        账本，页面还会显示"有仓"，重启后仓位又"复活"。手动平仓改了历史，所以必须重算
+        （pause/resume 不用重算，那是"只影响之后的拍"）。
+        """
+        symbol = ((body or {}).get("symbol") or "").strip().upper()
+        if not symbol:
+            return 400, {"ok": False, "error": "没说平哪个标的",
+                         "hint": "body 里要有 {\"symbol\": \"BTCUSDT\"}"}
+        run_id = self._config_run_id()
+        bar_ts = self._last_bar_ts()
+        if not bar_ts:
+            return 503, {"ok": False, "error": "还没有一根收盘 K 线，没法确定平仓记到哪一拍",
+                         "hint": "等第一根 4h 收盘后再试"}
+        # 幂等：同一 (run, 拍, 标的) 已经平过 → 直接回那次的结果，不重复记账
+        dup = self.store.manual_close_result(run_id, bar_ts, symbol)
+        if dup:
+            # 重放一遍当时那几个数（页面/接口拿到的必须和第一次一致，不能这次有、那次没有）
+            dpx, dqty, dfee = float(dup["px"]), float(dup["qty"] or 0.0), float(dup["fee"] or 0.0)
+            dgross = dqty * dpx
+            dnet = dgross - dfee
+            t = self._manual_trade_in_account(symbol, bar_ts)
+            return 200, {"ok": True, "duplicate": True, "symbol": symbol,
+                         "px": dpx, "qty": dqty, "gross": dgross, "fee": dfee, "net": dnet,
+                         "pnl": (t.get("net") if t else None),
+                         "bars": (t.get("bars") if t else None),
+                         "entry_px": (t.get("entry_px") if t else None),
+                         "bar_ts": bar_ts, "ts": dup["ts"],
+                         "note": "这一拍这个标的已经平过了，这条是当时那次的结果（没有重复记账）"}
+        code, plan = self._manual_close_plan(body)
+        if code != 200:
+            return code, plan
+        ts = now_ms()
+        px, qty, fee = plan["px"], plan["qty"], plan["fee"]
+        note = "手动平仓（%s）" % plan["price_note"]
+        self.store.add_manual_event(run_id, "close", ts, bar_ts, symbol=symbol,
+                                    px=px, qty=qty, fee=fee,
+                                    basis=plan["px_source"], note=note)
+        ok = self.rebuild_state()    # 同步重算：账户是重放出来的，不重算仓位不会消失
+        self._push_event("manual", symbol,
+                         "手动平仓 %s @ %.8g（%s），到手 %.2f" % (symbol, px, note, plan["net"]),
+                         {"symbol": symbol, "px": px, "qty": qty})
+        return 200, {"ok": True, "duplicate": False, "symbol": symbol,
+                     "px": px, "px_source": plan["px_source"], "qty": qty,
+                     "gross": plan["gross"], "fee": fee, "net": plan["net"],
+                     "pnl": plan["pnl"], "bar_ts": bar_ts, "ts": ts,
+                     "rebuilt": bool(ok),
+                     "note": ("已按这个价平仓，费用照扣；这笔记进账本，之后自动交易按冷却 1 拍继续"
+                              if ok else "已落库，但账户重算没完成：页面可能还显示有仓，下一拍会自己算对")}
+
+    def _manual_trade_in_account(self, symbol, bar_ts):
+        """账户里那笔"这一拍、这个标的"的手动平仓（重复点按钮时把当时的盈亏念回去）。"""
+        try:
+            acct = self._account() or {}
+        except Exception:
+            return None
+        for t in (acct.get("recent_trades") or []):   # 注意：acct["trades"] 是条数，不是列表
+            if (t.get("symbol") == symbol and t.get("reason") == "manual_close"
+                    and t.get("exit_ts") == bar_ts):
+                return t
+        return None
 
     def policy_view(self):
         """GET /api/policy：参数现在是什么、只能改成什么、改哪几项会换账本、改过几次。"""
@@ -1121,9 +1266,18 @@ class Runner:
         # 数据没变就不重算。2 策略 × 8 标的要 2.7 秒，而 4h 周期里 240 拍只有 1 拍
         # 真的有新 K 线 —— 其余 239 拍重算出来的东西和上一次逐字节相同。
         # 只更新 live（灯/心跳/最后一根）与 generated_at，其余原样复用。
+        # v1.20b：手动平仓是"事件源"——重算时照抄当初冻结的成交价。
+        # 它**必须进下面的指纹**：不加的话，平完仓数据没变、命中缓存直接返回，
+        # 页面还是"有仓"，用户以为按钮没反应（ZCode 的"事件源要能触发重算"同理）。
+        manual_close_at = self._manual_close_at_fn(self._config_run_id())
+        manual_sig = tuple(sorted(
+            (bar_ts, sym, info.get("px"))
+            for bar_ts, items in (self.store.manual_closes(self._config_run_id()) or {}).items()
+            for sym, info in items.items()))
         sig = (self.strategy, tuple(sorted(self.watchlist)),
                tuple((sym, bars[-1]["ts"], len(bars))
-                     for sym, bars in sorted(bars_by_symbol.items())))
+                     for sym, bars in sorted(bars_by_symbol.items())),
+               manual_sig)
         with self._lock:
             cache = self._payload_cache
         if cache is not None and cache[0] == sig:
@@ -1144,6 +1298,7 @@ class Runner:
         # v1.20：这本账当前"哪些拍暂停"。每次重算都从库里读时间线（几十行，忽略不计），
         # 不缓存 —— 缓存就要处理"刚点了暂停、下一次重算还没读到"的时序问题。
         paused_at = self._paused_at_fn(self._config_run_id())
+
         # 把这一份 bars 绑给大脑，并告诉它"账户现在长什么样"（上一次重算的结果）。
         # 每次重建都要重绑：库里读出来的 bars 是新对象，id() 会变。
         if self.brain_session is not None:
@@ -1170,7 +1325,8 @@ class Runner:
         payload = snapshot.build_payload(bars_by_symbol, self.strategy,
                                          generated_at=now_ms(), live=self.live_block(),
                                          books=BOOKS, ledger=led, policy=self.policy,
-                                         paused_at=paused_at)
+                                         paused_at=paused_at,
+                                         manual_close_at=manual_close_at)
         payload["brain"] = self.brain_block()
         blob = _dump(payload)
         with self._lock:

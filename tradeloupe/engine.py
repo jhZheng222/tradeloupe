@@ -330,7 +330,8 @@ class PortfolioPipeline:
     """
 
     def __init__(self, bars_by_symbol, make_strategy, initial=10_000.0,
-                 order=None, sizing=None, policy=None, paused_at=None):
+                 order=None, sizing=None, policy=None, paused_at=None,
+                 manual_close_at=None):
         # 处理顺序**固定按 symbol 排序**：同一批标的、同样的 K 线，换个传入顺序
         # 不能让账本变样（run_id 里没有顺序，两次不同结果会直接对账不平）。
         # 用户改观察池顺序只该改页面显示，不该改"谁先拿到风险额度"。
@@ -356,6 +357,12 @@ class PortfolioPipeline:
         # v1.20：这一拍是否处于"暂停"（callable(bar_ts) -> bool）。None = 从没暂停过。
         # 暂停 = 不自动买、不自动卖（含止损），扫描/估值/净值照常 —— 见 docs/v1.20。
         self.paused_at = paused_at
+        # v1.20b：用户手动平仓的**已固化成交价**。callable(bar_ts) -> {symbol: {"px":..}}。
+        # 价格是点下按钮那一刻记账的，这里照抄、**不再叠一次滑点**（leader seq591 第 3 条）：
+        # 每次重放都重新加滑点，同一个动作会一次比一次"卖得便宜"，账本对不上。
+        self.manual_close_at = manual_close_at
+        # 手动平仓后的冷却：symbol -> 平仓那一拍的下标。下一拍整拍不自动开仓（已拍：冷却 1 拍）。
+        self._cooldown_from = {}
         self.pending_add = {}                    # 加仓单：下一拍开盘成交
         self.adds_log = []
         self._last_eq = initial                  # 上一次记账时的净值（不含本拍）
@@ -394,6 +401,23 @@ class PortfolioPipeline:
                        reason, reason_text, px_raw)
         self.trades.append(t)
         return t
+
+    def _bar_index_at(self, sym, ts):
+        """该标的最接近 `ts` 的那根 K 线下标（<= ts）。缺这根就往前找最后一根。"""
+        i = self.index[sym].get(ts)
+        if i is not None:
+            return i
+        bars = self.bars[sym]
+        if not bars or bars[0]["ts"] > ts:
+            return None
+        lo, hi = 0, len(bars) - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if bars[mid]["ts"] <= ts:
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo
 
     def _mark_eval(self, sym, outcome, code=None, text=None):
         """补/改这个标的最后一拍的结局（第 4 步排单之后才知道的那些）。"""
@@ -988,6 +1012,14 @@ class PortfolioPipeline:
             if d.diag:
                 self.scanned_ready += 1
             ok, block_code, block_text = screen(d, held, self.sizing)
+            # 手动平仓后冷却 1 拍：平仓发生在上一拍拍尾，**下一个完整拍不自动开新仓**，
+            # 再下一拍恢复（已拍口径）。只拦开仓/加仓，不拦止损与出场 ——
+            # 冷却的是"别马上又买回去"，不是"别保护已有仓位"。
+            _cd = self._cooldown_from.get(s)
+            if _cd is not None and i == _cd + 1 and (d.enter or d.add):
+                ok = False
+                block_code = "manual_cooldown"
+                block_text = PIPELINE_BLOCK_TEXT["manual_cooldown"]
             # 加仓要**显式**说（d.add），不再把"持仓时又喊买"当成加仓：
             # 老口径里持仓时的 enter 只是"我还想买"，同一份判断不能升级后干出不同的事。
             addable = False
@@ -1158,6 +1190,42 @@ class PortfolioPipeline:
                 w["symbol"], "buy", px=w.get("signal_close"), pb=w))
             self.pending_buy[w["symbol"]] = w
 
+        # 4.5) 拍尾：执行用户的手动平仓（v1.20b）
+        # 为什么必须在拍尾：页面看到的持仓是"上一拍 step 全部跑完"的终态。上一拍排的买单
+        # 在本拍拍首成交之后，页面才显示"有仓"，用户此刻点平仓 → 事件挂在**本拍**。
+        # 若在拍首执行，那笔买单还没成交、pipeline 里没有仓位，就变成"点了没反应"（leader seq591）。
+        closes = (self.manual_close_at(ts) if self.manual_close_at else None) or {}
+        for sym in sorted(closes):
+            info = closes[sym] or {}
+            px = info.get("px")
+            if sym not in self.pos or not px:
+                # 事件在库里、账户里却没这个仓：不能静默吞掉，但要留一条可审计的结局
+                blk = {"signal_id": None, "signal_ts": ts, "symbol": sym,
+                       "code": "manual_close_cancel",
+                       "text": PIPELINE_BLOCK_TEXT["manual_close_cancel"]}
+                self.blocks.append(blk)
+                ev["blocks"].append(blk)
+                continue
+            i_sym = self._bar_index_at(sym, ts)
+            if i_sym is None:
+                continue
+            ev["fills"].append(self._close(
+                sym, ts, float(px), i_sym, "manual_close",
+                (info.get("note") or "手动平仓（按你点下那一刻的价格成交）"), float(px)))
+            self._cooldown_from[sym] = i_sym
+            # 同一拍刚排下的单随之作废（否则"你刚平掉，下一拍开盘又替你买回来"）
+            for book, label in ((self.pending_buy, "buy"), (self.pending_add, "add"),
+                                (self.pending_sell, "sell")):
+                if sym in book:
+                    book.pop(sym, None)
+                    blk = {"signal_id": None, "signal_ts": ts, "symbol": sym,
+                           "code": "manual_close_cancel",
+                           "text": PIPELINE_BLOCK_TEXT["manual_close_cancel"]}
+                    self.blocks.append(blk)
+                    ev["blocks"].append(blk)
+            self._mark_eval(sym, "blocked", "manual_close_cancel",
+                            PIPELINE_BLOCK_TEXT["manual_close_cancel"])
+
         # 5) 记一条账户净值（现金 + 全部持仓按本拍收盘估值）
         eq = self.cash
         for sym, p in self.pos.items():
@@ -1283,7 +1351,7 @@ class PortfolioPipeline:
 
 
 def run_portfolio(bars_by_symbol, make_strategy, initial=10_000.0, order=None,
-                  sizing=None, policy=None, paused_at=None):
+                  sizing=None, policy=None, paused_at=None, manual_close_at=None):
     """把历史全部拍喂进 Pipeline —— 回测就是"喂得快一点"，没有第二套撮合。
 
     sizing="equal"：每个仓位固定 initial/标的数（默认）。一个账户同时持有几个币，
@@ -1294,7 +1362,8 @@ def run_portfolio(bars_by_symbol, make_strategy, initial=10_000.0, order=None,
     """
     return PortfolioPipeline(bars_by_symbol, make_strategy, initial=initial,
                              order=order, sizing=sizing, policy=policy,
-                             paused_at=paused_at).run()
+                             paused_at=paused_at,
+                             manual_close_at=manual_close_at).run()
 
 
 def portfolio_metrics(res, bars_by_symbol=None):

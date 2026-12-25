@@ -301,12 +301,17 @@ class RunnerManual(_BrainCase):
         finally:
             r.close()
 
-    def test_close_not_yet(self):
+    def test_close_is_routed_not_404(self):
+        """a 批时 close/preview 回 501「还没上线」；b 批上线后改由 trade_action 处理：
+        路由必须通（不是 404），且空仓要明确说「没有这个仓位」。"""
         r = self._runner()
         try:
             code, obj = r.trade_action({"symbol": "AAAUSDT"}, action="close")
-            self.assertEqual(code, 501)
+            self.assertEqual(code, 409)
             self.assertFalse(obj["ok"])
+            self.assertIn("没有", obj["error"])
+            code, obj = r.trade_action({"symbol": "AAAUSDT"}, action="preview")
+            self.assertEqual(code, 409)
         finally:
             r.close()
 

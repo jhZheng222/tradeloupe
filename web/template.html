@@ -719,6 +719,18 @@ body.is-paused .brand .run-dot{background:#e06a6a;box-shadow:0 0 0 3px rgba(224,
 #manualToast.on{display:block}
 #manualToast.ok{border-color:rgba(110,200,140,.55);color:#c8f0d4}
 #manualToast.err{border-color:rgba(224,90,90,.55);color:#ffd0d0}
+/* v1.20b 手动平仓：持仓行一个按钮 + 一段就地确认（不用弹窗，窄屏也不挤） */
+.btn.closepos{padding:2px 9px;font-size:11.5px;min-height:0;line-height:1.6;white-space:nowrap}
+.btn.closepos[disabled]{opacity:.45;cursor:not-allowed}
+#closeBox{display:none;margin:8px 0 0;padding:10px 12px;border-radius:8px;
+  background:rgba(240,180,90,.09);border:1px solid rgba(240,180,90,.4);font-size:12.5px;color:#f3ddb9}
+#closeBox.on{display:block}
+#closeBox .cmain{font-size:13px;color:#ffe9c7;margin-bottom:4px}
+#closeBox .cgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:6px 14px;margin:6px 0}
+#closeBox .cgrid .k{color:#c9b48c;font-size:11px}
+#closeBox .cgrid .v{font-family:ui-monospace,Menlo,monospace;color:#fff1d8}
+#closeBox .cwarn{color:#ffcfa0}
+#closeBox .cbtns{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
 #policyBody .polhist{width:100%;border-collapse:collapse;font-size:11.5px}
 #policyBody .polhist th,#policyBody .polhist td{padding:5px 6px;text-align:left;
   border-bottom:1px solid rgba(255,255,255,.07);vertical-align:top}
@@ -859,6 +871,7 @@ body.is-paused .brand .run-dot{background:#e06a6a;box-shadow:0 0 0 3px rgba(224,
         <div class="pnlsec">
           <div class="pnlsecT"><b>持仓明细</b><span id="pnlPosNote"></span></div>
           <div id="pnlPos"></div>
+          <div id="closeBox" role="alert"></div>
         </div>
         <div class="pnlsec">
           <div class="pnlsecT"><b>最近平仓</b><span>只认真的卖出过；期末"还拿着"按收盘估值的不算落袋</span></div>
@@ -2844,7 +2857,11 @@ function renderPnl(){
       '<th>浮动盈亏</th><th>止损 / 离场线</th><th>持有</th></tr></thead><tbody>' +
       held.map(function(p){
         const amt = Number(p.unrealized_amount)||0;
-        return '<tr><td class="sym">' + esc(pnlSym(p.symbol)) + '</td>' +
+        // 「平仓」按钮跟币对放同一格：窄屏表格本来就要横向滚动，
+        // 单独一列会被推到看不见的地方（手机上就等于没有平仓入口）。
+        return '<tr><td class="sym">' + esc(pnlSym(p.symbol)) +
+            '<div style="margin-top:3px"><button class="btn closepos" data-close="' + esc(p.symbol) + '"' +
+            (LIVE ? '' : ' disabled title="离线快照只能看：平仓要连上本地后台"') + '>平仓</button></div></td>' +
           '<td class="qty">' + qtyText(p.qty) + '</td>' +
           '<td>' + px2(p.entry_px) + '</td>' +
           '<td>' + px2(p.close) +
@@ -3502,6 +3519,151 @@ function flashManual(text, isErr){
   _toastTimer = setTimeout(()=>{ el.className = ''; el.textContent = ''; }, 6000);
 }
 
+
+/* ================= 手动平仓（v1.20b） ================= */
+/* 页面只负责"问一次再动手"：
+   ① 点「平仓」→ 先调 /api/trade/preview，把价、量、费、到账、盈亏照实摆出来（这一步不写账）；
+   ② 再点「确认平仓」→ /api/trade/close，服务端落一条 close 事件并重算，页面重新拉 /api/state。
+   页面不自己乘除 —— 数量、费用、到账、盈亏全是服务端给的数（三铁律之二）。 */
+let closeSym = null;
+let closeBusy = false;
+
+function closeShut(){
+  const box = document.getElementById('closeBox');
+  if(box){ box.className = ''; box.innerHTML = ''; }
+  closeSym = null;
+}
+
+function closeRow(pxSource, ageS){
+  if(pxSource === 'realtime'){
+    return '实时中间价（Binance 推流' + (ageS != null ? ' · ' + Math.round(ageS) + ' 秒前' : '') + '）';
+  }
+  return '最近一根 4h 收盘价（推流断了，退回收盘价）';
+}
+
+function closeCard(pv){
+  const pnl = Number(pv.pnl) || 0;
+  const bars = (pv.bars == null ? null : Number(pv.bars));
+  const heldTxt = bars == null ? '—'
+    : (bars === 0 ? '0 根（这一拍刚买进来的）' : bars + ' 根 4h');
+  return '<div class="cmain">确认平掉 ' + esc(pnlSym(pv.symbol)) + '？这一步会真的卖掉，账户会变。</div>' +
+    '<div class="cgrid">' +
+      '<div><div class="k">卖出价</div><div class="v">' + px2(pv.px) + '</div></div>' +
+      '<div><div class="k">数量</div><div class="v">' + qtyText(pv.qty) + '</div></div>' +
+      '<div><div class="k">卖出名义额</div><div class="v">' + px2(pv.gross) + '</div></div>' +
+      '<div><div class="k">卖出手续费</div><div class="v">' + px2(pv.fee) + '</div></div>' +
+      '<div><div class="k">到账现金</div><div class="v">' + px2(pv.net) + '</div></div>' +
+      '<div><div class="k">这笔的盈亏</div><div class="v ' + (pnl >= 0 ? 'up' : 'down') + '">' +
+        signedMoney(pnl) + '</div></div>' +
+      '<div><div class="k">买入成本（含买入费）</div><div class="v">' + px2(pv.cost) + '</div></div>' +
+      '<div><div class="k">买入价</div><div class="v">' + px2(pv.entry_px) + '</div></div>' +
+      '<div><div class="k">已经拿了</div><div class="v">' + heldTxt + '</div></div>' +
+    '</div>' +
+    '<div class="cwarn">价来自' + closeRow(pv.px_source, pv.px_age_s) + '。' +
+      esc(pv.fee_note || '费用照扣，不会因为"是你手动卖的"就免掉。') +
+      (bars === 0 ? ' 这一拍刚买进来就平，也算一次完整交易（持有 0 根）。' : '') +
+    '</div>' +
+    '<div class="cwarn">平完之后：<b>下一个完整拍不自动开仓</b>（冷却 1 拍，免得刚卖完又立刻买回来），再下一拍恢复正常；' +
+      '这一拍已经排出去、还没成交的单会一并撤掉。</div>' +
+    (pv.hint ? '<div class="note" style="margin:4px 0 0">' + esc(pv.hint) + '</div>' : '') +
+    '<div class="cbtns">' +
+      '<button class="btn stopb" id="closeDoIt">确认平仓（' + px2(pv.net) + ' 到账）</button>' +
+      '<button class="btn" id="closeCancel">算了，先不平</button>' +
+    '</div>';
+}
+
+async function closeAsk(sym){
+  if(!LIVE){ flashManual('离线快照不能平仓：要连上本地后台', true); return; }
+  if(closeBusy) return;
+  const box = document.getElementById('closeBox');
+  if(!box) return;
+  closeSym = sym;
+  box.className = 'on';
+  box.innerHTML = '<div class="cmain">正在按实时价算这笔平仓…</div>';
+  try{
+    const r = await fetch('/api/trade/preview', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({symbol: sym})
+    });
+    let pv = null;
+    try{ pv = await r.json(); }catch(e){ pv = null; }
+    if(closeSym !== sym) return;                      // 期间点了别的行
+    if(!r.ok){
+      const why = (pv && (pv.error || pv.hint)) || ('HTTP ' + r.status);
+      box.className = 'on';
+      box.innerHTML = '<div class="cmain">这笔平不了：' + esc(why) + '</div>' +
+        '<div class="cbtns"><button class="btn" id="closeCancel">知道了</button></div>';
+      const no = document.getElementById('closeCancel');
+      if(no) no.onclick = closeShut;
+      return;
+    }
+    box.innerHTML = closeCard(pv);
+    const ok = document.getElementById('closeDoIt');
+    const no = document.getElementById('closeCancel');
+    if(ok) ok.onclick = ()=> closeDo(sym);
+    if(no) no.onclick = closeShut;
+    if(no) no.focus();
+  }catch(e){
+    box.className = 'on';
+    box.innerHTML = '<div class="cmain">算不出来：连不上本地后台（' +
+      esc(e && e.message ? e.message : '网络错误') + '）</div>' +
+      '<div class="cbtns"><button class="btn" id="closeCancel">知道了</button></div>';
+    const no = document.getElementById('closeCancel');
+    if(no) no.onclick = closeShut;
+  }
+}
+
+async function closeDo(sym){
+  if(closeBusy) return;
+  closeBusy = true;
+  const box = document.getElementById('closeBox');
+  if(box) box.innerHTML = '<div class="cmain">正在平仓…（等本地后台重算完这一拍）</div>';
+  try{
+    const r = await fetch('/api/trade/close', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({symbol: sym})
+    });
+    let body = null;
+    try{ body = await r.json(); }catch(e){ body = null; }
+    if(r.ok){
+      closeShut();
+      const pnl = (body && body.pnl != null) ? signedMoney(body.pnl) : null;
+      flashManual((body && body.duplicate ? '这笔已经平过了（没有平第二遍）：' : '已平仓：') +
+        pnlSym(sym) + ' ' + qtyText(body && body.qty) + ' @ ' + px2(body && body.px) +
+        ' · 到账 ' + px2(body && body.net) +
+        (pnl ? ' · 这笔 ' + pnl : '') +
+        ((body && body.duplicate) ? '' : '（下一拍不自动开仓）'));
+      refreshState();                 // 立刻拉一次真实账户，别让人等 5 秒
+    }else{
+      const why = (body && (body.error || body.hint)) || ('HTTP ' + r.status);
+      if(box){
+        box.className = 'on';
+        box.innerHTML = '<div class="cmain">没平成功：' + esc(why) + '</div>' +
+          '<div class="cbtns"><button class="btn" id="closeCancel">知道了</button></div>';
+        const no = document.getElementById('closeCancel');
+        if(no) no.onclick = closeShut;
+      }
+      flashManual('没平成功：' + why, true);
+    }
+  }catch(e){
+    flashManual('没平成功：连不上本地后台（' + (e && e.message ? e.message : '网络错误') + '）', true);
+    closeShut();
+  }finally{
+    closeBusy = false;
+  }
+}
+
+function bindClose(){
+  const box = document.getElementById('pnlPos');
+  if(!box) return;
+  box.addEventListener('click', function(ev){
+    const t = ev.target;
+    if(!t || !t.getAttribute) return;
+    const sym = t.getAttribute('data-close');
+    if(sym) closeAsk(sym);
+  });
+}
+
 function bindManual(){
   const btn = document.getElementById('pauseBtn');
   if(btn) btn.onclick = ()=>{ if(MANUAL && MANUAL.paused) manualPost('resume'); else pauseAsk(); };
@@ -3526,6 +3688,7 @@ async function boot(){
   catch(e){ showFatal("连不上本地后台", "确认 python3 run.py 正在运行，然后刷新这个页面"); manualOffline(); }
   bindPicker();
   bindManual();
+  bindClose();
   document.body.classList.add('can-cfg');   // 只有连上本地后台才给「大脑设置」入口
   await pollStatus();
   await pollActivity();
@@ -4278,10 +4441,19 @@ function renderRules(v){
       ['生效边界',
        '暂停 / 恢复只作用于<b>之后的拍</b>：按下那一刻之前已经发生的成交原样保留。',
        '不会因为按了一下就把账户重算成另一个数。'],
-      ['手动平仓（下一批上线）',
-       '在持仓那一行点「平仓」→ 二次确认 → 按当前实时中间价卖出、费用按 <code>costs.py</code> 照扣，' +
-       '写进账本与事件流，并标记「手动平仓」。',
-       '这一版（v1.20a）还没有，接口先回 501，不会假装成功。']
+      ['<b>手动平仓</b>（持仓行「平仓」）',
+       '先算给你看：卖出价（实时中间价，推流断了退最近 4h 收盘）、数量、卖出名义额、卖出手续费、' +
+       '到账现金、这笔盈亏 —— 这一步<b>只算不写账</b>。再点「确认平仓」才真卖，费用按 <code>costs.py</code> 照扣，' +
+       '写进账本、事件流标记「手动平仓」，页面立刻重算。',
+       '不会不看数就卖；不会免手续费；不会因为"刚买进来"就不让平（持有 0 根也能平，算一次完整交易）。'],
+      ['平仓之后',
+       '<b>下一个完整拍不自动开仓</b>（冷却 1 拍：刚卖完不马上买回来），再下一拍恢复正常；' +
+       '这一拍已经排出去、还没成交的卖单会撤掉，记录里留一条「平仓撤销」。',
+       '不会平完又立刻替你买回来；不会把同一拍排的卖单再卖一遍（同一拍同一标的重复点，回第一次的结果，不平两次）。'],
+      ['手动平仓的边界',
+       '平仓按<b>你按下那一刻的价</b>成交并固化在账本里：以后重算这一拍，价格照抄，不再叠滑点。' +
+       '没有持仓时点平仓会明说「没有这个仓位」，不会假装卖掉。',
+       '不改历史成交；不因为手动就绕开风控账（费用、净值、已落袋都照算）。']
     ]) + '</div>');
 
   out.push('<div><div class="k">8 · 这一版的口径</div><div class="note" style="margin:4px 0 0">' +
