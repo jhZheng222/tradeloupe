@@ -36,7 +36,7 @@ if sys.version_info < MIN_PY:
 
 BOOKS = ["regime_portfolio", "donchian_atr"]   # 页面策略矩阵要看的几本账：主策略 + 对照组
 
-from tradeloupe import brain, datafeed, live, settings, snapshot, store, watchlist  # noqa: E402
+from tradeloupe import brain, datafeed, live, livefeed, settings, snapshot, store, watchlist  # noqa: E402
 from tradeloupe import strategies  # noqa: E402
 
 def _code_fingerprint():
@@ -78,7 +78,8 @@ class Runner:
     def __init__(self, db_path, symbols, strategy, base_url, poll_seconds=60,
                  offline=False, log=print, get_json=None,
                  brain_cmd=None, brain_timeout=60_000, brain_name=None, brain_warmup=0,
-                 brain_push=False, brain_env=None, brain_fp=None):
+                 brain_push=False, brain_env=None, brain_fp=None,
+                 quote_stream=False, quotes=None):
         self.log = log
         self.strategy = strategy
         if brain_cmd and brain_push:
@@ -129,6 +130,19 @@ class Runner:
         if offline:
             self.feed.state = "offline"
             self.feed.last_error = "离线模式：没有联网取行情，页面只显示已缓存的历史数据。"
+
+        # 实时报价（买一/卖一）：和 K 线状态机是两条独立的线 —— 它只回答"此刻值多少钱"，
+        # 不参与信号、不进账本。关掉（测试 / 离线）时它就是一块空板，页面不显示实时价。
+        self.quotes = quotes if quotes is not None else livefeed.Quotes()
+        self._quote_stop = threading.Event()
+        self._quote_thread = None
+        if quote_stream and not offline:
+            self._quote_thread = threading.Thread(
+                target=livefeed.run_quotes,
+                args=(lambda: list(self.watchlist), self.quotes, self._quote_stop),
+                kwargs={"base_url": base_url, "get_json": get_json, "log": log},
+                name="tl-quotes", daemon=True)
+            self._quote_thread.start()
 
         self._lock = threading.Lock()            # 保护 watchlist / 下载进度 / 快照缓存
         self._rebuild_lock = threading.RLock()   # 同一时间只跑一次快照重算（可重入：页面线程要探它）
@@ -447,6 +461,70 @@ class Runner:
             "events": events,
         }
 
+    def live_valuation(self):
+        """此刻值多少钱：实时价 × 持仓 + 现金。
+
+        数字由**服务端**算 —— 页面拿价自己乘就会和账本打架（这是老毛病）。
+        没有实时价不是错误：每条持仓回落它最后一根收盘价，并点名哪个标的在回落，
+        页面照实写"这个还是收盘价"。行情旧了（stale）也照实说，不装新鲜。
+        """
+        snap = self.quotes.snapshot()
+        if self.offline:
+            # 离线实例/离线页：本来就不连网，直接说"没有实时价"，别让页面
+            # 显示一个"行情 0 秒没更新"的黄标 —— 那不是故障，是定位。
+            return dict(snap, valuation=None, why="离线模式：不连实时行情，按已缓存的 K 线显示")
+        items = snap.get("items") or {}
+        with self._lock:
+            blob = self._state_json
+        acct = {}
+        if blob:
+            try:
+                acct = (json.loads(blob) or {}).get("account") or {}
+            except ValueError:
+                acct = {}
+        cash = acct.get("cash")
+        held = acct.get("open_positions") or []
+        if cash is None:
+            return dict(snap, valuation=None, why="还没有账户快照")
+        pv = unreal = cost = 0.0
+        rows, missing = [], []
+        for p in held:
+            sym = p.get("symbol")
+            q = items.get(sym) or {}
+            px = q.get("mid")
+            fresh = px is not None
+            if not fresh:
+                px = p.get("close")
+                if px is None:
+                    px = p.get("entry_px") or 0.0
+                if sym:
+                    missing.append(sym)
+            qty = p.get("qty") or 0.0
+            mv = qty * px
+            pv += mv
+            unreal += (px - (p.get("entry_px") or 0.0)) * qty
+            cost += p.get("cost") or 0.0
+            entry = p.get("entry_px") or 0.0
+            rows.append({"symbol": sym, "price": round(px, 6), "fresh": fresh,
+                         "age_s": q.get("age_s"), "market_value": round(mv, 2),
+                         "unrealized": round((px - entry) * qty, 2),
+                         # 比率也在服务端算：页面一旦自己除，就会出现两套百分比
+                         "unrealized_pct": (round(px / entry - 1, 6) if entry else None),
+                         "stop": p.get("stop")})
+        for row in rows:            # 权重 = 占持仓市值（也是服务端算）
+            row["weight_pct"] = (round(row["market_value"] / pv, 6) if pv else None)
+        return dict(snap, valuation={
+            "equity": round(cash + pv, 2),
+            "cash": round(cash, 2),
+            "positions_value": round(pv, 2),
+            "unrealized": round(unreal, 2),
+            "unrealized_pct": (round(unreal / cost, 6) if cost else None),
+            "positions": rows,
+            "missing": missing,
+            "priced_n": len(rows) - len(missing),
+            "using_close_n": len(missing),
+        })
+
     def status(self):
         ready = self._scan_symbols()
         with self._lock:
@@ -476,6 +554,8 @@ class Runner:
             # 24h ticker：此刻多少钱。为空就说明这一拍没拿到，页面不显示这行
             "quotes": dict(self._quotes),
             "quotes_at": self._quotes_at,
+            # 实时价 + 服务端算的实时市值/浮动盈亏（同一份 account 持仓，页面不另算）
+            "live_now": self.live_valuation(),
             "ledger": self._ledger,
             "pending": loading,
             # 还缺行情、这一拍故意不重算的标的：页面横幅要说"在等它到位再算"
@@ -1069,6 +1149,7 @@ class Runner:
         # 先让后台下载线程停手：它们和主线程共用一个 SQLite 连接，
         # 库关了还去写，会报 disk I/O error 或半截事务（WAL 允许多读单写）。
         self._closed = True
+        self._quote_stop.set()                  # 让实时报价线程别再重连
         for t in list(self._threads):
             t.join(timeout=3.0)
         self._threads = []
@@ -1174,7 +1255,9 @@ def main(argv=None):
                         brain_cmd=resolved["cmd"], brain_push=resolved["push"],
                         brain_timeout=brain_timeout_ms,
                         brain_name=resolved["name"], brain_warmup=args.brain_warmup,
-                        brain_env=resolved["env"], brain_fp=resolved["fp"])
+                        brain_env=resolved["env"], brain_fp=resolved["fp"],
+                        # 实时报价只在真跑时开：离线 / 测试不连网，也不起后台线程
+                        quote_stream=not args.offline)
     except watchlist.WatchlistError as exc:
         print(f"  标的列表有问题：{exc}")
         return 2
@@ -1182,6 +1265,10 @@ def main(argv=None):
     page_html = load_page_template(args.template).replace("__DATA_JSON__", "null")
 
     print(f"  数据库：{args.db}")
+    if args.offline:
+        print("  实时价：关（--offline 不连网，数字都按已缓存的 K 线算）")
+    else:
+        print("  实时价：开（Binance 买一/卖一推流；连不上自动退回 REST 轮询，页面顶栏有「实时」胶囊）")
     if runner.brain is not None:
         print(f"  大脑  ：{runner.brain.name} · {runner.brain.mode}"
               f" · 超时 {brain_timeout_ms / 1000:g}s · 预热 {args.brain_warmup} 根")

@@ -677,7 +677,8 @@ body.can-cfg #brainCfg{display:inline-flex}
     <div class="topbar2">
       <span class="runtime"><span class="run-dot"></span><span id="runtimeLabel">已连接</span> <b id="runtime">—</b></span>
       <span class="capsule" id="capsule">等待第一拍…</span>
-      <span class="pill" id="vertag">v1.13 · 止损同源</span>
+      <span class="pill" id="livechip" hidden>实时</span>
+      <span class="pill" id="vertag">v1.14 · 实时行情</span>
       <button class="btn" id="brainCfg" title="配判断从哪来：内置 / 外部命令 / 推送式 / LLM">⚙ 大脑设置</button>
       <span id="gen" class="note" style="margin:0"></span>
       <span class="clocks">
@@ -861,7 +862,9 @@ body.can-cfg #brainCfg{display:inline-flex}
   </div>
 
   <footer>
-    数据：Binance 公开 4h K 线（本地缓存）｜成本假设：<span id="costnote">—</span><br>
+    行情：Binance 官方公开接口 —— 4h K 线（已收盘，本地缓存）+ 买一/卖一实时推流（data-stream.binance.vision）<br>
+    成交：纸面模拟（下一根开盘价 + 手续费/滑点），**不向交易所发任何订单、不用任何 API Key**<br>
+    成本假设：<span id="costnote">—</span>｜口径细节见 <code>docs/数据源与模拟成交.md</code><br>
     TradeLoupe 只做纸面模拟，不接真钱、不下真单，不构成投资建议；所有数字均为历史模拟，不代表未来表现。
     <span id="footmeta"></span>
   </footer>
@@ -1143,6 +1146,9 @@ async function applyStatus(st){
   LIVE_STATUS = st; LIVE = true;
   if(!DATA) return;
   updateOrgans(); renderFlowStats(); renderCapsule(); renderTop();
+  // 必须排在 renderTop 之后：renderTop 写的是快照口径（上一根收盘），
+  // 实时块要盖在它上面，顺序反了就会"实时价拿了、屏幕上还是收盘价"。
+  applyLive(st);
   const want = (st.symbols || []).join(",");
   const have = Object.keys(DATA.symbols || {}).join(",");
   if(want && want !== have){
@@ -1273,6 +1279,58 @@ function renderTop(){
   moneyTone(document.getElementById('topFloat'), hasUnreal ? unreal : null);
   moneyTone(document.getElementById('topReal'), real);
   moneyTone(document.getElementById('topBalance'), (a && a.initial) ? Number(net||0) - Number(a.initial) : null);
+
+  // 有实时价就用实时价盖掉这一屏的"上一根收盘"口径。
+  // 放在这里而不是只放在调用处：任何一次重渲染最后都会落到 live，
+  // 不用去猜"哪个回调先跑"，也不会出现"实时块拿了、屏幕还是收盘价"。
+  if(typeof LIVE_STATUS !== "undefined" && LIVE_STATUS && LIVE_STATUS.live_now &&
+     LIVE_STATUS.live_now.valuation) applyLive(LIVE_STATUS);
+}
+
+/* ================= 实时价：此刻值多少钱（数字全由服务端算） ================= */
+/* 纪律：这里只显示，不做任何乘除。服务端给 equity/positions_value/unrealized，
+   页面拿价自己算就会出现"顶栏净值和持仓表浮盈两套账"。没有实时价就保持快照口径，
+   并在注释里说清"这一格是收盘价"。 */
+function applyLive(st){
+  const L = st && st.live_now;
+  const v = L && L.valuation;
+  if(!v || !DATA){ return; }
+  const age = (L.age_s == null) ? null : L.age_s;
+  const src = L.source === "ws" ? "Binance 推流"
+            : L.source === "rest" ? "Binance REST 轮询" : "实时行情";
+  const freshTxt = L.stale
+    ? "行情 " + (age == null ? "?" : age) + " 秒没更新（这是上一次收到的价）"
+    : src + " · " + (age == null ? "刚刚" : age + " 秒前");
+  const usesClose = v.using_close_n > 0;
+  const a = DATA.account || {};
+  const initial = a.initial;
+
+  setText('topBalance', px2(v.equity));
+  setText('topNetNote', "现金 " + px2(v.cash) + " + 持仓 " + px2(v.positions_value) +
+    (usesClose ? " · " + v.using_close_n + " 个标的还用收盘价" : ""));
+  setText('topPos', px2(v.positions_value));
+  setText('topPosNote', v.priced_n
+    ? v.priced_n + " 个标的按买卖中间价 · " + freshTxt
+    : "没有实时价，按最新收盘估");
+  const hasPos = (v.positions || []).length > 0;
+  setText('topFloat', hasPos ? signedMoney(v.unrealized) : "—");
+  setText('topFloatNote', hasPos
+    ? (v.unrealized_pct == null ? "未扣将来卖出的手续费"
+       : fmtSigned(v.unrealized_pct) + " · " + freshTxt)
+    : "空仓，没有浮动盈亏");
+  moneyTone(document.getElementById('topFloat'), hasPos ? v.unrealized : null);
+  moneyTone(document.getElementById('topBalance'), initial ? Number(v.equity) - Number(initial) : null);
+  const chip = document.getElementById('livechip');
+  if(chip){
+    chip.hidden = false;
+    chip.className = 'pill' + (L.stale ? ' warnc' : '');
+    chip.textContent = (L.stale ? '实时价已旧 · ' : '实时 · ') +
+      (age == null ? "—" : age + "s");
+    chip.title = freshTxt + (L.error ? (" · " + L.error) : "");
+  }
+  // 账户卡（#pnlCard）也吃同一份实时数：不然顶栏是"此刻"、下面那张卡是"上一根收盘"，
+  // 同一个页面两个净值 —— 这正是要防的事。renderPnl 内部只读服务端数，不会回跳。
+  if(document.getElementById('pnlCard')) renderPnl();
 }
 
 function renderResult(){
@@ -2329,10 +2387,20 @@ function paintQuotes(st){
   if(!el) return;
   const src = st || LIVE_STATUS;
   const q = src && src.quotes ? src.quotes[current] : null;
-  if(!q){ el.textContent = ""; return; }
-  const up = q.chg_pct >= 0;
+  const lv = src && src.live_now && src.live_now.items ? src.live_now.items[current] : null;
+  if(!q && !lv){ el.textContent = ""; return; }
+  const up = q ? q.chg_pct >= 0 : true;
   const age = src.quotes_at
     ? Math.max(0, Math.round((Date.now() - src.quotes_at) / 1000)) : null;
+  if(lv && lv.mid != null){
+    // 实时价优先：买一/卖一是交易所此刻真挂着的价，24h 涨跌仍是上一拍的 ticker
+    el.innerHTML = '<b class="' + (up ? 'up' : 'down') + '">' + px2(lv.mid) + '</b>' +
+      (q ? '<span class="' + (up ? 'up' : 'down') + '">' + (up ? '+' : '') + q.chg_pct.toFixed(2) + '%</span>' +
+           '<span class="mut"> 24h 涨跌</span>' : '') +
+      '<span class="mut"> · 买一 ' + px2(lv.bid) + ' / 卖一 ' + px2(lv.ask) +
+      ' · ' + (lv.age_s == null ? '刚刚' : lv.age_s + ' 秒前收到') + '</span>';
+    return;
+  }
   el.innerHTML = '<b class="' + (up ? 'up' : 'down') + '">' + px2(q.last) + '</b>' +
     '<span class="' + (up ? 'up' : 'down') + '">' + (up ? '+' : '') + q.chg_pct.toFixed(2) + '%</span>' +
     '<span class="mut"> 24h 涨跌' + (age == null ? '' : ' · ' + age + ' 秒前取到') + '</span>';
@@ -2386,12 +2454,47 @@ function signedMoney(v){
 const PNL_WHY = {atr_stop:"触发止损", strategy_exit:"策略离场", open_at_end:"期末仍持仓"};
 function pnlWhy(t){ return PNL_WHY[t.reason] || t.reason_text || t.reason || "—"; }
 
+/* 把实时块的数字盖到快照账户上。只替换**服务端已经算好的数**，
+   页面在这里不做任何乘除 —— 否则"顶栏一套、账户卡一套"的老毛病会回来。 */
+function liveAccount(){
+  const a = DATA && DATA.account;
+  if(!a) return a;
+  const L = (typeof LIVE_STATUS !== "undefined" && LIVE_STATUS && LIVE_STATUS.live_now) || null;
+  const v = L && L.valuation;
+  if(!v) return a;
+  const by = {};
+  (v.positions || []).forEach(function(p){ by[p.symbol] = p; });
+  const held = (a.open_positions || []).map(function(p){
+    const q = by[p.symbol];
+    if(!q) return p;
+    return Object.assign({}, p, {
+      close: q.price, market_value: q.market_value,
+      unrealized_amount: q.unrealized,
+      unrealized_pct: (q.unrealized_pct == null ? p.unrealized_pct : q.unrealized_pct),
+      weight_pct: (q.weight_pct == null ? p.weight_pct : q.weight_pct),
+      live: true, live_age_s: q.age_s
+    });
+  });
+  return Object.assign({}, a, {
+    cash: v.cash, positions_value: v.positions_value,
+    unrealized_pnl: v.unrealized, unrealized_pct: v.unrealized_pct,
+    equity_now: v.equity, open_positions: held,
+    _live: {source: L.source, age_s: L.age_s, stale: L.stale,
+            using_close_n: v.using_close_n, priced_n: v.priced_n}
+  });
+}
+
 function renderPnl(){
   const box = document.getElementById('pnlCard');
   if(!box) return;
-  const a = DATA && DATA.account;
+  const a = DATA ? liveAccount() : null;
   if(!a || a.equity_now==null){ box.hidden = true; return; }
   box.hidden = false;
+  const LV = a._live || null;
+  const liveNote = !LV ? null
+    : (LV.source === "ws" ? "Binance 推流" : LV.source === "rest" ? "Binance REST 轮询" : "实时行情") +
+      (LV.age_s == null ? "" : " · " + LV.age_s + " 秒前") +
+      (LV.stale ? "（已旧）" : "");
 
   const held = a.open_positions || [];
   const unreal = Number(a.unrealized_pnl)||0;
@@ -2404,10 +2507,15 @@ function renderPnl(){
   document.getElementById('pnlGrid').innerHTML = [
     cell('可用现金', px2(a.cash), '没买成仓位的钱 · 占净值 ' + share(a.cash, eqNow)),
     cell('持仓市值', px2(a.positions_value),
-         held.length ? (held.length + ' 个标的按最新收盘估') : '此刻空仓，钱全在现金里'),
+         held.length
+           ? (liveNote ? held.length + ' 个标的按买卖中间价 · ' + liveNote
+                       : held.length + ' 个标的按最新收盘估')
+           : '此刻空仓，钱全在现金里'),
     held.length
       ? cell('浮动盈亏（还没卖）', signedMoney(unreal),
-             '按最新收盘估 ' + fmtSigned(a.unrealized_pct||0) + ' · 未扣将来卖出的手续费',
+             (liveNote ? fmtSigned(a.unrealized_pct||0) + ' · ' + liveNote
+                       : '按最新收盘估 ' + fmtSigned(a.unrealized_pct||0)) +
+             ' · 未扣将来卖出的手续费',
              unreal>=0?'up':'down')
       : cell('浮动盈亏（还没卖）', '—', '空仓，没有浮动盈亏', ''),
     cell('已落袋（真卖掉了）', signedMoney(real),
@@ -2433,7 +2541,7 @@ function renderPnl(){
         return '<tr><td class="sym">' + esc(pnlSym(p.symbol)) + '</td>' +
           '<td class="qty">' + qtyText(p.qty) + '</td>' +
           '<td>' + px2(p.entry_px) + '</td>' +
-          '<td>' + px2(p.close) + '</td>' +
+          '<td>' + px2(p.close) + (p.live ? ' <span class="note" style="margin:0">实时</span>' : '') + '</td>' +
           '<td>' + px2(p.market_value) + ' <span class="note" style="margin:0">' +
             ((Number(p.weight_pct)||0)*100).toFixed(0) + '%</span></td>' +
           '<td class="' + (amt>=0?'up':'down') + '">' + signedMoney(amt) + ' <span class="note" style="margin:0">' +
@@ -2641,6 +2749,9 @@ function render(){
     " ｜ " + meta.strategy + " ｜ " + meta.timeframe + " ｜ " + meta.window;
   _prevNums = {};
   updateOrgans();
+  // 实时价要盖在快照上：快照是"上一根收盘时"的账，实时块是"此刻"的账。
+  // 顺序不能反 —— 先 renderTop（快照口径）再 applyLive（有实时价就覆盖）。
+  if(LIVE_STATUS) applyLive(LIVE_STATUS);
   tickClock();
 }
 

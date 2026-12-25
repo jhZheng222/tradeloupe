@@ -321,7 +321,14 @@ POST /api/symbols   {"symbols": ["BTCUSDT", "SOLUSDT"]} → 200 同样的结构 
 
 ## 数据与成本口径
 
-- 行情：Binance 公开数据（`data.binance.vision`、`data-api.binance.vision`），只读、不需要 API Key
+- 行情（两条线，别混）：
+  - **K 线**（策略与账本只认这个）：`data-api.binance.vision` 的 4h K 线，只用**已收盘**那根
+  - **实时价**（只用于"此刻值多少钱"）：`data-stream.binance.vision` 的 `@bookTicker` 买一/卖一推流，
+    每秒刷新；连不上自动退回 `data-api.binance.vision/api/v3/ticker/bookTicker` 每 2.5 秒轮询；
+    实时价**不参与信号、不进回测、不改账本**
+- 只读、不需要 API Key；`api.binance.com` 与 `testnet.binance.vision` 在部分地区返回 451，本项目本来也不用它们
+- 成交是**纸面模拟**：下一根开盘价 + 手续费 0.1%/边 + 滑点 2bp/边，不向交易所发单
+- 详见 [`docs/数据源与模拟成交.md`](docs/数据源与模拟成交.md)
 - 历史 K 线不提交进仓库（`data/klines/`、`data/*.db` 都在 .gitignore），首次运行按缺口下载
 - 只用已收盘的 K 线；同一根重复拿到只写一次（主键 `(symbol, open_time)`）
 - 成本固定为：手续费 0.1%/边、滑点 2bp/边

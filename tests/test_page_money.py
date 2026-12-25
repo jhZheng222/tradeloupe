@@ -153,7 +153,7 @@ class NoBrokenRenderingTest(unittest.TestCase):
 
     def test_version_pill_matches_current(self):
         html = page_html()
-        self.assertIn('id="vertag">v1.13', html)
+        self.assertIn('id="vertag">v1.14', html)
 
 
 if __name__ == "__main__":
