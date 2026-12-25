@@ -117,6 +117,23 @@ header.top{position:sticky;top:0;z-index:20;backdrop-filter:blur(14px);
 
 /* 标的行 */
 .pickrow{grid-column:1/-1;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-top:2px}
+/* ===== 账户卡：一个钱包、全部标的共用 ===== */
+.acct{margin:14px 0;border:1px solid rgba(77,163,255,.28);border-radius:14px;
+  background:linear-gradient(180deg,rgba(77,163,255,.07),rgba(255,255,255,.012));padding:15px 18px 14px}
+.accthead{display:flex;justify-content:space-between;align-items:baseline;gap:14px;margin-bottom:13px;flex-wrap:wrap}
+.accthead .t{display:flex;align-items:center;gap:9px}
+.accthead .t b{font-size:15px;letter-spacing:.2px}
+.accthead .t .sub{font-size:11.5px;color:var(--muted)}
+.accthead .now{font-size:12px;color:var(--ink2)}
+.acctgrid{display:grid;grid-template-columns:repeat(6,1fr);gap:9px}
+.acctgrid .cell{border:1px solid var(--line);border-radius:10px;padding:9px 11px;background:rgba(255,255,255,.018)}
+.acctgrid .k{font-size:11px;color:var(--muted);margin-bottom:5px;white-space:nowrap}
+.acctgrid .v{font-family:var(--mono);font-size:19px;font-weight:600;line-height:1.2}
+.acctgrid .s{font-size:10.5px;color:var(--muted);margin-top:4px}
+.acctchart{margin-top:11px}
+.acctnote{margin-top:9px;font-size:11.5px;color:var(--muted);line-height:1.75}
+.acctnote b{color:var(--ink2);font-weight:500}
+@media (max-width:1100px){.acctgrid{grid-template-columns:repeat(3,1fr)}}
 .chips{display:flex;gap:6px;flex-wrap:wrap}
 .chip{border:1px solid var(--line2);background:rgba(255,255,255,.02);color:var(--ink2);
   border-radius:8px;padding:4px 9px;font-size:12px;cursor:pointer;font-family:var(--mono)}
@@ -366,7 +383,7 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
     </div>
     <div class="bannerline">
       <span id="banner">模拟盘 · 加载中…</span>
-      <span class="pill" id="vertag">v1.1 · 多策略 + 逐标的制度</span>
+      <span class="pill" id="vertag">v1.2 · 账户级</span>
       <span id="gen"></span>
     </div>
     <div class="pickrow">
@@ -384,6 +401,17 @@ body.offline .livebadge::before{background:var(--muted);animation:none}
 
 <main>
   <section class="rbar r-unknown" id="rbar" hidden></section>
+
+  <section class="acct" id="acct" hidden>
+    <div class="accthead">
+      <div class="t"><span class="pill">账户</span><b>全部标的共用一个钱包</b>
+        <span class="sub">这是你真正能花的钱；下面各标的的数字是这本账的来源拆分</span></div>
+      <div class="now" id="acctnow"></div>
+    </div>
+    <div class="acctgrid" id="acctgrid"></div>
+    <div class="acctchart" id="acctchart"></div>
+    <div class="acctnote" id="acctnote"></div>
+  </section>
   <section class="bookrow" id="bookrow" hidden></section>
   <section class="pipewrap">
     <div class="flowbar"></div>
@@ -600,7 +628,7 @@ function renderPick(){
   }
   document.getElementById('pickaddrow').style.display = '';
   document.getElementById('pickhint').textContent =
-    "点一下加入或移出；新加的会先补历史行情 · 下面那排百分比是这套策略的累计收益，不是币价涨跌";
+    "点一下加入或移出；新加的会先补历史行情 · 下面那排百分比是各标的对账户的贡献，不是币价涨跌";
 
   const msgEl = document.getElementById('pickmsg');
   if(msgEl && !pending.length && wl.length && wl.every(x => ready.indexOf(x) >= 0)
@@ -742,6 +770,9 @@ const ORGAN_DEFS = [
 ];
 
 function organFacts(){
+  // 2026-12-25：六格默认讲"账户"这条流水线（一个钱包、全部标的），
+  // 因为页面最上面那本账就是账户账本。单标的的明细在下面的焦点卡里。
+  const AC = (DATA && DATA.account) ? DATA.account : null;
   const s = DATA ? (DATA.symbols[current] || DATA.symbols[Object.keys(DATA.symbols)[0]]) : null;
   const d = s ? s.last_decision : {};
   const m = s ? s.metrics : {};
@@ -757,49 +788,54 @@ function organFacts(){
 
   return {
     scan: {
-      num: f ? f.scanned.toLocaleString() : "—", unit: "根",
-      label: "当前标的累计问过策略的 4h K 线",
+      num: AC ? AC.scanned.toLocaleString() : (f ? f.scanned.toLocaleString() : "—"), unit: "次",
+      label: AC ? "账户累计问过策略的次数（每标的每根一次）" : "当前标的累计问过策略的 4h K 线",
       now: (newBars!=null && newBars>0) ? "本拍新增 " + newBars + " 根 K 线，已入库"
          : (LIVE ? "本拍没有新 K 线，等下一根收盘" : "离线快照：不会自己扫"),
       light: LIVE ? ((LIVE_STATUS && LIVE_STATUS.light==="red") ? "bad" : "ok") : "none"
     },
     signal: {
-      num: f ? String(f.signals) : "—", unit: "次",
-      label: "当前标的累计出过的买入信号",
+      num: AC ? String(AC.signals) : (f ? String(f.signals) : "—"), unit: "次",
+      label: AC ? "账户累计出过的买入信号（全部标的）" : "当前标的累计出过的买入信号",
       now: nowSig,
       light: d.has_position ? "none" : (d.signal ? "ok" : "none")
     },
     screen: {
       // 这一格是"筛出来多少能做的"，所以数字用通过数，不是被拦下的数 ——
       // 以前填 blocked，流水线就成了 86 → 0 → 86，中间凭空断一格。
-      num: f ? String(f.passed) : "—", unit: "次",
-      label: "当前标的：通过风控的买入信号"
-             + (f && f.blocked ? "（拦下 " + f.blocked + " 次）" : ""),
+      num: AC ? String(AC.signals - AC.blocks) : (f ? String(f.passed) : "—"), unit: "次",
+      label: AC ? ("账户：通过风控的买入信号" + (AC.blocks ? "（拦下 " + AC.blocks + " 次）" : "（一次没拦）"))
+                : ("当前标的：通过风控的买入信号"
+                   + (f && f.blocked ? "（拦下 " + f.blocked + " 次）" : "")),
       now: rs==="blocked" ? "拦下：" + (d.risk_note||d.risk_code||"")
          : rs==="pass" ? "通过：两条规则都没拦，等下一根开盘"
          : "无事可做：这根没有买入信号",
       light: rs==="pass" ? "ok" : rs==="blocked" ? "bad" : "none"
     },
     exec: {
-      num: f ? String(f.bought) : "—", unit: "笔",
-      label: "当前标的累计模拟买入成交",
+      num: AC ? String(AC.trades) : (f ? String(f.bought) : "—"), unit: "笔",
+      label: AC ? "账户累计买入成交（含已平仓）" : "当前标的累计模拟买入成交",
       now: d.action ? "当前动作：" + d.action : "—",
       light: "none"
     },
     pos: {
-      num: d.has_position ? "1" : "0", unit: "仓",
-      label: posCount!=null ? (posCount + " 个标的持仓中") : "当前标的仓位",
+      num: AC ? String((AC.holding||[]).length) : (d.has_position ? "1" : "0"), unit: "仓",
+      label: AC ? ("账户里 " + (AC.holding||[]).length + " 个标的有仓（最多 " + AC.max_positions + "）")
+                : (posCount!=null ? (posCount + " 个标的持仓中") : "当前标的仓位"),
       now: d.has_position
         ? "成本 " + px2(d.entry_px) + " · 浮动 " + (d.unrealized_pct>=0?"+":"") + (d.unrealized_pct*100).toFixed(2) + "%"
         : "空仓，不计浮动盈亏",
       light: d.has_position ? "ok" : "none"
     },
     book: {
-      num: m.final!=null ? Math.round(m.final).toLocaleString() : "—", unit: "",
-      label: m.initial!=null ? "净值（起点 " + m.initial.toLocaleString() + "）" : "净值",
-      now: m.total_return!=null
-        ? "累计 " + fmtSigned(m.total_return) + " · 最大回撤 " + fmtPct(m.max_dd) : "—",
-      light: m.total_return!=null ? (LIVE ? "ok" : "none") : "none"
+      num: AC ? Math.round(AC.final).toLocaleString()
+              : (m.final!=null ? Math.round(m.final).toLocaleString() : "—"), unit: "",
+      label: AC ? "账户净值（起点 " + Math.round(AC.initial).toLocaleString() + "）"
+                : (m.initial!=null ? "净值（起点 " + m.initial.toLocaleString() + "）" : "净值"),
+      now: AC ? ("累计 " + fmtSigned(AC.total_return) + " · 最大回撤 " + fmtPct(AC.max_dd))
+              : (m.total_return!=null
+                 ? "累计 " + fmtSigned(m.total_return) + " · 最大回撤 " + fmtPct(m.max_dd) : "—"),
+      light: AC ? (LIVE ? "ok" : "none") : (m.total_return!=null ? (LIVE ? "ok" : "none") : "none")
     }
   };
 }
@@ -868,10 +904,17 @@ function renderTabs(){
     const on = sym===current ? " on":"";
     // 这个百分比是"这套策略在这个标的上跑出来的累计收益"，不是这只币的涨跌。
     // 两个数在多数标的上差得很远（策略 −46.98% vs 币价 −48.51%），不写清就是误导。
-    const title = sym.replace("USDT","/USDT") + " · 策略累计收益 " + fmtSigned(s.metrics.total_return)
-      + "（同期买入持有 " + fmtSigned(s.metrics.buy_hold) + "）";
+    // 这里的百分比是"这个标的对账户净值的贡献"，不是它单独跑出来的收益 ——
+    // 两者差很远（ETH 单独跑 +33.15%，但在账户里只贡献 +3.71%，因为只有 1/8 的钱）。
+    // 页面上只能有一套口径：账户。单独跑的数字放在下钻明细里。
+    const cb = (DATA.account && DATA.account.by_symbol) ? DATA.account.by_symbol[sym] : null;
+    const val = cb ? cb.contribution : s.metrics.total_return;
+    const title = sym.replace("USDT","/USDT")
+      + (cb ? " · 对账户的贡献 " + fmtSigned(cb.contribution) + "（" + cb.trades + " 笔，净额 " + px2(cb.net) + "）"
+            : " · 策略累计收益 " + fmtSigned(s.metrics.total_return))
+      + "｜单独跑这本标的：" + fmtSigned(s.metrics.total_return) + "（同期买入持有 " + fmtSigned(s.metrics.buy_hold) + "）";
     return '<button class="tab'+on+'" data-sym="'+sym+'" title="'+esc(title)+'">'+sym.replace("USDT","/USDT")+
-      '<span class="r '+(s.metrics.total_return>=0?"up":"down")+'">'+fmtSigned(s.metrics.total_return)+'</span></button>';
+      '<span class="r '+(val>=0?"up":"down")+'">'+fmtSigned(val)+'</span></button>';
   }).join("");
   document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{ current=b.dataset.sym; render(); });
 }
@@ -1567,6 +1610,70 @@ function renderRegime(){
     '<div class="rnote">' + esc(r.note || '') + '</div>';
 }
 
+/* ================= 账户 ================= */
+function renderAccount(){
+  const box = document.getElementById('acct');
+  if(!box) return;
+  const a = DATA && DATA.account;
+  if(!a){ box.hidden = true; return; }
+  box.hidden = false;
+
+  const held = (a.holding || []);
+  document.getElementById('acctnow').innerHTML = held.length
+    ? '回测末尾持有：<b>' + held.map(x=>esc(x.replace("USDT","/USDT"))).join("、") + '</b>'
+    : '回测末尾：<b>空仓</b>';
+
+  const cell = (k, v, s2, klass) =>
+    '<div class="cell"><div class="k">' + k + '</div><div class="v ' + (klass||'') + '">' + v + '</div>' +
+    (s2 ? '<div class="s">' + s2 + '</div>' : '') + '</div>';
+  const perPos = a.sizing === 'equal'
+    ? '每份 ' + px2(a.budget) + ' · 最多同时 ' + a.max_positions + ' 个'
+    : '一次全押一个 · 最多 ' + a.max_positions + ' 个';
+  document.getElementById('acctgrid').innerHTML = [
+    cell('账户净值', px2(a.final), '起点 ' + px2(a.initial), cls(a.total_return)),
+    cell('总收益', fmtSigned(a.total_return), '同期等权买入持有 ' + fmtSigned(a.buy_hold), cls(a.total_return)),
+    cell('最深回撤', fmtPct(a.max_dd), '从最高点掉下来多少', a.max_dd < -0.2 ? 'down' : ''),
+    cell('成交笔数', a.trades, '胜率 ' + (a.win_rate*100).toFixed(1) + '% · 盈亏比 ' + (isFinite(a.profit_factor)? a.profit_factor.toFixed(2) : '—')),
+    cell('持仓时间', (a.exposure*100).toFixed(1) + '%', '其余时间在空仓等着'),
+    cell('费用合计', px2(a.fees_total), '手续费+滑点，已从净值扣掉')
+  ].join('');
+
+  // 账户净值曲线：一条线，就是这本账
+  const pts = a.equity || [];
+  if(pts.length > 1){
+    const w = 1100, h = 170, pad = 30;
+    const vals = pts.map(p=>p[1]);
+    const lo = Math.min.apply(null, vals) * 0.995, hi = Math.max.apply(null, vals) * 1.005;
+    const path = linePath(vals, w, h, pad, lo, hi);
+    const startX = pad, endX = w - pad, baseY = h - pad;
+    const fill = path + 'L' + endX.toFixed(1) + ' ' + baseY + 'L' + startX.toFixed(1) + ' ' + baseY + ' Z';
+    document.getElementById('acctchart').innerHTML =
+      '<svg viewBox="0 0 ' + w + ' ' + (h+26) + '" preserveAspectRatio="none" role="img" ' +
+      'aria-label="账户净值曲线" style="width:100%;height:auto">' +
+      '<line x1="' + pad + '" y1="' + baseY + '" x2="' + endX + '" y2="' + baseY + '" stroke="#1f2a37"/>' +
+      '<path d="' + fill + '" fill="rgba(77,163,255,.10)"/>' +
+      '<path d="' + path + '" fill="none" stroke="var(--accent)" stroke-width="1.8"/>' +
+      '<text x="' + pad + '" y="' + baseY + 16 + '" font-size="10" fill="#5f7086">' + dtShort(pts[0][0]) + '</text>' +
+      '<text x="' + endX + '" y="' + (baseY + 16) + '" font-size="10" fill="#5f7086" text-anchor="end">' + dtShort(pts[pts.length-1][0]) + '</text>' +
+      '<text x="' + pad + '" y="' + (pad - 8) + '" font-size="10" fill="#5f7086">' + px2(hi) + '</text>' +
+      '<text x="' + pad + '" y="' + (baseY - 6) + '" font-size="10" fill="#5f7086">' + px2(lo) + '</text>' +
+      '</svg>';
+  } else {
+    document.getElementById('acctchart').innerHTML = '';
+  }
+
+  const contrib = Object.entries(a.by_symbol || {})
+    .sort((x, y) => y[1].net - x[1].net)
+    .map(([sym, r]) => esc(sym.replace("USDT","")) + ' ' + fmtSigned(r.contribution))
+    .join(' · ');
+  document.getElementById('acctnote').innerHTML =
+    '钱怎么分：<b>' + perPos + '</b>｜' +
+    '扫描 ' + a.scanned + ' 次问过策略、出过 ' + a.signals + ' 个信号、被拦 ' + a.blocks + ' 次｜' +
+    '各标的对这本账的贡献：' + contrib +
+    '<br>为什么账户数字比单个标的差：<b>8 个标的各算 10,000 是 8 个平行账户，不是一个人拿得出的钱</b>。' +
+    '真实账户只有一个钱包，亏掉的仓位会把后面能用的钱变少 —— 所以账户这本账才是真的。';
+}
+
 /* ================= 策略矩阵 ================= */
 function renderBooks(){
   const box = document.getElementById('bookrow');
@@ -1578,34 +1685,37 @@ function renderBooks(){
   box.innerHTML = keys.map(function(k){
     const b = books[k], L = b.ledger || {};
     const isMain = b.role === 'main';
-    // 每本账在每个标的上"此刻让不让上场"由那个标的自己的制度决定；
-    // 拿不到这一标的时退回账本级的总状态。
+    // 2026-12-25 起，矩阵里的数字一律是"这个策略当账户策略时，账户会怎样"。
+    // 之前这里是"当前标的"的账（BTC −4.94%），和上面的账户卡（−10.50%）并排放，
+    // 两个口径打架 —— 一个账户只有一本账，策略对比也必须在同一个账户上做。
+    const ac = (DATA.accounts && DATA.accounts[k]) || null;
     const row0 = (b.symbols || {})[current] || {};
-    const on = row0.active == null ? !!b.active : !!row0.active;
-    const stText = isMain ? (on ? '运行中 · 允许开新仓' : '运行中 · 这个标的今日不开仓')
+    const on = ac ? (ac.trades >= 0 && !!row0.active) : (row0.active == null ? !!b.active : !!row0.active);
+    const stText = isMain ? (on ? '运行中 · 允许开新仓' : '运行中 · 当前标的今日不开仓')
                           : '对照组 · 制度不让它上场';
     const nSym = Object.keys(b.symbols || {}).length;
     // 大数字给"当前标的"——那是用户正在看、也能逐笔验证的那本账；
     // 多标的合计放小字，并写明是几个标的，避免和上方六器官的单一标的账对不上。
-    const row = (b.symbols || {})[current] || {};
-    const nowRet = row.total_return == null ? null : row.total_return;
-    const nowTrades = row.trades == null ? null : row.trades;
-    const nowWin = row.win_rate == null ? null : row.win_rate;
-    const held = row.has_position ? 1 : 0;
+    const nowRet = ac ? ac.total_return : ((b.symbols||{})[current]||{}).total_return;
+    const nowTrades = ac ? ac.trades : ((b.symbols||{})[current]||{}).trades;
+    const nowWin = ac ? ac.win_rate : ((b.symbols||{})[current]||{}).win_rate;
+    const held = ac ? (ac.holding||[]).length : (((b.symbols||{})[current]||{}).has_position ? 1 : 0);
     return '<div class="bk ' + (on ? 'on' : 'off') + '">' +
       '<div class="bkhead"><span class="bklamp"></span><b>' + esc(b.label || k) + '</b>' +
         '<span class="pill">' + (isMain ? '主策略' : '对照') + '</span>' +
         '<span class="bkst">' + esc(stText) + '</span></div>' +
       '<div class="bkgrid">' +
-        '<div><div class="k">' + esc(current || '—') + (isMain ? ' 收益' : ' 回测') + '</div><b class="' +
+        '<div><div class="k">' + (ac ? '账户收益' : esc(current || '—') + (isMain ? ' 收益' : ' 回测')) + '</div><b class="' +
           (nowRet == null ? '' : cls(nowRet)) + '">' + (nowRet == null ? '—' : fmtSigned(nowRet)) + '</b></div>' +
         '<div><div class="k">成交笔数</div><b>' + (nowTrades == null ? '—' : nowTrades) + '</b></div>' +
         '<div><div class="k">胜率</div><b>' + (nowWin == null ? '—' : (nowWin * 100).toFixed(1) + '%') + '</b></div>' +
-        '<div><div class="k">' + (isMain ? '当前持仓' : '回测末尾') + '</div><b>' +
-          (held ? '有仓' : '空仓') + '</b></div>' +
+        '<div><div class="k">' + (isMain ? '账户持仓' : '回测末尾') + '</div><b>' +
+          (held ? held + ' 个' : '空仓') + '</b></div>' +
       '</div>' +
-      '<div class="bkrule">' + nSym + ' 个标的合计 ' + fmtSigned(L.net_return || 0) +
-        ' · ' + (L.trades || 0) + ' 笔 · 胜率 ' + ((L.win_rate || 0) * 100).toFixed(1) + '%' +
+      '<div class="bkrule">' + (ac
+        ? '账户净值 ' + px2(ac.final) + ' · ' + ac.trades + ' 笔 · 最深回撤 ' + fmtPct(ac.max_dd)
+          + ' · 持仓时间 ' + (ac.exposure*100).toFixed(1) + '%'
+        : nSym + ' 个标的合计 ' + fmtSigned(L.net_return || 0) + ' · ' + (L.trades||0) + ' 笔') +
         ' ｜ ' + esc(b.rules || '') + '</div>' +
     '</div>';
   }).join('');
@@ -1613,7 +1723,7 @@ function renderBooks(){
 
 function render(){
   if(!current || !DATA.symbols[current]) current = Object.keys(DATA.symbols)[0];
-  renderRegime(); renderBooks();
+  renderRegime(); renderAccount(); renderBooks();
   renderTabs(); renderPick(); renderOrgans(); renderFocus(); renderSteps();
   renderTape(); renderByExit(); renderChart(); renderTrades();
   renderScanLine(); renderLogEmpty(); renderInstr();

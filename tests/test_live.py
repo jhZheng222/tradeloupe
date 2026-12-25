@@ -247,9 +247,17 @@ class SnapshotContractTest(unittest.TestCase):
         bars = [{"ts": T0 + i * H, "open": 100 + i, "high": 101 + i,
                  "low": 99 + i, "close": 100.5 + i} for i in range(80)]
         payload = snapshot.build_payload({"BTCUSDT": bars}, "donchian_atr", live={"state": "ok"})
-        # v1.0 起多两个可选顶层字段：regime（制度开关）与 books（策略矩阵，传了才有）
-        self.assertTrue({"meta", "symbols", "live", "regime"} <= set(payload))
-        self.assertLessEqual(set(payload), {"meta", "symbols", "live", "regime", "books"})
+        # v1.0 起多两个可选顶层字段：regime（制度开关）与 books（策略矩阵，传了才有）；
+        # v1.2 起多 account / accounts（账户级账本：一个钱包，多标的共用）
+        self.assertTrue({"meta", "symbols", "live", "regime", "account"} <= set(payload))
+        self.assertLessEqual(set(payload), {"meta", "symbols", "live", "regime",
+                                           "books", "account", "accounts"})
+        acct = payload["account"]
+        for key in ("initial", "final", "total_return", "max_dd", "trades",
+                    "win_rate", "exposure", "equity", "sizing", "by_symbol"):
+            self.assertIn(key, acct)
+        # 账户净额的末点必须等于账户终值 —— 曲线末端和账本数字不许打架
+        self.assertEqual(acct["equity"][-1][1], acct["final"])
         block = payload["symbols"]["BTCUSDT"]
         for key in ("metrics", "equity", "bench", "drawdown", "trades",
                     "last_decision", "empty_day"):

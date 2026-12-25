@@ -233,9 +233,53 @@ def build_books(bars_by_symbol, names, initial=10_000.0, regime_by_symbol=None,
     return books
 
 
+def build_account(bars_by_symbol, strategy_name="regime_portfolio", initial=10_000.0,
+                  sizing="equal", order=None):
+    """账户级：一个账户、一笔现金、多标的共享。这是页面默认要展示的那本账。
+
+    与 build_symbol 的关系：账户是"我到底赚了多少"，标的是"钱是从哪来的"。
+    两本账都算，但**只有账户那本是真实可花的钱** —— 8 个标的同时各算 10,000
+    是 8 个平行宇宙，不是一个人能拿出的钱。
+    """
+    bars = {s: b for s, b in bars_by_symbol.items() if b}
+    if not bars:
+        return None
+    res = engine.run_portfolio(bars, lambda: strategies.load(strategy_name),
+                               initial=initial, order=order, sizing=sizing)
+    m = engine.portfolio_metrics(res, bars)
+    acc = res["account"]
+    eq = _downsample([[p["ts"], p["equity"]] for p in acc["equity"]])
+    # 最后一拍手里拿了什么（页面要显示"现在账户里有什么"）
+    last = acc["equity"][-1] if acc["equity"] else {}
+    by_symbol = {}
+    for sym, r in res["by_symbol"].items():
+        by_symbol[sym] = {
+            "trades": r["trades"], "win_rate": r.get("win_rate", 0.0),
+            "net": r["net"], "contribution": r.get("contribution", 0.0),
+            "fees": r["fees"],
+        }
+    return {
+        "initial": m["initial"], "final": m["final"],
+        "total_return": m["total_return"], "max_dd": m["max_dd"],
+        "trades": m["trades"], "win_rate": m["win_rate"],
+        "profit_factor": m["profit_factor"], "exposure": m["exposure"],
+        "fees_total": m["fees_total"], "avg_hold_bars": m["avg_hold_bars"],
+        "buy_hold": m["buy_hold"], "alpha": m["alpha"],
+        "sizing": acc["sizing"], "budget": acc["budget"],
+        "max_positions": acc["max_positions"],
+        "open_at_end": m["open_at_end"],
+        "equity": eq,
+        "holding": last.get("symbols") or [],
+        "by_symbol": by_symbol,
+        "blocks": len(acc["blocks"]), "signals": len(acc["signals"]),
+        "scanned": acc["scanned"],
+    }
+
+
 def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
                   window=None, generated_at=None, initial=10_000.0, live=None,
-                  books=None, regime_symbol="BTCUSDT"):
+                  books=None, regime_symbol="BTCUSDT", sizing="equal",
+                  with_account=True):
     strat = strategies.load(strategy_name)
     generated_at = generated_at or int(datetime.now(timezone.utc).timestamp() * 1000)
     needed = [strategy_name] + [n for n in (books or []) if n != strategy_name]
@@ -277,6 +321,19 @@ def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
         "regime": reg,
         "symbols": symbols,
     }
+    if with_account:
+        # 每个策略都按"同一个账户"跑一遍，才谈得上对比。
+        # 之前 books 里那本对照账是"8 个标的各 10,000"，和自己主账户不是一个口径 ——
+        # 两个数字并排放着，读者会以为在比同一件事。
+        accounts = {}
+        for name in needed:
+            one = build_account(bars_by_symbol, name, initial, sizing=sizing,
+                                order=list(bars_by_symbol))
+            if one:
+                accounts[name] = one
+        if accounts.get(strategy_name):
+            payload["account"] = accounts[strategy_name]
+            payload["accounts"] = accounts
     if books:
         payload["books"] = build_books(bars_by_symbol, books, initial, states,
                                        runs=runs, main_name=strategy_name)
