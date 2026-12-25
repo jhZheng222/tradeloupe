@@ -116,7 +116,8 @@ class LiveServer:
 
     def __init__(self, host="127.0.0.1", port=8080, status_fn=None, state_fn=None,
                  page_fn=None, symbols_fn=None, set_symbols_fn=None,
-                 activity_fn=None, log=print):
+                 activity_fn=None, brain_context_fn=None, brain_decision_fn=None,
+                 log=print):
         self.host = host
         self.port = port
         self.status_fn = status_fn or (lambda: {})
@@ -128,6 +129,11 @@ class LiveServer:
         # /api/activity：轻量、只读内存，页面 1~2 秒轮询一次靠它
         self.activity_fn = activity_fn or (lambda limit=80, since=0: {
             "events": [], "cycles": 0, "hint": "这个版本没有活动流"})
+        # 大脑（Brain）：长驻 agent 主动来取这一拍要它判断什么、再把判断交回来
+        self.brain_context_fn = brain_context_fn or (lambda: {
+            "pending": False, "hint": "这个版本没接外部大脑，用 --brain-cmd 启动"})
+        self.brain_decision_fn = brain_decision_fn or (lambda body: (
+            400, {"error": "这个版本没接外部大脑", "hint": "用 --brain-cmd 启动后再试"}))
         self.log = log
         self.httpd = None
         self.thread = None
@@ -185,12 +191,14 @@ class LiveServer:
                             except ValueError:
                                 pass
                         self._json(200, server.activity_fn(limit=limit, since=since))
+                    elif path == "/api/brain/context":
+                        self._json(200, server.brain_context_fn())
                     elif path == "/favicon.ico":
                         self._send(204, b"", "image/x-icon")
                     else:
                         self._json(404, {"error": "没有这个地址",
                                          "hint": ("首页是 /，接口是 /api/status、/api/state、"
-                                     "/api/activity、/api/symbols")})
+                                     "/api/activity、/api/symbols、/api/brain/context")})
                 except Exception as exc:  # 任何内部错误都翻译成人话，绝不给白页
                     self._json(500, {"error": "页面这里出了点问题", "detail": f"{type(exc).__name__}",
                                      "hint": "数据没丢，重启 python3 run.py 通常就好"})
@@ -198,8 +206,9 @@ class LiveServer:
             def do_POST(self):
                 path = self.path.split("?")[0].rstrip("/") or "/"
                 try:
-                    if path != "/api/symbols":
-                        self._json(404, {"error": "没有这个地址", "hint": "只有 POST /api/symbols"})
+                    if path not in ("/api/symbols", "/api/brain/decision"):
+                        self._json(404, {"error": "没有这个地址",
+                                         "hint": "只有 POST /api/symbols 和 POST /api/brain/decision"})
                         return
                     # 只收 JSON：text/plain 这类"简单请求"不触发预检，任何网页都能跨站
                     # 打到 127.0.0.1 改本机列表；要求 application/json 会先发预检，挡在外面。
@@ -215,8 +224,10 @@ class LiveServer:
                         length = int(self.headers.get("Content-Length") or 0)
                     except (TypeError, ValueError):
                         length = 0
-                    if length > 64 * 1024:          # 只有一个标的列表，不需要这么大的包
-                        self._json(413, {"error": "发上来的内容太大了", "hint": "标的列表最多 8 个"})
+                    cap = 512 * 1024 if path == "/api/brain/decision" else 64 * 1024
+                    if length > cap:               # 判断可能带很多数字，给大脑放宽一点
+                        self._json(413, {"error": "发上来的内容太大了",
+                                         "hint": "标的列表最多 8 个；判断一次别超过 512KB"})
                         return
                     raw = self.rfile.read(length) if length > 0 else b""
                     try:
@@ -225,7 +236,9 @@ class LiveServer:
                         self._json(400, {"error": "发上来的内容看不懂",
                                          "hint": "刷新页面再试一次；如果一直这样，重启 python3 run.py"})
                         return
-                    code, obj = server.set_symbols_fn(body)
+                    fn = (server.brain_decision_fn if path == "/api/brain/decision"
+                          else server.set_symbols_fn)
+                    code, obj = fn(body)
                     self._json(code, obj)
                 except Exception as exc:
                     self._json(500, {"error": "改标的时出了点问题", "detail": f"{type(exc).__name__}",

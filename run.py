@@ -36,7 +36,7 @@ if sys.version_info < MIN_PY:
 
 BOOKS = ["regime_portfolio", "donchian_atr"]   # 页面策略矩阵要看的几本账：主策略 + 对照组
 
-from tradeloupe import datafeed, live, snapshot, store, watchlist  # noqa: E402
+from tradeloupe import brain, datafeed, live, snapshot, store, watchlist  # noqa: E402
 from tradeloupe import strategies  # noqa: E402
 
 def _code_fingerprint():
@@ -72,9 +72,29 @@ class Runner:
     """一个进程里的全部状态：行情、快照缓存、心跳、扫描标的。"""
 
     def __init__(self, db_path, symbols, strategy, base_url, poll_seconds=60,
-                 offline=False, log=print, get_json=None):
+                 offline=False, log=print, get_json=None,
+                 brain_cmd=None, brain_timeout=60_000, brain_name=None, brain_warmup=0,
+                 brain_push=False):
         self.log = log
         self.strategy = strategy
+        # 大脑：判断交给外部（AI / agent / 脚本），系统只负责数据和钱。
+        # 不接的时候这些全是 None，行为和以前逐字节一样。
+        self.brain = None
+        self.brain_cache = None
+        self.brain_session = None
+        self._brain_warmup = int(brain_warmup or 0)
+        if brain_cmd or brain_push:
+            data_dir = os.path.join(ROOT, "data")
+            self.brain = brain.Brain(
+                mode="push" if brain_push else "cmd", cmd=brain_cmd,
+                timeout_ms=brain_timeout,
+                name=brain_name or brain_cmd or "外部大脑（推送式）",
+                log_path=os.path.join(data_dir, "brain_decisions.jsonl"))
+            self.brain_cache = brain.DecisionCache(
+                os.path.join(data_dir, "brain_cache.jsonl"))
+            self.brain_session = brain.BrainSession(self.brain, self.brain_cache)
+            brain.install(self.brain_session)
+            self.strategy = "brain"
         self.poll_seconds = poll_seconds
         self.offline = offline
         self.store = store.Store(db_path)
@@ -520,6 +540,7 @@ class Runner:
             if self._ledger is None:        # 重启后第一拍走的是复用分支，账本从库里捡回来
                 self._read_ledger_from_db(payload)
             payload["live"] = self.live_block()
+            payload["brain"] = self.brain_block()
             payload["meta"]["generated_at"] = now_ms()
             blob = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
             with self._lock:
@@ -529,10 +550,24 @@ class Runner:
         # 快照里带一份轻量 live（心跳/灯/最后一根），契约与离线页只差这一个顶层字段
         # 顺手把"落库要的那一份"接出来。必须是同一次计算 —— 页面看到的和库里记的
         # 如果来自两次计算，就又是"两套代码各算一遍"的老问题。
+        # 把这一份 bars 绑给大脑，并告诉它"账户现在长什么样"（上一次重算的结果）。
+        # 每次重建都要重绑：库里读出来的 bars 是新对象，id() 会变。
+        if self.brain_session is not None:
+            prev = (cache[1] if cache else None) or {}
+            acc_prev = prev.get("account") or {}
+            pos_prev = {p["symbol"]: p for p in (acc_prev.get("open") or [])
+                        if p.get("symbol") and p.get("qty")}
+            self.brain_session.bind(bars_by_symbol, account={
+                "cash": acc_prev.get("cash"), "equity": acc_prev.get("final"),
+                "max_positions": acc_prev.get("max_positions"),
+                "sizing": acc_prev.get("sizing")}, positions=pos_prev)
+            self.brain_session.ask_from_ts = self._brain_ask_from(bars_by_symbol)
+
         led = {}
         payload = snapshot.build_payload(bars_by_symbol, self.strategy,
                                          generated_at=now_ms(), live=self.live_block(),
                                          books=BOOKS, ledger=led)
+        payload["brain"] = self.brain_block()
         blob = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         with self._lock:
             self._state_json = blob
@@ -591,8 +626,9 @@ class Runner:
                             ensure_ascii=False, default=str)
         except Exception:                     # 策略加载不了就不让账本这步连累页面
             pj = "?"
-        raw = "%s|%s|equal|%.2f|%s|%s" % (self.strategy, pj, 10_000.0, syms,
-                                          _code_fingerprint())
+        raw = "%s|%s|equal|%.2f|%s|%s|%s" % (
+            self.strategy, pj, 10_000.0, syms, _code_fingerprint(),
+            (self.brain.name if self.brain else "-"))
         return "r" + hashlib.sha1(raw.encode()).hexdigest()[:10]
 
     def _write_ledger(self, led):
@@ -643,6 +679,66 @@ class Runner:
             with self._lock:
                 self._quotes = quotes
                 self._quotes_at = now_ms()
+
+    def _brain_ask_from(self, bars_by_symbol):
+        """哪一段历史值得问外部大脑。
+
+        默认只问最新那一拍：pipeline 每拍都从头重算，每拍都问就是 8×4338 次调用。
+        --brain-warmup N 只在第一次重建时放开到最近 N 根，把历史问一次写进缓存，
+        之后每拍还是只问最新。
+        """
+        if self._brain_warmup <= 0:
+            return None                     # None = 只问最新一拍
+        latest = None
+        for bars in bars_by_symbol.values():
+            if bars:
+                latest = bars[-1]["ts"] if latest is None else max(latest, bars[-1]["ts"])
+        if latest is None:
+            return None
+        return latest - self._brain_warmup * live.INTERVAL_MS
+
+    def brain_block(self):
+        """给页面用的 brain 形状。没接大脑时也返回一个（enabled=False），页面不用判空。"""
+        if self.brain is None:
+            return {"enabled": False, "name": "内置策略：%s" % self.strategy,
+                    "mode": "builtin", "status": "idle", "request_id": None,
+                    "as_of": None, "latency_ms": None, "decisions_n": 0,
+                    "last_symbol": None, "last_reason": None, "last_action": None,
+                    "error": None, "errors": [], "calls": 0,
+                    "cache_n": len(self.brain_cache) if self.brain_cache else 0,
+                    "timeout_ms": None, "log_path": None}
+        blk = self.brain.block()
+        blk["cache_n"] = len(self.brain_cache) if self.brain_cache else 0
+        return blk
+
+    def brain_context(self):
+        """GET /api/brain/context：长驻 agent 来取这一拍要它判断什么。"""
+        if self.brain is None:
+            return {"pending": False,
+                    "hint": "这个实例没接外部大脑；用 --brain-cmd 启动"}
+        ctx = self.brain.context()
+        if ctx is None:
+            return {"pending": False,
+                    "hint": "现在没有等着判断的请求（只在 4h 收盘有新 K 线时才发）",
+                    "as_of": (self.brain.block().get("as_of"))}
+        return {"pending": True, "context": ctx}
+
+    def brain_decision(self, body):
+        """POST /api/brain/decision：长驻 agent 把判断交回来。"""
+        if self.brain is None:
+            return 400, {"ok": False,
+                         "error": "这个实例没接外部大脑",
+                         "hint": "用 --brain-cmd 启动；命令式不需要这个接口"}
+        if not isinstance(body, dict):
+            return 400, {"ok": False, "error": "发上来的不是一个 JSON 对象"}
+        ok, why = self.brain.submit(body)
+        if ok:
+            self._push_event("brain", None, "大脑交回判断（%d 条）"
+                             % len(body.get("decisions") or []), {})
+            return 200, {"ok": True, "why": why}
+        # 过期 / 重复 / 没有等着的请求：不动手，但要让人看见原因
+        code = 409 if "已经收过" in why else 400
+        return code, {"ok": False, "error": why}
 
     def live_block(self):
         """给 /api/state 用的轻量 live：只放页面判灯要用的字段，不带仓位。"""
@@ -751,6 +847,19 @@ def main(argv=None):
     ap.add_argument("--base-url", default=datafeed.BASE_URL, help="行情地址（测试时可换成假服务）")
     ap.add_argument("--poll", type=int, default=60, help="多少秒问一次行情")
     ap.add_argument("--offline", action="store_true", help="不联网，只看已缓存的数据")
+    ap.add_argument("--brain-cmd", default=None,
+                    help="把判断交给外部命令：每根新 K 线把 context 写它的 stdin，"
+                         "读它的 stdout 当判断。例：--brain-cmd 'python3 examples/brain_echo.py'")
+    ap.add_argument("--brain-timeout", type=float, default=60.0,
+                    help="等大脑回话多少秒（默认 60）。超时就这一拍不动手")
+    ap.add_argument("--brain-push", action="store_true",
+                    help="推送式：不起子进程，等长驻 agent 自己来取 "
+                         "GET /api/brain/context、交回 POST /api/brain/decision")
+    ap.add_argument("--brain-name", default=None,
+                    help="页面上显示的大脑名字（默认就是你给的命令）")
+    ap.add_argument("--brain-warmup", type=int, default=0,
+                    help="启动时先把最近 N 根 K 线各问一次大脑（默认 0 = 只问最新一拍）。"
+                         "4h 周期下 120 根是 20 天，用来给页面攒一段可看的历史")
     args = ap.parse_args(argv)
 
     port, warning = live.bind_or_explain(args.host, args.port)
@@ -767,7 +876,11 @@ def main(argv=None):
 
     try:
         runner = Runner(args.db, args.symbols, args.strategy, args.base_url,
-                        poll_seconds=args.poll, offline=args.offline)
+                        poll_seconds=args.poll, offline=args.offline,
+                        brain_cmd=args.brain_cmd,
+                        brain_timeout=int(args.brain_timeout * 1000),
+                        brain_name=args.brain_name, brain_warmup=args.brain_warmup,
+                        brain_push=args.brain_push)
     except watchlist.WatchlistError as exc:
         print(f"  标的列表有问题：{exc}")
         return 2
@@ -775,16 +888,17 @@ def main(argv=None):
     page_html = load_page_template(args.template).replace("__DATA_JSON__", "null")
 
     print(f"  数据库：{args.db}")
-    print(f"  策略  ：{args.strategy}（纸面，1x 现货只做多）")
+    if runner.brain is not None:
+        print(f"  大脑  ：外部（{runner.brain.name}）· 超时 {args.brain_timeout:g}s"
+              f" · 预热 {args.brain_warmup} 根")
+        print("          它只出判断（进/出/不动 + 止损 + 理由），钱和风控仍由系统管。")
+    else:
+        print(f"  策略  ：{args.strategy}（纸面，1x 现货只做多）")
     print(f"  标的  ：{', '.join(runner.watchlist)} · 4h")
     print(f"          页面里可以自己加减（最多 {watchlist.MAX_SYMBOLS} 个），选过会自动记住。")
     if args.offline:
         print("  模式  ：离线（不联网）")
     print("  正在取第一根数据……（首次启动需要几秒到一分钟，请稍等）")
-
-    ok, inserted = runner.cycle()
-    if not ok and not args.offline:
-        print(f"  提示：{runner.feed.last_error}")
 
     server = live.LiveServer(host=args.host, port=port,
                              status_fn=runner.status,
@@ -792,8 +906,15 @@ def main(argv=None):
                              page_fn=lambda: page_html,
                              symbols_fn=runner.symbols_block,
                              set_symbols_fn=runner.apply_symbols,
-                             activity_fn=runner.activity)
+                             activity_fn=runner.activity,
+                             brain_context_fn=runner.brain_context,
+                             brain_decision_fn=runner.brain_decision)
     server.start()
+    # 先起页面再跑第一拍：推送式大脑的第一次判断要等 agent 来交，
+    # 如果先跑 cycle，HTTP 还没监听，agent 根本连不上 —— 只能干等到超时。
+    ok, inserted = runner.cycle()
+    if not ok and not args.offline:
+        print(f"  提示：{runner.feed.last_error}")
 
     print()
     print(f"  打开页面： {server.url}")

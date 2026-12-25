@@ -26,3 +26,5 @@ data/*.db
 data/*.db-wal
 data/*.db-shm
 data/run*.log
+data/brain_cache.jsonl
+data/brain_decisions.jsonl
