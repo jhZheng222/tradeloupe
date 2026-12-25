@@ -47,6 +47,7 @@ BOOKS = ["regime_portfolio", "donchian_atr"]   # 页面策略矩阵要看的几�
 from tradeloupe import (brain, context as context_mod, costs, cycle as cycle_mod,  # noqa: E402
                         datafeed, live, livefeed, proxy, settings, snapshot, store, watchlist)
 from tradeloupe import policy as policy_mod  # noqa: E402
+from tradeloupe import rules as rules_mod  # noqa: E402
 from tradeloupe import strategies  # noqa: E402
 
 # 「这一拍」的原始往返日志：0600、约 200 行轮转、不进 SQLite（见 tradeloupe/cycle.py）。
@@ -592,6 +593,10 @@ class Runner:
             next_cycle_in_s=acts["next_cycle_in_s"],
             beat=beat, brain_block=self.brain_block(), account=acct,
             scan=acts.get("scan"), seq=acts["seq"])
+
+    def rules(self):
+        """GET /api/rules：规则手册（只读）。数字全部来自 policy / costs / 策略声明。"""
+        return rules_mod.rules_view(self.policy, self.strategy)
 
     def live_valuation(self):
         """此刻值多少钱：实时价 × 持仓 + 现金。
@@ -1680,7 +1685,8 @@ def main(argv=None):
                              set_settings_fn=settings.api_post,
                              # 一拍一档 + 轻量轮询：页面「这一拍」与 5 秒心跳都读这里
                              cycle_fn=runner.cycle_view,
-                             light_fn=runner.light)
+                             light_fn=runner.light,
+                             rules_fn=runner.rules)
     server.start()
     # 先起页面再跑第一拍：推送式大脑的第一次判断要等 agent 来交，
     # 如果先跑 cycle，HTTP 还没监听，agent 根本连不上 —— 只能干等到超时。

@@ -665,6 +665,12 @@ body.can-cfg #brainCfg{display:inline-flex}
 .beatrow .a{min-width:112px}
 .beatrow .w{flex:1;min-width:200px;margin:0}
 .beatrow .st{min-width:56px;text-align:right}
+.rgwarn{color:var(--warn)}
+.rgtable td{vertical-align:top}
+/* 规则手册：账本指纹是一串没有空格的长 token，不折行会把整个弹窗撑出横向滚动 */
+#rulesBody code{word-break:break-all;font-size:11.5px}
+@media (max-width:640px){#rulesBody .rgtable{font-size:11px}
+  #rulesBody .pnlscroll{max-width:100%}}
 @media (max-width:560px){
   .beatrow .s{min-width:0}
   .beatrow .a{min-width:0;flex:1 1 auto}
@@ -716,6 +722,7 @@ body.can-cfg #brainCfg{display:inline-flex}
       <span class="capsule" id="capsule">等待第一拍…</span>
       <span class="pill" id="livechip" hidden>实时</span>
       <span class="pill" id="vertag">v1.17 · 风险定仓</span>
+      <button class="btn" id="rulesBtn" title="规则手册：红线、节奏、成本、参数区间、判断器">📖 规则</button>
       <button class="btn" id="beatBtn" title="看这一拍：问了什么、回了什么、被什么拦下">🔍 这一拍</button>
       <button class="btn" id="brainCfg" title="配判断从哪来：内置 / 外部命令 / 推送式 / LLM">⚙ 大脑设置</button>
       <span id="gen" class="note" style="margin:0"></span>
@@ -964,6 +971,20 @@ body.can-cfg #brainCfg{display:inline-flex}
       <button class="btn" id="cfgSave">保存</button>
       <button class="btn" id="cfgCancel">取消</button>
       <div class="cfgmsg" id="cfgMsg"></div>
+    </div>
+  </div>
+</div>
+<div class="modal" id="rulesModal" hidden>
+  <div class="modalbox" role="dialog" aria-modal="true" aria-labelledby="rulesTitle"
+       style="width:min(880px,100%)">
+    <div class="modalhead">
+      <b id="rulesTitle">规则手册</b>
+      <span class="note" style="margin:0" id="rulesSub">只读 · 数字全部来自本机代码</span>
+      <button class="x" id="rulesClose" title="关闭">×</button>
+    </div>
+    <div class="modalbody" id="rulesBody"></div>
+    <div class="modalfoot">
+      <span class="note" style="margin:0">内置策略的规则是代码，本页只解释、不在页面里编辑；参数在「设置」里改。</span>
     </div>
   </div>
 </div>
@@ -3661,6 +3682,114 @@ function beatClose(){
   document.body.classList.remove('modal-open');
   const btn = q('beatBtn'); if(btn) btn.focus();
 }
+/* ================= 规则手册（只读；内容全部由 /api/rules 给，页面不写死数字） ================= */
+let RULES_CACHE = null;
+function rulesTable(head, rows){
+  return '<div class="pnlscroll" style="margin-top:6px"><table class="pnltable rgtable"><thead><tr>' +
+    head.map(h => '<th>' + esc(h) + '</th>').join('') + '</tr></thead><tbody>' +
+    rows.map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') +
+    '</tbody></table></div>';
+}
+function renderRules(v){
+  const out = [];
+  if(!v || v.hint){
+    return '<div class="note">' + esc((v && v.hint) || '规则读不出来') + '</div>';
+  }
+  out.push('<div><div class="k">一句话规则</div><div class="note" style="margin:4px 0 0">' +
+    esc(v.summary || '—') + '</div></div>');
+
+  out.push('<div><div class="k">1 · 系统红线（写死，不可改）</div>' +
+    rulesTable(['红线', '具体', '为什么不能改'],
+      (v.redlines || []).map(r => [esc(r.title), esc(r.concretely), esc(r.why)])) + '</div>');
+
+  out.push('<div><div class="k">2 · 多久看一次、什么时候成交</div>' +
+    rulesTable(['环节', '节奏', '说明'],
+      (v.pacing || []).map(r => [esc(r.what), esc(r.when), esc(r.note)])) + '</div>');
+
+  const c = v.cost || {};
+  out.push('<div><div class="k">3 · 成本假设</div><div class="note" style="margin:4px 0 0">' +
+    esc(c.note || '—') + '<br>' + esc(c.round_trip_text || '') +
+    '<br>来源：' + esc(c.source || 'costs.py') + '</div></div>');
+
+  out.push('<div><div class="k">4 · 可调参数（当前 / 默认 / 合法范围）</div>' +
+    rulesTable(['参数', '当前', '默认', '合法范围', '一句话影响', '改了换不换账本'],
+      (v.params || []).map(p => [
+        '<b>' + esc(p.label) + '</b><br><span class="note" style="margin:0">' + esc(p.key) + '</span>',
+        '<b>' + esc(String(p.now)) + '</b>',
+        esc(String(p.default)),
+        esc(p.range),
+        esc(p.effect),
+        p.ledger ? '<span class="rgwarn">换（账户重新起算，旧账保留）</span>' : '不换'
+      ])) + '</div>');
+
+  const st = v.strategy;
+  if(st){
+    const ps = Object.keys(st.params || {}).map(k => esc(k) + ' = ' + esc(String(st.params[k]))).join(' · ');
+    out.push('<div><div class="k">5 · 现在的判断器</div><div class="note" style="margin:4px 0 0">' +
+      '<b>' + esc(st.label || '—') + '</b>（' + esc(st.slug || '—') + '）<br>' +
+      esc(st.rules || '') + (st.note ? '<br>怎么扫：' + esc(st.note) : '') +
+      (ps ? '<br>它的参数：' + ps : '') +
+      '<br>本页只解释，不在页面里编辑（规则就是代码）。</div></div>');
+  }
+
+  const b = v.brain || {};
+  out.push('<div><div class="k">6 · 外部大脑怎么对接</div><div class="note" style="margin:4px 0 0">' +
+    '判断规则归：' + esc(b.rule_owner || '—') + '<br>' +
+    '我们给什么：' + esc(b.we_give || '—') + '<br>' +
+    '我们要什么：' + esc(b.we_want || '—') + '<br>' +
+    '我们怎么校验：' + esc(b.we_check || '—') + '</div></div>');
+
+  out.push('<div><div class="k">7 · 这一版的口径</div><div class="note" style="margin:4px 0 0">' +
+    esc(v.note || '') + '<br>账本指纹：<code>' + esc(v.fingerprint || '') + '</code></div></div>');
+  return out.join('');
+}
+async function rulesLoad(){
+  const body = q('rulesBody');
+  if(!body) return;
+  if(!LIVE){                        // 离线页：规则是代码里的常量，离线没有后台就不编造
+    body.innerHTML = '<div class="note">离线快照没有规则接口：这份手册要连上本地后台（' +
+      '双击 打开看板.command 或 python3 run.py）才读得到。</div>';
+    return;
+  }
+  if(RULES_CACHE){ body.innerHTML = renderRules(RULES_CACHE); return; }
+  body.innerHTML = '<div class="note">正在读规则…</div>';
+  try{
+    const r = await fetch('/api/rules', {cache:'no-store'});
+    const obj = await r.json();
+    RULES_CACHE = obj;
+    body.innerHTML = renderRules(obj);
+  }catch(e){
+    body.innerHTML = '<div class="note">连不上本地后台，规则读不出来。</div>';
+  }
+}
+function rulesOpen(){
+  const m = q('rulesModal');
+  if(!m) return;
+  rulesLoad();
+  m.hidden = false;
+  document.body.classList.add('modal-open');
+  const btn = q('rulesClose'); if(btn) btn.focus();
+}
+function rulesClose(){
+  const m = q('rulesModal');
+  if(!m || m.hidden) return;
+  m.hidden = true;
+  document.body.classList.remove('modal-open');
+  const btn = q('rulesBtn'); if(btn) btn.focus();
+}
+(function bindRules(){
+  if(q('rulesBtn')) q('rulesBtn').onclick = rulesOpen;
+  if(q('rulesClose')) q('rulesClose').onclick = rulesClose;
+  if(q('rulesModal')) q('rulesModal').onclick = e => {
+    if(e.target && e.target.id === 'rulesModal') rulesClose();
+  };
+  document.addEventListener('keydown', e => {
+    const m = q('rulesModal');
+    if(!m || m.hidden) return;
+    if(e.key === 'Escape') rulesClose();
+  });
+})();
+
 (function bindBeat(){
   if(q('beatBtn')) q('beatBtn').onclick = beatOpen;
   if(q('beatClose')) q('beatClose').onclick = beatClose;

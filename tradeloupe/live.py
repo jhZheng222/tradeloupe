@@ -124,7 +124,7 @@ class LiveServer:
                  page_fn=None, symbols_fn=None, set_symbols_fn=None,
                  activity_fn=None, brain_context_fn=None, brain_decision_fn=None,
                  settings_fn=None, set_settings_fn=None, cycle_fn=None,
-                 light_fn=None, log=print):
+                 light_fn=None, rules_fn=None, log=print):
         self.host = host
         self.port = port
         self.status_fn = status_fn or (lambda: {})
@@ -148,6 +148,9 @@ class LiveServer:
             "notes": ["这个版本没有一拍一档（用 python3 run.py 启动后再试）"]})
         # /api/light：5 秒轮询的轻量形状（不带标的明细、不带原文）
         self.light_fn = light_fn or (lambda: {"hint": "这个版本没有轻量轮询"})
+        # /api/rules：规则手册（只读，数字全部来自 policy / costs / 策略声明）
+        self.rules_fn = rules_fn or (lambda: {
+            "hint": "这个版本没有规则手册（用 python3 run.py 启动后再试）"})
         self.settings_fn = settings_fn or (lambda: (
             200, {"brain": {"kind": "builtin"}, "effective": None,
                   "restart_required": False,
@@ -231,6 +234,8 @@ class LiveServer:
                         self._json(200, server.cycle_fn(bar_ts=bar_ts, symbol=symbol))
                     elif path == "/api/light":
                         self._json(200, server.light_fn())
+                    elif path == "/api/rules":
+                        self._json(200, server.rules_fn())
                     elif path == "/api/brain/context":
                         self._json(200, server.brain_context_fn())
                     elif path == "/api/settings":
@@ -241,7 +246,7 @@ class LiveServer:
                     else:
                         self._json(404, {"error": "没有这个地址",
                                          "hint": ("首页是 /，接口是 /api/status、/api/state、"
-                                     "/api/cycle、/api/light、/api/activity、/api/symbols、"
+                                     "/api/cycle、/api/light、/api/rules、/api/activity、/api/symbols、"
                                      "/api/brain/context")})
                 except Exception as exc:  # 任何内部错误都翻译成人话，绝不给白页
                     self._json(500, {"error": "页面这里出了点问题", "detail": f"{type(exc).__name__}",
