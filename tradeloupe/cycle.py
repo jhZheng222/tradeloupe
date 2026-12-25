@@ -223,6 +223,9 @@ def build_entry(bar_ts, cycle, at, new_bars, brain_block, decisions, executed,
             "risk_state": d.get("risk_state"),
             "risk_code": d.get("risk_code"),
             "risk_note": d.get("risk_note"),
+            # 这一单的钱怎么算出来的（六项数值 + 瓶颈项）。没有排单就是 None，
+            # 页面照实写"这一拍没排单"，不编一个算式出来。
+            "spend_breakdown": d.get("spend_breakdown"),
             "executed": ex,
         }
     return {"bar_ts": int(bar_ts) if bar_ts is not None else None,
@@ -254,6 +257,10 @@ def cycle_view(book, bar_ts=None, symbol=None, raw_path=None):
             b["answer_at"] = rc.get("ts")
             # 没有原文就别写"取自哪里"：否则页面上会出现"取自 brain_raw.jsonl"+空白
             b["answer_source"] = "brain_raw.jsonl" if text else None
+            # 来源照实说：warmup 是"启动时对最新根补问的一次"，不是心跳那一拍。
+            # （以前 ts == 最新根一律写 live，重启那一次会被当成"今晚这一拍真问过"。）
+            if rc.get("source"):
+                b["answer_call"] = rc.get("source")
         if not b.get("asked_this_beat"):
             out.setdefault("notes", []).append(
                 "这一拍没问大脑（请求号属于另一拍），下面各标的的判断不是这一拍问出来的")
@@ -262,6 +269,11 @@ def cycle_view(book, bar_ts=None, symbol=None, raw_path=None):
             out.setdefault("notes", []).append("这一拍被下一拍顶掉了：没等到回答，按不动手处理")
         if b.get("state") == "replay":
             out.setdefault("notes", []).append("这一拍是回放/预热问的，不是实时心跳")
+        # 启动补问：只有"这一拍真问过"时才提 —— 否则同时说"没问大脑"和
+        # "这一拍的回答是补问的"是自相矛盾（第 4 段那些判断根本不是这拍的）。
+        if b.get("answer_call") == "warmup" and b.get("asked_this_beat"):
+            out.setdefault("notes", []).append(
+                "这一拍的回答是启动时补问的（不是心跳那一拍问的），原始往返里标 warmup")
         if not b.get("answer"):
             out.setdefault("notes", []).append(MISSING_DOC)
 
@@ -305,13 +317,24 @@ def light_view(*, now, cycles, new_bars, poll_seconds, next_cycle_in_s, beat,
                   "latency_ms": b.get("latency_ms"),
                   "decisions_n": b.get("decisions_n"),
                   "error": b.get("error")},
-        # 账户字段沿用 /api/state 的口径（equity_now = 此刻净值，final = 回放末值）
+        # 账户字段沿用 /api/state 的口径（equity_now = 此刻净值，final = 回放末值）。
+        # 顶栏那几个数要能被 5 秒轮询刷新，所以这里把**页面要显示的每一个数**
+        # 都由服务端给全 —— 页面只念不算（净值和现金一减得持仓市值，那就是页面在算账）。
         "money": {"equity": _num(acc.get("equity_now", acc.get("final"))),
                   "cash": _num(acc.get("cash")),
                   "positions": len(acc.get("open_positions") or []),
+                  "positions_value": _num(acc.get("positions_value")),
                   "unrealized": _num(acc.get("unrealized_pnl")),
+                  "unrealized_pct": _num(acc.get("unrealized_pct")),
                   "realized": _num(acc.get("realized_pnl")),
-                  "open_risk": _num((acc.get("open_risk_parts") or {}).get("total"))},
+                  "realized_count": acc.get("realized_count"),
+                  "realized_wins": acc.get("realized_wins"),
+                  "realized_losses": acc.get("realized_losses"),
+                  "initial": _num(acc.get("initial")),
+                  "open_risk": _num((acc.get("open_risk_parts") or {}).get("total")),
+                  "open_risk_held": _num((acc.get("open_risk_parts") or {}).get("held")),
+                  "open_risk_pending": _num((acc.get("open_risk_parts") or {}).get("pending")),
+                  "open_risk_cap": _num(acc.get("open_risk_cap"))},
         "scan": {"text": (scan or {}).get("text"), "bars": (scan or {}).get("bars")},
     }
 

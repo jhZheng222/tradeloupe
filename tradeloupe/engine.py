@@ -369,6 +369,9 @@ class PortfolioPipeline:
         # 以前那几处读的是单标的独立回测（各 10,000 的平行宇宙），于是账户里没买
         # 的标的会说"已经有这笔仓位" —— 账户对、日志错，用户一眼就看出来。
         self.last_eval = {}
+        # 最近一次 _plan_spend 的金额算式（六项数值 + 瓶颈项）。排单时抄进 last_eval，
+        # 页面「这一拍」第 5 段据此念"为什么只买了这么点"，而不是让前端自己再算一遍。
+        self._last_spend = None
         self.scanned = self.scanned_ready = 0
         self.seq = 0                        # 事件序号（给信号发身份证用）
 
@@ -560,14 +563,25 @@ class PortfolioPipeline:
         """
         # 价格先过一遍有限性检查：equal / full 以前直接返回，0 会 ZeroDivisionError、
         # NaN 会算出 qty=nan 的仓位，坏数据就这么漏进了账本。
+        self._last_spend = None
         px = _finite(px, 0.0) or 0.0
         if px <= 0:
             return 0.0, None, {"code": "too_small",
                                "text": "这一拍没有可用价格（收到的价格是空值/坏值），不下单"}, 0.0
         if self.sizing == "full":
+            self._last_spend = {"sizing": "full", "want": self.cash, "room_pos": None,
+                                "room_total": None, "room_open": None,
+                                "room_risk": None, "room_cash": self.cash,
+                                "spend": self.cash, "binding": "cash"}
             return self.cash, None, None, (_finite(pb.get("stop_distance"), 0.0) or 0.0)
         if self.sizing == "equal":
-            return min(self.budget, self.cash), None, None, (_finite(pb.get("stop_distance"), 0.0) or 0.0)
+            amt = min(self.budget, self.cash)
+            self._last_spend = {"sizing": "equal", "want": self.budget, "room_pos": None,
+                                "room_total": None, "room_open": None,
+                                "room_risk": None, "room_cash": self.cash,
+                                "spend": amt,
+                                "binding": "cash" if self.cash <= self.budget else "want"}
+            return amt, None, None, (_finite(pb.get("stop_distance"), 0.0) or 0.0)
 
         pol, eq = self.pol, self._last_eq
         cap = eq * pol["max_position"]
@@ -641,6 +655,21 @@ class PortfolioPipeline:
 
         spend = min([x for x in (want, room_pos, room_total, room_risk, room_open,
                                  self.cash) if x is not None])
+        # 金额算式（v1.19 A）：六项候选值 + 谁把这一单压小，一起记下来。
+        # 口径照 `min` 的候选顺序取"第一项达到最小值的" —— 页面上就写这一项是瓶颈。
+        # 只记数值，不存算式字符串（拍板：数值 + binding）。
+        _cands = (("want", want), ("room_pos", room_pos), ("room_total", room_total),
+                  ("room_risk", room_risk), ("room_open", room_open),
+                  ("cash", self.cash))
+        self._last_spend = {"sizing": self.sizing,
+                            "want": round(want, 2),
+                            "room_pos": None if room_pos is None else round(room_pos, 2),
+                            "room_total": None if room_total is None else round(room_total, 2),
+                            "room_risk": None if room_risk is None else round(room_risk, 2),
+                            "room_open": None if room_open is None else round(room_open, 2),
+                            "room_cash": round(self.cash, 2),
+                            "spend": round(spend, 2),
+                            "binding": next((k for k, v in _cands if v == spend), "want")}
         floor = eq * pol["min_order"]
         if spend <= 0 and floor <= 0:
             # min_order_pct=0 时 floor 也是 0，"0 < 0" 不成立 → 会拿 0 元去排单，
@@ -921,6 +950,7 @@ class PortfolioPipeline:
                 ok = False
                 block_code = "nothing_to_add"
                 block_text = PIPELINE_BLOCK_TEXT["nothing_to_add"]
+            add_bd = None
             if d.enter or d.add:
                 sig = self._signal(ts=b["ts"], symbol=s, close=b["close"],
                                    upper=d.diag.get("upper"), atr=d.diag.get("atr"),
@@ -934,6 +964,9 @@ class PortfolioPipeline:
                     # 加仓单也要过组合级风险这道门（预占按这一笔实际要亏的钱算）
                     add_plan = {"stop_distance": d.stop_distance, "add": True}
                     blk = self._reserve_block(s, "add", px=b["close"], pb=add_plan)
+                    # 加仓这一笔的金额算式（同一组参数算出来的，见 _plan_spend）
+                    if self._last_spend:
+                        add_bd = dict(self._last_spend)
                     if blk:
                         addable = False
                         block_code, block_text = blk["code"], blk["text"]
@@ -972,6 +1005,9 @@ class PortfolioPipeline:
                                   else ("blocked" if ((d.enter or d.add) and not ok)
                                         else "idle"))),
             }
+            if add_bd:
+                # 加仓这一单的钱是怎么算出来的（页面第 5 段念这个）
+                self.last_eval[s]["spend_breakdown"] = add_bd
             if ok:
                 wanted.append({"symbol": s, "stop_distance": d.stop_distance,
                                "diag": d.diag,
@@ -1012,14 +1048,21 @@ class PortfolioPipeline:
                 continue
             blk = self._reserve_block(w["symbol"], "buy",
                                       px=w.get("signal_close"), pb=w)
+            # 这一单的金额算式：上面那次 _reserve_block 内部就是用同一组参数算的，
+            # 所以 _last_spend 现在正是"这一单"的六项数值（不是别人的）。
+            _bd = dict(self._last_spend) if self._last_spend else None
             if blk:
                 self._mark_eval(w["symbol"], "blocked", blk["code"], blk["text"])
+                if _bd:
+                    self.last_eval[w["symbol"]]["spend_breakdown"] = _bd
                 blk = dict(blk, signal_id=w["signal_id"], signal_ts=w["signal_ts"],
                            symbol=w["symbol"])
                 self.blocks.append(blk)
                 ev["blocks"].append(blk)
                 continue
             self._mark_eval(w["symbol"], "pending_buy", None, None)
+            if _bd:
+                self.last_eval[w["symbol"]]["spend_breakdown"] = _bd
             # 排队即预占组合风险：这张单要等下一根开盘才成交，中间那段时间额度不能算空的
             w = dict(w, risk_reserve=self._reserve_for(
                 w["symbol"], "buy", px=w.get("signal_close"), pb=w))

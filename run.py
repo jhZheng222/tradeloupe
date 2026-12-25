@@ -1413,6 +1413,10 @@ class Runner:
             self._record_beat(inserted)
         except Exception as exc:      # 一拍一档是展示用的旁路，同样不许拖垮主循环
             self.log(f"  记这一拍时出了点问题（已跳过）：{type(exc).__name__}: {exc}")
+        # 第一拍跑完了：之后对"最新那根"的问才算是心跳那一拍问的。
+        # 启动时那次重建对最新根的补问已经按 warmup 记进 brain_raw（见 source_for）。
+        if self.brain_session is not None and not self.brain_session.live_started:
+            self.brain_session.live_started = True
         last_bar = self._last_bar_ts()
         state = self.feed.state if not self.offline else "offline"
         pos = self._position_summary()

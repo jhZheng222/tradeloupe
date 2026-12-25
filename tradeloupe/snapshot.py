@@ -208,6 +208,8 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
                           if live_eval.get("has_position") else
                           (live_eval.get("upper")
                            or last_decision.get("exit_line"))),
+            # 金额算式（v1.19 A）：页面第 5b 段念的就是这几项，页面不自己算。
+            "spend_breakdown": live_eval.get("spend_breakdown"),
             "source": "account",
         })
 
@@ -397,6 +399,9 @@ def eval_rows(acc, open_rows):
             "entry_px": (row.get("entry_px") if row else None),
             "unrealized_pct": (row.get("unrealized_pct") if row else 0.0),
             "action": action,
+            # 金额算式（v1.19 A）：引擎排单时记的六项数值 + 瓶颈项，页面只念不算。
+            # 没有排单的那一拍就是 None —— 页面写"这一拍没排单，所以没有金额算式"。
+            "spend_breakdown": e.get("spend_breakdown"),
         }
     return last_eval
 

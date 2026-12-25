@@ -1057,6 +1057,9 @@ class BrainSession:
         self.ask_from_ts = None           # None = 只问最新一拍
         self.asked_before = None          # 上次已经问过到哪一根（库里 meta）
         self.asked_as_of = set()          # 这次重建里问过哪些拍
+        # 启动后第一次重建时对"最新那根"补问的那一次，不是心跳那一拍。
+        # Runner 跑完第一拍会把它置 True，之后最新根的问才算 live（见 source_for）。
+        self.live_started = False
 
     def set_live(self, cash=None, equity=None, positions=None,
                  max_positions=None, sizing=None, risk=None, recent_trades=None):
@@ -1203,15 +1206,19 @@ class BrainSession:
         return res.get("decisions") or {}
 
     def source_for(self, ts):
-        """这一问是实时心跳还是回放/预热。
+        """这一问是实时心跳、启动补问，还是回放。
 
-        实时心跳问的一定是"最新那根"（`ask_from_ts` 为 None 或等于最新根）；
-        往前翻历史都是回放 —— 原始往返日志里要分开写，不能让人以为
-        "今晚那一拍真问过"。
+        - `live`：心跳那一拍真问的（最新那根，且系统已经跑完过第一拍）；
+        - `warmup`：启动后第一次重建时对"最新那根"补问的那一次 —— 它确实是实时数据，
+          但不是心跳触发的那一拍，原始往返日志里单独标，页面也照实说；
+        - `replay`：往前翻历史。
+
+        leader seq505 的观察就出在这里：以前只要 `ts == 最新根` 就写 `live`，
+        于是重启时补问的那一次被当成"今晚这一拍真问过"。
         """
         newest = max((b[-1]["ts"] for b in self.bars.values() if b), default=None)
         if newest is None or ts == newest:
-            return "live"
+            return "live" if self.live_started else "warmup"
         return "replay"
 
 
