@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from . import costs, engine, policy as policy_mod, regime, strategies, tape
+from . import costs, engine, policy as policy_mod, regime, rules as rules_mod, strategies, tape
 
 
 def _fmt_day(ts):
@@ -45,7 +45,7 @@ def gap_free(bars, step_ms=4 * 3600 * 1000):
 
 
 def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol="", res=None,
-                 sizing=None, live_eval=None):
+                 sizing=None, live_eval=None, timeframe="4h"):
     strat = strategies.load(strategy_name)
     if res is None:                 # 允许复用外部已经算过的回测结果，避免同一份数据跑两遍
         res = engine.run(bars, strat, initial)
@@ -138,7 +138,9 @@ def build_symbol(bars, strategy_name="donchian_atr", initial=10_000.0, symbol=""
             }
             break
 
-    tape_data = tape.build_tape(res, bars, rule=getattr(strat, "scan_note", "") or strat.rules,
+    tape_data = tape.build_tape(res, bars,
+                               rule=(rules_mod.tf_note(getattr(strat, "scan_note", ""), timeframe)
+                                     or strat.rules),
                                initial=initial)
     tape_data["scan_sample"] = scan_sample
     by_exit = tape.build_by_exit(res)
@@ -653,7 +655,7 @@ def build_payload(bars_by_symbol, strategy_name="donchian_atr", timeframe="4h",
             continue
         symbols[sym] = build_symbol(bars, strategy_name, initial, sym,
                                     runs.get((strategy_name, sym)), sizing=eff_sizing,
-                                    live_eval=eval_by_sym.get(sym))
+                                    live_eval=eval_by_sym.get(sym), timeframe=timeframe)
 
     # 制度开关：每个标的按它自己的已收盘日线判，一天只变一次。
     # 之前这里只算 BTC 一份、页面也只显示 BTC，但账本实际是按标的自己跑的 ——

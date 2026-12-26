@@ -278,6 +278,11 @@ def build_context(as_of, bars_by_symbol, positions=None, account=None,
         "request_id": request_id_for(as_of),
         "as_of": int(as_of),
         "timeframe": timeframe,
+        # 默认提示词里那句「4 小时 K 线」是文本、不随 --interval 变；
+        # 换周期时在这儿补一句机器可读的更正，别让大脑按 4h 的节奏想 15m 的图
+        "timeframe_note": (None if timeframe == "4h" else
+                           "本次决策周期是 %s（提示词里写的 4 小时以 timeframe 字段为准）"
+                           % timeframe),
         "context_version": context.CONTEXT_VERSION,
         "context_tfs": list(tfs),
         "symbols": symbols,

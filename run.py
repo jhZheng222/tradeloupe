@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import signal
+import sqlite3
 import sys
 import threading
 import time
@@ -29,8 +30,64 @@ from datetime import datetime
 ROOT = os.path.dirname(os.path.abspath(__file__))
 _BAR_UNSET = object()          # "这个桶还没标过是哪一拍"（区别于 bar_ts 恰好是 None）
 
-# v1.18 第 3 步：决策只认 4h 收盘；其余周期只作"上下文"（喂大脑/画图），不触发决策。
+# v1.21：决策周期可配。`DECISION_INTERVAL` 是"没指定时"的兜底（老调用方/测试仍是 4h），
+# 命令行 `--interval` 的默认值是 auto：**跟着这本账原来用的周期走**，只有真正的新库才用
+# 新实例默认的 15m（见 docs/v1.21 §3.1）。
+# 为什么不是无条件 15m：`run_id` 里带周期，换个周期就是换一本账。一条 `run.py --db 老库`
+# 的命令如果悄悄按 15m 起，老库里只有 4h 的 K 线 → 一拍读到 0 根 → 页面全"—"、账本空白，
+# 看起来像"数据丢了"。auto 让"重启"和"换周期"这两件事分开：重启不换账，换周期必须明写。
 DECISION_INTERVAL = "4h"
+CLI_DEFAULT_INTERVAL = "auto"
+CLI_INTERVAL_CHOICES = ("auto",) + ("15m", "30m", "1h", "4h")
+DECISION_INTERVALS = ("15m", "30m", "1h", "4h")   # 首版只放这四档：5m/1m 重放跑不动（见 docs/v1.21）
+# 历史上只存 4h 的老 klines 表能存多久：换周期后起点跟着变（2026-01-01 起根数少一半，重放 13.8s）
+SEED_BY_INTERVAL = {"4h": 1735689600000, "1h": 1735689600000, "30m": 1735689600000,
+                    "15m": 1767225600000}      # 2026-01-01T00:00:00Z
+
+
+def resolve_interval(db_path, requested=None):
+    """--interval 到底用哪个周期。返回 (interval, why)。
+
+    显式给了（15m/30m/1h/4h）就用它，一个字不改 —— 换周期=换账本是用户的明确动作。
+    `auto`/None 则"跟着库走"：
+      1. `klines_v2` 里有数据 → 有 4h 就用 4h，否则用行数最多的那档；
+      2. 只有老 `klines` 表有数据 → 4h（老表只能存 4h）；
+      3. 新库/空库 → 15m（v1.21 新实例默认短周期）。
+    读不出来（库损坏、无权限）也退回 15m，但会带上原因，页面和启动行都会说。
+    """
+    if requested and requested != "auto":
+        return requested, "命令行指定"
+    path = db_path
+    if not path or not os.path.exists(path):
+        return CLI_DEFAULT_INTERVAL if requested != "auto" else "15m", "新库，用默认周期"
+    # 不用 mode=ro 打开：WAL 库缺 -shm 时只读连不上（会报 "unable to open database
+    # file"）。这里只做 SELECT，普通连接足够，也不会改一行数据。
+    try:
+        conn = sqlite3.connect(path, timeout=3)
+    except Exception:
+        return "15m", "读不了库，按新库默认"
+    try:
+        names = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        if "klines_v2" in names:
+            rows = conn.execute(
+                "SELECT interval, COUNT(*) FROM klines_v2 GROUP BY interval"
+                " ORDER BY COUNT(*) DESC").fetchall()
+            if rows:
+                ivs = [r[0] for r in rows]
+                pick = "4h" if "4h" in ivs else ivs[0]
+                return pick, "跟库里已有的 %s 数据走" % pick
+        if "klines" in names:
+            n = conn.execute("SELECT COUNT(*) FROM klines").fetchone()[0]
+            if n:
+                return "4h", "跟老表（只能存 4h）走"
+    except Exception:
+        return "15m", "读库出错，按新库默认"
+    finally:
+        conn.close()
+    return "15m", "空库，用新实例默认"
+DEFAULT_POLL_SECONDS = 5      # v1.21：扫描连续化（原来是 60）
+DEFAULT_LOG_EVERY = 12        # 心跳日志节流：没事实发生的拍，每 N 拍才写一行（≈60 秒）
 # 上下文周期：只订设计定稿的这两档（24 标的 × 3 路 = 72 流，正好在 20/连接的
 # 固定订阅里排得开）。1m/5m 这种"每秒都在变"的周期对 4h 决策没有增量信息，
 # 却会让每条连接都忙起来 —— 以前订五档，是设计还没收敛时的老样子。
@@ -82,7 +139,7 @@ HOLD_FOR_DATA_S = 180
 MANUAL_MID_STALE_S = 20.0
 
 
-def _manual_price_note(basis, age):
+def _manual_price_note(basis, age, interval="4h"):
     """把价源翻译成一句人话（三态与账本 basis 一一对应，页面直接念）。"""
     if basis == "live_mid":
         return "Binance 推流实时中间价%s" % (
@@ -90,7 +147,7 @@ def _manual_price_note(basis, age):
     if basis == "stale_mid":
         return "最后那个中间价 —— 行情已经停了 %s 秒" % (
             "?" if age is None else "%.0f" % float(age))
-    return "最新一根 4h 收盘价 —— 不是此刻的价（推流没给实时价）"
+    return "最新一根 %s 收盘价 —— 不是此刻的价（推流没给实时价）" % interval
 
 
 def block_line(d):
@@ -124,8 +181,17 @@ def human_ts(ms):
 class Runner:
     """一个进程里的全部状态：行情、快照缓存、心跳、扫描标的。"""
 
-    def __init__(self, db_path, symbols, strategy, base_url, poll_seconds=60,
-                 offline=False, log=print, get_json=None,
+    @property
+    def iv(self):
+        """本实例的决策周期（15m/30m/1h/4h）。
+
+        测试里常用 `Runner.__new__(Runner)` 造一个"只有被测字段"的空壳，
+        那种壳上没有 interval —— 退回 4h 老口径，别让文案把测试搞挂。
+        """
+        return getattr(self, "interval", DECISION_INTERVAL)
+
+    def __init__(self, db_path, symbols, strategy, base_url, poll_seconds=DEFAULT_POLL_SECONDS,
+                 offline=False, log=print, get_json=None, interval=None, log_every=None,
                  brain_cmd=None, brain_timeout=60_000, brain_name=None, brain_warmup=0,
                  brain_push=False, brain_env=None, brain_fp=None,
                  quote_stream=False, quotes=None, policy=None, kline_stream=False,
@@ -136,6 +202,17 @@ class Runner:
             raise ValueError("--brain-cmd 和 --brain-push 只能二选一："
                              "一个是系统去问它，一个是它来问系统，不能同时接")
         self.poll_seconds = poll_seconds
+        # v1.21：没事实发生的心跳日志每 log_every 拍才写一行（0/1 = 每拍都写，老行为）
+        self.log_every = max(1, int(log_every or DEFAULT_LOG_EVERY))
+        self._cycle_facts = False        # 这一拍有没有"事实"（新 K 线/成交/拦截/按钮）
+        self._rebuilding = None          # 正在重算就记 {since, cycle}，/api/light 念给页面
+        self.last_rebuild_ms = None      # 上一次重算花了多久（页面/日志用来解释"为什么慢"）
+        # 决策周期：默认 15m；--interval 4h 就是老节奏
+        self.interval = interval or DECISION_INTERVAL
+        if self.iv not in DECISION_INTERVALS:
+            raise ValueError("决策周期只能是 %s（收到 %r）"
+                             % ("/".join(DECISION_INTERVALS), self.iv))
+        self.iv_ms = datafeed.INTERVAL_MS[self.iv]
         self.offline = offline
         # 风控参数：买多少由它决定；它也进 run_id —— 参数一变就是另一本账
         self.policy = policy if policy is not None else policy_mod.defaults()
@@ -173,7 +250,9 @@ class Runner:
                 prompt_source_fn=settings.prompt_source,
                 # 试问只认当下这一拍：拿最新一根 K 线的时间做"是否过期"的判据
                 latest_bar_fn=self._last_bar_ts)
-            self.brain_session = brain.BrainSession(self.brain)
+            # 决策周期要传进去：它决定提示词里每根 K 线多长、也决定上下文周期
+            # 怎么截断（用错周期会让"当根"的截止线差出好几个小时）
+            self.brain_session = brain.BrainSession(self.brain, timeframe=self.iv)
             brain.install(self.brain_session)
             self.strategy = "brain"
         self.db_path = db_path
@@ -196,6 +275,7 @@ class Runner:
 
         # get_json 只为测试留口子：换成假的行情源，就不需要真网络
         self.feed = datafeed.Feed(self.store, list(self.watchlist), base_url=base_url,
+                                  interval=self.iv,
                                   get_json=get_json, poll_hint_s=poll_seconds)
         if offline:
             self.feed.state = "offline"
@@ -288,8 +368,13 @@ class Runner:
         return live.evaluate_status("offline", None, now_ms(), self.feed.last_error)
 
     def _scan_symbols(self):
-        """真的有数据、能参与扫描的标的（顺序跟用户的列表一致）。"""
-        return [s for s in self.watchlist if self.store.last_open_time(s)]
+        """真的有数据、能参与扫描的标的（顺序跟用户的列表一致）。
+
+        "有数据"必须按**本实例的决策周期**查：15m 实例里 4h 那批老数据不算数，
+        拿它当"有数据"会让账户按一个空序列算。
+        """
+        interval = getattr(self, "interval", store.DEFAULT_INTERVAL)
+        return [s for s in self.watchlist if self.store.last_open_time(s, interval)]
 
     def _book_symbols(self):
         """账本真正用的标的 = watchlist 里已经有 K 线的那部分。
@@ -379,6 +464,9 @@ class Runner:
     def _push_event(self, kind, symbol, text, data=None):
         """记一条真实发生的事。kind：bar / signal / pass / block / fill / exit / position / error / brain。"""
         self._event_seq += 1
+        # 只要真发生了一件事（K 线/信号/成交/拦截/按钮/出错），这一拍就算"有事实"，
+        # 心跳日志不许被节流吞掉（v1.21）。
+        self._cycle_facts = True
         ev = {"seq": self._event_seq, "ts": now_ms(), "kind": kind,
               "symbol": symbol or "", "text": text, "data": data or {}}
         with self._lock:
@@ -475,7 +563,7 @@ class Runner:
             f"模拟卖出 {self._pair(sym)} @ {self._money(t.get('exit_px'))}"
             f" · 数量 {self._qty(t.get('qty'))} · 到账 {self._money(got)} USDT"
             f"（扣手续费 {fee:,.2f}）· 本笔{word} {net:+,.2f}（{pct:+.2f}%）"
-            f" · 持有 {t.get('bars') or 0} 根 4h · {why}",
+            f" · 持有 {t.get('bars') or 0} 根 {self.iv} · {why}",
             {"exit_px": t.get("exit_px"), "qty": t.get("qty"), "proceeds": got,
              "fee": fee, "net": net, "net_pct": t.get("net_pct"),
              "bars": t.get("bars"), "reason": t.get("reason"),
@@ -490,7 +578,8 @@ class Runner:
         defs = self._decisions()
         if self.cycles == 1:
             self._push_event("boot", "",
-                             f"系统启动：启动时扫描 {len(defs)} 个标的，每根 4h K 线问一次策略；"
+                             f"系统启动：启动时扫描 {len(defs)} 个标的，"
+                             f"每根 {getattr(self, 'interval', '4h')} K 线问一次策略；"
                              f"每 {self.poll_seconds} 秒醒一次看有没有新 K 线"
                              f"（一轮扫描本身要几秒，实际节拍看顶栏的「下一拍」）",
                              {"poll_seconds": self.poll_seconds, "symbols": sorted(defs)})
@@ -543,7 +632,8 @@ class Runner:
             # "来了新 K 线"是独立事实，跟状态有没有变无关，所以放在去重之前
             if inserted:
                 self._push_event("bar", sym,
-                                 f"收到 {inserted} 根新的 4h K 线，最新一根收盘 {self._money(close)}",
+                                 f"收到 {inserted} 根新的 {self.iv} K 线，"
+                                 f"最新一根收盘 {self._money(close)}",
                                  {"bar_ts": d.get("bar_ts"), "inserted": inserted})
             if not changed:
                 continue
@@ -691,17 +781,25 @@ class Runner:
         acts = self.activity(limit=0)
         acct = self._account() or {}
         beat = self._cycle_book.get()
+        with self._lock:
+            rebuilding = dict(self._rebuilding) if self._rebuilding else None
+        if rebuilding:
+            # elapsed 由服务端算：页面不拿本地时钟跟服务端时间戳相减（时钟不同步就错了）
+            rebuilding["elapsed_ms"] = max(0, now_ms() - rebuilding["since"])
         return cycle_mod.light_view(
             now=acts["now"], cycles=acts["cycles"], new_bars=acts["new_bars"],
             poll_seconds=acts["poll_seconds"],
             next_cycle_in_s=acts["next_cycle_in_s"],
             beat=beat, brain_block=self.brain_block(), account=acct,
-            scan=acts.get("scan"), seq=acts["seq"])
+            scan=acts.get("scan"), seq=acts["seq"],
+            interval=self.iv, rebuilding=rebuilding,
+            last_rebuild_ms=getattr(self, "last_rebuild_ms", None))
 
     def rules(self):
         """GET /api/rules：规则手册（只读）。数字全部来自 policy / costs / 策略声明。"""
         return rules_mod.rules_view(self.policy, self.strategy,
-                                    poll_seconds=getattr(self, "poll_seconds", None))
+                                    poll_seconds=getattr(self, "poll_seconds", None),
+                                    interval=getattr(self, "interval", "4h"))
 
     # ---- 手动控制（v1.20a：暂停/开始）----------------------------------------
     def _paused_at_fn(self, run_id):
@@ -776,7 +874,7 @@ class Runner:
         bar_ts = self._last_bar_ts()
         if not bar_ts:
             return 503, {"ok": False, "error": "还没有一根收盘 K 线，没法确定从哪一拍开始",
-                         "hint": "等第一根 4h 收盘后再试"}
+                         "hint": f"等第一根 {self.iv} 收盘后再试"}
         ts = now_ms()
         self.store.add_manual_event(run_id, action, ts, bar_ts,
                                     note=("用户点「暂停交易」" if want_pause
@@ -882,7 +980,7 @@ class Runner:
             "fee_note": "手续费 %.2f%% / 边，来源 tradeloupe/costs.py" % (
                 costs.FEE_RATE * 100.0),
             "basis": source, "stale_s": age,
-            "price_note": _manual_price_note(source, age),
+            "price_note": _manual_price_note(source, age, self.iv),
             "hint": "确认按钮会按这个价成交；成交价会记进账本，之后重算照抄这个价、不再叠滑点",
         }
 
@@ -906,7 +1004,7 @@ class Runner:
         bar_ts = self._last_bar_ts()
         if not bar_ts:
             return 503, {"ok": False, "error": "还没有一根收盘 K 线，没法确定平仓记到哪一拍",
-                         "hint": "等第一根 4h 收盘后再试"}
+                         "hint": f"等第一根 {self.iv} 收盘后再试"}
         # 幂等：同一 (run, 拍, 标的) 已经平过 → 直接回那次的结果，不重复记账
         dup = self.store.manual_close_result(run_id, bar_ts, symbol)
         if dup:
@@ -1078,8 +1176,9 @@ class Runner:
             "last_cycle_at": self.last_cycle_at,
             "cycle_ms": self.last_cycle_ms,
             "new_bars": self.new_bars,
-            # 下一根 4h K 线收盘的真实时刻（last_bar_ts 是这根 K 线的开盘时刻，要再走两格）
-            "next_bar_close_at": ((last_bar + 2 * live.INTERVAL_MS) if last_bar else None),
+            # 下一根 K 线收盘的真实时刻（last_bar_ts 是这根 K 线的开盘时刻，要再走两格）
+            "next_bar_close_at": ((last_bar + 2 * self.iv_ms) if last_bar else None),
+            "interval": self.iv,
             # symbols = 已经在扫的；watchlist = 用户选的（可能还有几个正在下载）
             "symbols": ready,
             "watchlist": watch,
@@ -1141,12 +1240,13 @@ class Runner:
     def _probe_symbol(self, sym):
         """取几根 K 线确认交易对存在。返回一句人话错误；没问题返回空字符串。"""
         try:
-            page = datafeed.fetch_page(sym, "4h", None, 5, self.base_url,
+            page = datafeed.fetch_page(sym, self.iv, None, 5, self.base_url,
                                       self.feed.timeout, self.feed.get_json)
         except datafeed.FeedError as exc:
             return self._human_symbol_error(sym, exc)
         if not page:
-            return f"行情服务器没有返回「{sym}」的数据，可能这个交易对没有 4h K 线。"
+            return (f"行情服务器没有返回「{sym}」的数据，"
+                    f"可能这个交易对没有 {self.iv} K 线。")
         return ""
 
     def apply_symbols(self, body):
@@ -1198,7 +1298,9 @@ class Runner:
         block = self.symbols_block()
         if fresh:
             block["message"] = (f"已加入 {', '.join(fresh)}，正在补历史行情"
-                                f"（4h 一根，从 2025-01-01 起）。下好会自动出现在页面上。")
+                                f"（{self.iv} 一根，从 "
+                                f"{human_ts(SEED_BY_INTERVAL.get(self.iv, SEED_BY_INTERVAL['4h']))[:10]} 起）。"
+                                f"下好会自动出现在页面上。")
         elif added:
             block["message"] = f"已加入 {', '.join(added)}。本地已有它的历史行情，直接参与扫描。"
         elif removed:
@@ -1227,13 +1329,14 @@ class Runner:
         try:
             if self.offline or self._closed:
                 return
-            bars = datafeed.fetch_since(sym, datafeed.SEED_MS, now_ms(), "4h",
+            bars = datafeed.fetch_since(sym, SEED_BY_INTERVAL.get(self.iv, datafeed.SEED_MS),
+                                        now_ms(), self.iv,
                                         self.base_url, self.feed.timeout, self.feed.get_json)
             if not bars:
                 raise datafeed.FeedError("parse", "返回的 K 线是空的")
             if self._closed:                 # 下载期间进程被关，就不要往已关闭的库写
                 return
-            inserted = self.store.upsert_klines(sym, bars)
+            inserted = self.store.upsert_klines(sym, bars, self.iv)
             with self._lock:
                 self._errors.pop(sym, None)
                 still_wanted = sym in self.watchlist      # 下载期间可能已被移出
@@ -1284,8 +1387,22 @@ class Runner:
                 pass
 
     def rebuild_state(self):
+        """重算一次快照，并让 /api/light 看得见"正在算"（v1.21：15m 一次要十几秒）。
+
+        页面在重算期间拿到的是**上一拍**的快照（这是对的：宁可用旧的，也不给半截的），
+        所以必须明说"正在重算第 N 拍、已经算了几秒"，否则用户只会以为卡死了。
+        """
         with self._rebuild_lock:
-            return self._rebuild_state_locked()
+            with self._lock:
+                self._rebuilding = {"since": now_ms(), "cycle": self.cycles}
+            started = time.time()
+            try:
+                return self._rebuild_state_locked()
+            finally:
+                ms = int((time.time() - started) * 1000)
+                self.last_rebuild_ms = ms
+                with self._lock:
+                    self._rebuilding = None
 
     def _rebuild_state_locked(self):
         ready = self._scan_symbols()
@@ -1304,8 +1421,13 @@ class Runner:
             # 这一拍不重算：保留上一拍的快照（页面会写"等 XXX 历史到位再算"）。
             # 冷启动时还没有快照，state_json 那边会回"还没有数据 + 在等谁"。
             return False
-        bars_by_symbol = {s: self.store.bars(s) for s in ready}
+        bars_by_symbol = {s: self.store.bars(s, self.iv) for s in ready}
         bars_by_symbol = {k: v for k, v in bars_by_symbol.items() if v}
+        if self._rebuilding is not None:
+            # 让页面能说"正在重算 X 根"：15m 换档首次重放几万根，用户得知道卡在哪
+            with self._lock:
+                if self._rebuilding is not None:
+                    self._rebuilding["bars"] = sum(len(v) for v in bars_by_symbol.values())
         if not bars_by_symbol:
             with self._lock:
                 self._state_json = None
@@ -1372,6 +1494,7 @@ class Runner:
 
         led = {}
         payload = snapshot.build_payload(bars_by_symbol, self.strategy,
+                                         timeframe=self.iv,
                                          generated_at=now_ms(), live=self.live_block(),
                                          books=BOOKS, ledger=led, policy=self.policy,
                                          paused_at=paused_at,
@@ -1580,7 +1703,7 @@ class Runner:
                 latest = bars[-1]["ts"] if latest is None else max(latest, bars[-1]["ts"])
         if latest is None:
             return None
-        return latest - self._brain_warmup * live.INTERVAL_MS
+        return latest - self._brain_warmup * self.iv_ms
 
     def brain_block(self):
         """给页面用的 brain 形状。没接大脑时也返回一个（enabled=False），页面不用判空。"""
@@ -1627,7 +1750,8 @@ class Runner:
             out = self.brain.idle_block()
             out["pending"] = False
             out["as_of"] = self.brain.block().get("as_of")
-            out.setdefault("hint", "现在没有等着判断的请求（只在 4h 收盘有新 K 线时才发）")
+            out.setdefault("hint", ("现在没有等着判断的请求"
+                                    f"（只在 {self.iv} 收盘有新 K 线时才发）"))
             return out
         return {"request_id": ctx["request_id"], "status": "pending",
                 "pending": True, "context": ctx}
@@ -1797,6 +1921,7 @@ class Runner:
     def cycle(self):
         started = now_ms()
         self.cycles += 1
+        self._cycle_facts = False        # 这一拍有没有事实：由 _push_event 顺手置位
         self.last_cycle_at = started      # 一拍开始就记时间，页面才知道"这一拍是什么时候开始的"
         self._kick_pending()
         ready = self._scan_symbols()
@@ -1820,6 +1945,9 @@ class Runner:
             self._refresh_quotes()
         if inserted or self._state_json is None:
             self.rebuild_state()
+        # v1.21：这一拍到底有没有"事实"（新 K 线 / 成交 / 拦截 / 状态变化）。
+        # 没有事实的心跳不值得每 5 秒在日志里刷一行 —— 那是几十 MB 的噪音。
+        self._cycle_facts = bool(inserted) or getattr(self, "_cycle_facts", False)
         # 这一拍的生命周期与事件：页面靠它显示"系统此刻在干什么"
         self.last_cycle_ms = now_ms() - started
         self.new_bars = inserted
@@ -1843,12 +1971,20 @@ class Runner:
         state = self.feed.state if not self.offline else "offline"
         pos = self._position_summary()
         pos_txt = "、".join(f"{k} {'持仓' if v['has_position'] else '空仓'}" for k, v in pos.items()) or "—"
-        last_close = (last_bar + live.INTERVAL_MS) if last_bar else None
+        last_close = (last_bar + self.iv_ms) if last_bar else None
         pending = sorted(self._loading)
         pending_txt = f" · 正在下载 {', '.join(pending)}" if pending else ""
-        self.log(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] 第 {self.cycles} 次心跳 · 行情 {state}"
-                 f" · 新增 {inserted} 根 · 最后一根收盘 {human_ts(last_close)} · 仓位 {pos_txt}"
-                 f"{pending_txt}")
+        # v1.21 日志节流：有事实（新 K 线/成交/拦截/按钮/行情灯变了）立刻写；
+        # 什么都没有的拍每 log_every 拍才写一行（默认 12 拍 ≈ 60 秒）——
+        # 5 秒一拍全写就是 1.7 万行/天，真正的信号会被埋掉。
+        state_key = (state, inserted, len(pending))
+        changed = state_key != getattr(self, "_last_beat_key", None)
+        self._last_beat_key = state_key
+        if self._cycle_facts or changed or self.cycles % self.log_every == 0 or self.cycles <= 2:
+            self.log(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] 第 {self.cycles} 次心跳 · 行情 {state}"
+                     f" · 新增 {inserted} 根 · 最后一根收盘 {human_ts(last_close)} · 仓位 {pos_txt}"
+                     f"{pending_txt}")
+            self._logged_cycles = getattr(self, "_logged_cycles", 0) + 1
         return ok, inserted
 
     def close(self):
@@ -1912,7 +2048,17 @@ def main(argv=None):
                     help="风控参数文件（页面「设置」写这个）。测试/演示指到 /tmp，别动仓库那份")
     ap.add_argument("--template", default=os.path.join(ROOT, "web", "template.html"))
     ap.add_argument("--base-url", default=datafeed.BASE_URL, help="行情地址（测试时可换成假服务）")
-    ap.add_argument("--poll", type=int, default=60, help="多少秒问一次行情")
+    ap.add_argument("--poll", type=int, default=DEFAULT_POLL_SECONDS,
+                    help="多少秒醒一次看有没有新 K 线（默认 5；范围 1–60）。"
+                         "没有新 K 线的一拍不请求交易所、不写库，只有一次本地探测")
+    ap.add_argument("--log-every", type=int, default=DEFAULT_LOG_EVERY,
+                    help="没事实发生的心跳日志每几拍写一行（默认 12 ≈ 60 秒）。"
+                         "有新 K 线/成交/拦截/按钮时一律立刻写")
+    ap.add_argument("--interval", default=CLI_DEFAULT_INTERVAL, choices=CLI_INTERVAL_CHOICES,
+                    help="决策周期。默认 auto＝跟着这个库里已有的周期走（新库 15m）；"
+                         "4h 是 v1.20 及以前的老节奏。换周期=换账本：账户按新周期从起点重放一遍，"
+                         "旧账原样留着")
+
     ap.add_argument("--offline", action="store_true", help="不联网，只看已缓存的数据")
     ap.add_argument("--no-kline-stream", action="store_true",
                     help="不订阅 K 线推流，只靠每拍 REST 拉（调试用；正常不用开）")
@@ -2014,9 +2160,14 @@ def main(argv=None):
         print(f"  代理  ：{exc}")
         return 2
 
+    # 决策周期先定下来：auto 要读库判，判完把"为什么是这个"写进启动行，
+    # 免得"我想 15m 怎么还是 4h"变成一句猜谜。
+    interval, interval_why = resolve_interval(args.db, args.interval)
+
     try:
         runner = Runner(args.db, args.symbols, args.strategy, args.base_url,
                         poll_seconds=args.poll, offline=args.offline,
+                        interval=interval, log_every=args.log_every,
                         brain_cmd=resolved["cmd"], brain_push=resolved["push"],
                         brain_timeout=brain_timeout_ms,
                         brain_name=resolved["name"], brain_warmup=args.brain_warmup,
@@ -2055,7 +2206,8 @@ def main(argv=None):
         print("          在页面上点「⚙ 大脑设置」可以换供应商 / 换模型，保存后重启生效。")
     else:
         print(f"  策略  ：{args.strategy}（纸面，1x 现货只做多）")
-    print(f"  标的  ：{', '.join(runner.watchlist)} · 4h")
+    print(f"  标的  ：{', '.join(runner.watchlist)} · 每根 {interval} K 线决策"
+          f"（{interval_why}）")
     print(f"          页面里可以自己加减（最多 {pol['max_symbols']} 个），选过会自动记住。")
     print(f"  仓位  ：{policy_mod.summary(pol)}")
     print(f"          参数在 {args.settings}（没有就用默认），改了重启生效；"

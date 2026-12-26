@@ -114,6 +114,13 @@ header.top{position:sticky;top:0;z-index:20;backdrop-filter:blur(14px);
 .bannerline{grid-column:1/-1;font-size:11.5px;color:var(--muted);border-top:1px dashed var(--line);
   padding-top:8px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
 .bannerline .live{color:var(--good)}
+/* 重算提示条（v1.21）：换短周期后 15m 首屏要重放几万根，那十几秒页面还是上一次的画。
+   不说清"正在重算第 N 拍、已 X 秒"的话，用户会以为卡死了。 */
+#rebuildbar{grid-column:1/-1;display:none;align-items:center;gap:10px;font-size:12px;
+  color:#cfe4ff;background:rgba(77,163,255,.10);border:1px solid rgba(77,163,255,.32);
+  border-radius:10px;padding:7px 11px;margin-top:8px}
+#rebuildbar.on{display:flex}
+#rebuildbar .rbt{font-variant-numeric:tabular-nums}
 
 /* 标的行 */
 .pickrow{grid-column:1/-1;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding-top:2px}
@@ -771,7 +778,7 @@ body.is-paused .brand .run-dot{background:#e06a6a;box-shadow:0 0 0 3px rgba(224,
     <div class="brand">
       <div class="logo"><span class="run-dot"></span>Trade<span>Loupe</span>
         <span style="font-size:11px;color:var(--muted);font-weight:400;letter-spacing:0">交易放大镜</span></div>
-      <div class="tag">纸面交易运行台 · 6 个器官 · log first · 4h · 只做多</div>
+      <div class="tag">纸面交易运行台 · 6 个器官 · log first · <span id="tfTag">4h</span> · 只做多</div>
     </div>
     <div class="heart" id="statuscard"></div>
     <div class="money" id="money">
@@ -801,11 +808,16 @@ body.is-paused .brand .run-dot{background:#e06a6a;box-shadow:0 0 0 3px rgba(224,
       <span class="clocks">
         <div><span class="k">上次扫描</span><b class="num" id="lastScanAgo">—</b></div>
         <div><span class="k">下一拍</span><b class="num" id="cdNext">—</b></div>
-        <div><span class="k">下一根 4h 收盘</span><b class="num" id="cdBar">—</b></div>
+        <div><span class="k" id="cdBarLabel">下一根 4h 收盘</span><b class="num" id="cdBar">—</b></div>
       </span>
     </div>
     <div class="bannerline">
       <span id="banner">模拟盘 · 加载中…</span>
+    </div>
+    <div id="rebuildbar" role="status" aria-live="polite">
+      <span class="run-dot"></span>
+      <span id="rebuildtxt">正在重算…</span>
+      <span class="note" style="margin:0">这段时间页面显示的是上一次算完的结果，别当成新数字</span>
     </div>
     <div id="pausebar" role="status" aria-live="polite">
       <div class="prow">
@@ -991,7 +1003,7 @@ body.is-paused .brand .run-dot{background:#e06a6a;box-shadow:0 0 0 3px rgba(224,
   </div>
 
   <footer>
-    行情：Binance 官方公开接口 —— 4h K 线（已收盘，本地缓存）+ 买一/卖一实时推流（data-stream.binance.vision）<br>
+    行情：Binance 官方公开接口 —— <span class="tfd">4h</span> K 线（已收盘，本地缓存）+ 买一/卖一实时推流（data-stream.binance.vision）<br>
     成交：纸面模拟（下一根开盘价 + 手续费/滑点），**不向交易所发任何订单、不用任何 API Key**<br>
     成本假设：<span id="costnote">—</span>｜口径细节见 <code>docs/数据源与模拟成交.md</code><br>
     TradeLoupe 只做纸面模拟，不接真钱、不下真单，不构成投资建议；所有数字均为历史模拟，不代表未来表现。
@@ -1158,7 +1170,17 @@ const fmtSigned = v => v==null ? "—" : ((v>=0?"+":"")+(v*100).toFixed(2)+"%");
 const cls = v => v>=0 ? "up" : "down";
 const esc = s => String(s==null?"":s).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const p2 = n => String(n).padStart(2,"0");
-const STEP4H = 4*3600*1000;   // 一根 4h K 线的毫秒数；4h 边界按 UTC 取整（见 next4hClose）
+// 决策周期（v1.21 可配）：页面里所有"4h"都必须从这里来。
+// 以前写死 4h，换 15m 后页面还在说"每 4 小时"——数字是对的，解说全错。
+const TF_TABLE = {"15m":[900000,"15 分钟"], "30m":[1800000,"30 分钟"],
+                  "1h":[3600000,"1 小时"], "4h":[14400000,"4 小时"]};
+/* 这三个是 let：实例按 --interval 15m 跑、而静态页是上次 4h 算出来的，
+   光改标签不改变量，页面就会「标签写 15m、下面还念下一根 4h 收盘」。
+   applyInterval() 会把它们一起改掉，之后所有渲染（扫描行/持仓备注/回放）自动跟着变。 */
+let TF = (DATA && DATA.meta && DATA.meta.timeframe) || "4h";
+let TF_MS = (TF_TABLE[TF] || TF_TABLE["4h"])[0];
+let TF_CN = (TF_TABLE[TF] || TF_TABLE["4h"])[1];
+let STEP4H = TF_MS;           // 一根决策 K 线的毫秒数；边界按 UTC 取整（见 next4hClose）
 const dt = ms => { const d=new Date(ms);
   return d.getFullYear()+"-"+p2(d.getMonth()+1)+"-"+p2(d.getDate())+" "+p2(d.getHours())+":"+p2(d.getMinutes()); };
 const dtShort = ms => dt(ms).slice(0,10);
@@ -1419,7 +1441,7 @@ function statusInner(){
         <span class="dot" style="background:${LIGHT[st.light]||"var(--warn)"};color:${LIGHT[st.light]||"var(--warn)"}"></span>
         <span class="v sm" style="font-size:12.5px;font-weight:600">${label}</span>
         <span class="pill">${esc(st.mode||"paper")}</span>
-        <span class="sub">最后 4h K 线 ${st.last_bar_ts?dt(st.last_bar_ts):"—"} 开 · 收盘至今 ${ageText(st.stale_minutes)}</span>
+        <span class="sub">最后 ${TF} K 线 ${st.last_bar_ts?dt(st.last_bar_ts):"—"} 开 · 收盘至今 ${ageText(st.stale_minutes)}</span>
         ${st.message? '<span class="sub warnc">'+esc(st.message)+'</span>':''}
       </div></div>`;
   }
@@ -1433,7 +1455,7 @@ function statusInner(){
   return `<div class="card" id="statuscard"><div class="row" style="gap:7px">
       <span class="dot" style="background:${state[1]};color:${state[1]}"></span>
       <span style="font-size:12.5px;font-weight:600">${state[0]}</span>
-      <span class="sub">最后 4h K 线 ${dt(lastTs)} · 距今 ${ageH<24?ageH.toFixed(1)+" 小时":Math.round(ageH/24)+" 天"} · 静态页面不会自己动</span></div></div>`;
+      <span class="sub">最后 ${TF} K 线 ${dt(lastTs)} · 距今 ${ageH<24?ageH.toFixed(1)+" 小时":Math.round(ageH/24)+" 天"} · 静态页面不会自己动</span></div></div>`;
 }
 
 /* ================= 大脑（payload.brain，字段由后端定死；没有就退回内置策略） ================= */
@@ -1698,12 +1720,12 @@ function renderCapsule(){
   }
 }
 
-/* 下一根 4h K 线什么时候收盘：北京时间 00/04/08/12/16/20 点整。
+/* 下一根决策 K 线什么时候收盘：按本实例的周期（15m/30m/1h/4h）算边界。
    放在这里是因为"扫描卡"和"扫描行"都要说同一句话 —— 两处各算一遍一定会出现两个时间。 */
 function next4hClose(){
   const now = new Date();
-  // 4h 边界是 UTC 的 00/04/08/12/16/20。按本地 getHours() 推只在"时区是整 4 小时"时才对，
-  // UTC+5:30 这种会在本地时刻上算错；所以先按 UTC 毫秒取整到下一个 4h，再按本地显示。
+  // 边界是 UTC 的整周期点。按本地 getHours() 推只在"时区是整周期整数倍"时才对，
+  // UTC+5:30 这种会在本地时刻上算错；所以先按 UTC 毫秒取整到下一个周期，再按本地显示。
   const nowMs = now.getTime();
   const nextUtc = Math.floor(nowMs / STEP4H) * STEP4H + STEP4H;
   const d = new Date(nextUtc);
@@ -1711,7 +1733,7 @@ function next4hClose(){
   const hhmm = p2(d.getHours()) + ":" + p2(d.getMinutes());
   const mm = Math.max(0, Math.round(ms / 60000));
   const left = mm >= 60 ? Math.floor(mm / 60) + " 小时 " + (mm % 60) + " 分" : mm + " 分钟";
-  return "下一根 4h 收盘 " + hhmm + "（还有 " + left + "）—— 那一刻才重新问策略";
+  return "下一根 " + TF + " 收盘 " + hhmm + "（还有 " + left + "）—— 那一刻才重新问策略";
 }
 
 /* ================= 六个器官 + 你 ================= */
@@ -1771,20 +1793,20 @@ function organFacts(){
     scan: {
       // 主数字是**实时心跳拍数**：它每 30 秒就变，用户一眼能看出"系统在动"。
       // 历史回放计数（几万根）挪去副行并写明它是回放 —— 以前放主位，
-      // 用户盯着一个 4 小时才动一次的数字，很自然会以为"没在扫"。
+      // 用户盯着一个几小时才动一次的数字，很自然会以为"没在扫"。
       // 拍数取「每一拍都刷新」的 ACT.beat（跌倒回旧字段 ACT.scan）：拿 scan 当拍数，
       // 没新 K 线的那几百拍它不更新，用户看到的永远是同一个数字。
       num: LIVE ? String((ACT && ((ACT.beat && ACT.beat.cycle) || (ACT.scan && ACT.scan.cycle) || ACT.cycles)) || 0)
          : (AC ? AC.scanned.toLocaleString() : (f ? f.scanned.toLocaleString() : "—")),
       unit: LIVE ? "拍" : "根",
       label: LIVE ? ("每约 " + ((ACT && ACT.poll_seconds) || 60) + " 秒一拍，只查有没有新 K 线、有没有该做的事")
-                  : "离线快照不扫行情：这里是已回放的 4h K 线根数",
+                  : ("离线快照不扫行情：这里是已回放的 " + TF + " K 线根数"),
       now: LIVE
         ? (("上次 " + (ACT && ACT.last_cycle_at ? hms(ACT.last_cycle_at) : "—") +
             " · 检查 " + ((ACT && ((ACT.beat && ACT.beat.bars) || (ACT.scan && ACT.scan.bars))) || 0) +
             " 个标的 · 本拍新 K 线 " + (newBars==null ? 0 : newBars) + " 根") +
            "｜" + next4hClose())
-        : ("已回放历史 4h K 线 " + (AC ? AC.scanned.toLocaleString() : (f ? f.scanned.toLocaleString() : "—")) +
+        : ("已回放历史 " + TF + " K 线 " + (AC ? AC.scanned.toLocaleString() : (f ? f.scanned.toLocaleString() : "—")) +
            " 根（每收一根 +" + ((AC && (AC.symbols||[]).length) || 1) + "）"),
       state: LIVE ? ((LIVE_STATUS && LIVE_STATUS.light==="red") ? "注意" : "正常") : "离线",
       light: LIVE ? ((LIVE_STATUS && LIVE_STATUS.light==="red") ? "bad" : "ok") : "none"
@@ -2039,7 +2061,7 @@ function renderFocus(){
       <span class="fstate ${stateCls}">${stateTxt}</span>
       ${d.data_ok===false ? '<span class="fstate bad">数据有缺口</span>' : ''}
       <div class="fprice"><b>${px2(d.close)}</b>
-        <span>最后一根 4h K 线：${dt(d.bar_ts)} 开 · 收 ${px2(d.close)}</span>
+        <span>最后一根 ${TF} K 线：${dt(d.bar_ts)} 开 · 收 ${px2(d.close)}</span>
         <div class="flive" id="livepx"></div></div>
     </div>
     ${judge}
@@ -2309,7 +2331,7 @@ function cardDistance(d){
 
 function cardFunnel(f){
   if(!f || !f.scanned) return _insWrap("从扫到平", "—", "", "还没有漏斗数据", true);
-  const rows = [["回放 4h K 线", f.scanned||0], ["出信号", f.signals||0], ["成交", f.bought||0], ["平仓", f.closed||0]];
+  const rows = [["回放 " + TF + " K 线", f.scanned||0], ["出信号", f.signals||0], ["成交", f.bought||0], ["平仓", f.closed||0]];
   const mx = Math.max(rows[0][1], 1);
   let body = '<div style="display:flex;flex-direction:column;gap:3.5px;margin:5px 0 3px">';
   rows.forEach(function(r){
@@ -2501,7 +2523,7 @@ function costBar(t){
 function renderTape(){
   const s = DATA.symbols[current], t = s.tape;
   const wrap = document.getElementById('tape');
-  document.getElementById('taperule').textContent = (t && t.rule) || "每 4 小时扫一次，只做多";
+  document.getElementById('taperule').textContent = (t && t.rule) || ("每根 " + TF + " K 线判一次，只做多");
   if(!t || !t.rounds){
     document.getElementById('funnel').innerHTML = "";
     document.getElementById('scansample').style.display = "none";
@@ -2512,8 +2534,8 @@ function renderTape(){
   const f = t.funnel;
   const pct = (a,b)=> b>0 ? (a/b*100).toFixed(1)+"%" : "—";
   document.getElementById('funnel').innerHTML = `
-    <div class="fcell2"><div class="k">① 历史回放 4h K 线</div><div class="v">${f.scanned.toLocaleString()}</div>
-      <div class="sub">根 4h K 线，每根收盘问一次策略（不是"扫了几次行情"）<br>其中 ${(f.scanned_ready||0).toLocaleString()} 根指标已热、有数字可比</div></div>
+    <div class="fcell2"><div class="k">① 历史回放 ${TF} K 线</div><div class="v">${f.scanned.toLocaleString()}</div>
+      <div class="sub">根 ${TF} K 线，每根收盘问一次策略（不是"扫了几次行情"）<br>其中 ${(f.scanned_ready||0).toLocaleString()} 根指标已热、有数字可比</div></div>
     <div class="fcell2"><div class="k">② 出信号</div><div class="v">${f.signals}</div>
       <div class="sub">占扫描的 ${pct(f.signals, f.scanned)}</div></div>
     <div class="fcell2"><div class="k">③ 实际买入</div><div class="v">${f.bought}</div>
@@ -2672,7 +2694,7 @@ function renderTrades(){
       <tr class="detail" id="d${i}" style="display:none"><td colspan="7">
         <div class="k">这笔的账</div>${costBar(t)}
         <div class="note">毛利 = 买卖价差带来的钱；成本 = 手续费 ${t.fees.toFixed(2)} + 滑点 ${(t.slippage||0).toFixed(2)}。毛利减成本就是净额 ${t.net>=0?"+":""}${t.net.toFixed(2)}，一分不差。</div>
-        <div class="note">持仓 ${t.bars} 根 4h（约 ${(t.bars*4/24).toFixed(1)} 天）｜出场原因：${reason}｜进场时通道上沿 ${t.upper?t.upper.toFixed(2):"—"}，ATR ${t.atr?t.atr.toFixed(2):"—"}</div>
+        <div class="note">持仓 ${t.bars} 根 ${TF}（约 ${(t.bars*TF_MS/86400000).toFixed(1)} 天）｜出场原因：${reason}｜进场时通道上沿 ${t.upper?t.upper.toFixed(2):"—"}，ATR ${t.atr?t.atr.toFixed(2):"—"}</div>
       </td></tr>`;
   }).join("");
   document.getElementById('trades').innerHTML = `<div class="pnlscroll"><table>
@@ -3213,10 +3235,66 @@ async function pollLight(){
     _lightFail++;                    // 轻量拉不到不报警：下面 pollStatus 有自己的红绿灯
   }
 }
+/* 服务端说它现在的决策周期是什么，页面就照着说。
+   为什么要这一步：页面是静态 HTML，DATA.meta.timeframe 是**上一次**算完时的周期；
+   实例重启换了 --interval 而页面没刷新时，两者会不一致 —— 顶栏说 4h、服务端在按 15m 跑。
+   只改文案，不改任何数字。 */
+let _tfApplied = null;
+let _tfDirty = false;              // 周期改了但还没重画（DATA 没到/渲染报错时挂着）
+/* 换「本页的决策周期」：只改变量与静态文案，不重画。数字一个都不动。 */
+function adoptTimeframe(iv){
+  const spec = TF_TABLE[iv];
+  if(!spec) return false;
+  TF = iv; TF_MS = spec[0]; TF_CN = spec[1]; STEP4H = spec[0]; _tfApplied = iv;
+  try{
+    const tag = document.getElementById('tfTag'); if(tag) tag.textContent = iv;
+    const lab = document.getElementById('cdBarLabel'); if(lab) lab.textContent = "下一根 " + iv + " 收盘";
+    document.querySelectorAll('.tfd').forEach(el => { el.textContent = iv; });
+    const rul = document.getElementById('taperule');
+    if(rul && /每根 \S+ K 线判一次/.test(rul.textContent || "")) rul.textContent = "每根 " + iv + " K 线判一次，只做多";
+  }catch(e){}
+  return true;
+}
+/* 整页重画一遍：扫描行「下一根 … 收盘」、持仓备注「N 根 …」、这一拍回放都在里面，
+   它们的字面量是渲染时读 TF 的 —— 不重画就会「标签 15m、下面还念 4h」。 */
+function repaintForInterval(){
+  try{
+    if(typeof DATA === "undefined" || !DATA || !DATA.symbols){ _tfDirty = true; return; }
+    render(); _tfDirty = false;
+  }catch(e){ _tfDirty = true; }
+}
+function applyInterval(iv, force){
+  if(!iv) return;
+  if(!force && iv === _tfApplied) return;
+  const changed = (iv !== TF);
+  if(!adoptTimeframe(iv)){ _tfApplied = iv; return; }
+  if(changed) setTimeout(repaintForInterval, 0);
+}
+/* 重算中就明说重算中：`/api/light` 的 rebuilding={since, elapsed_ms, cycle}。
+   没在重算就藏起来 —— 这条不能靠定时器自己转，只能由服务端的事实触发。 */
+function paintRebuild(j){
+  const bar = document.getElementById('rebuildbar'), txt = document.getElementById('rebuildtxt');
+  if(!bar || !txt) return;
+  const rb = j && j.rebuilding;
+  if(!rb){
+    bar.classList.remove('on');
+    // 刚重算完：把耗时留在横幅里一小会儿，比"什么都没发生"更让人放心
+    return;
+  }
+  const el = Number(rb.elapsed_ms || 0) / 1000;
+  const cyc = (rb.cycle != null) ? ("第 " + rb.cycle + " 拍") : "新的一拍";
+  txt.innerHTML = '正在用新 K 线重算 ' + esc(cyc) + ' · 已 <b class="rbt">' + el.toFixed(1) + '</b> 秒'
+    + (rb.bars ? '（' + Number(rb.bars).toLocaleString() + ' 根）' : '');
+  bar.classList.add('on');
+}
+
 /* 只写"服务端已经算好的数"，不在这里做任何加减（页面不算账）。
    字段缺就保持原样 —— 拿 null 覆盖成 "—" 会让顶栏闪一下就空。 */
 function paintLight(j){
   try{
+    paintRebuild(j);
+    applyInterval(j && j.interval);
+    if(_tfDirty) repaintForInterval();
     const m = (j && j.money) || {};
     // 5 秒轻量拉到的钱是"此刻"的；/api/state 可能是上一拍的。记住它，
     // 下一次 renderTop()（状态/行情回调都会走到）别拿旧账本把这几个数盖回去。
@@ -3375,6 +3453,8 @@ async function loadState(){
   WAITING_BACKEND = false;
   const keep = (current && payload.symbols[current]) ? current : null;
   DATA = payload; LIVE = true; current = keep;
+  // 先按服务端报的周期把 TF 改对，再 render —— 否则首次渲染出来的每一句都还按 4h 说话
+  adoptTimeframe(((payload.meta || {}).timeframe) || TF);
   LIGHT_MONEY = null;          // 整份 /api/state 刚到，比任何轻量态都新
   render();
 }
@@ -3546,14 +3626,14 @@ function closeRow(pv){
   if(pxSource === 'stale_mid'){
     return '最后那个中间价 —— 行情已经停了' + (ageS != null ? ' ' + Math.round(ageS) + ' 秒' : '');
   }
-  return '最新一根 4h 收盘价 —— 不是此刻的价（推流没给实时价）';
+  return '最新一根 ' + TF + ' 收盘价 —— 不是此刻的价（推流没给实时价）';
 }
 
 function closeCard(pv){
   const pnl = Number(pv.pnl) || 0;
   const bars = (pv.bars == null ? null : Number(pv.bars));
   const heldTxt = bars == null ? '—'
-    : (bars === 0 ? '0 根（这一拍刚买进来的）' : bars + ' 根 4h');
+    : (bars === 0 ? '0 根（这一拍刚买进来的）' : bars + ' 根 ' + TF);
   return '<div class="cmain">确认平掉 ' + esc(pnlSym(pv.symbol)) + '？这一步会真的卖掉，账户会变。</div>' +
     '<div class="cgrid">' +
       '<div><div class="k">卖出价</div><div class="v">' + px2(pv.px) + '</div></div>' +
@@ -3685,6 +3765,7 @@ function bindManual(){
 }
 
 async function boot(){
+  applyInterval(TF, true);           // 静态文案里的「4h」按本页的周期改写成真的
   if(DATA && DATA.symbols){          // 双击文件打开：离线快照
     document.body.classList.add('offline');
     document.getElementById('banner').innerHTML =
@@ -4455,7 +4536,7 @@ function renderRules(v){
        '暂停 / 恢复只作用于<b>之后的拍</b>：按下那一刻之前已经发生的成交原样保留。',
        '不会因为按了一下就把账户重算成另一个数。'],
       ['<b>手动平仓</b>（持仓行「平仓」）',
-       '先算给你看：卖出价（实时中间价，推流断了退最近 4h 收盘）、数量、卖出名义额、卖出手续费、' +
+       '先算给你看：卖出价（实时中间价，推流断了退最近 ' + TF + ' 收盘）、数量、卖出名义额、卖出手续费、' +
        '到账现金、这笔盈亏 —— 这一步<b>只算不写账</b>。再点「确认平仓」才真卖，费用按 <code>costs.py</code> 照扣，' +
        '写进账本、事件流标记「手动平仓」，页面立刻重算。',
        '不会不看数就卖；不会免手续费；不会因为"刚买进来"就不让平（持有 0 根也能平，算一次完整交易）。'],

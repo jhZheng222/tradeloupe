@@ -27,13 +27,20 @@ CONTEXT_VERSION = 2
 # 只会把上下文撑大、把模型带偏。
 CONTEXT_TFS = ("1h", "15m")
 
-RECENT_BARS = 48              # 4h：约 8 天
-RECENT_BARS_MIN = 24          # 裁到这一档：约 4 天，仍够看 20 根通道
+# 最近裸 K 线给几根：**按根数**不按天。体积是硬约束（24 标的 × 每根 5 个数字），
+# 48 根 4h / 48 根 15m 体积一样；15m 下 48 根 = 12 小时，够看当下形态，
+# "8 天趋势"由上面的 d7/d30 涨跌和均线字段给，不靠多塞裸 K 线。
+RECENT_BARS = 48
+RECENT_BARS_MIN = 24          # 裁到这一档：仍够看 20 根通道
 SIZE_TARGET = 150_000         # 24 标的的目标体积（字节）
 SIZE_CAP = 200_000            # 硬顶：超过就必须裁
 
-RET_BARS = {"d1": 6, "d7": 42, "d30": 180}     # 4h 根数 ≈ 1 天 / 7 天 / 30 天
-RANGE_BARS = 180                               # 30 天高低点
+# v1.21：回看窗口按"天"算，根数从数据自己的间隔推（4h=6、15m=96、1h=24）。
+# 以前写死 6/42/180 是 4h 专属：15m 下 "d1" 会变成 1.5 小时、d30 只有 1.9 天，
+# 字段名还叫 return_pct.d30 —— 读的人以为在看 30 天，其实是两天不到。
+RET_DAYS = {"d1": 1, "d7": 7, "d30": 30}
+RET_BARS = {"d1": 6, "d7": 42, "d30": 180}     # 4h 下的根数（老调用方/测试仍在用）
+RANGE_BARS = 180                               # 30 天高低点（4h 根数）
 
 NULL_REASON = "历史不够"
 
@@ -68,9 +75,19 @@ def ma(bars, i, n):
     return sum(b["close"] for b in bars[i - n + 1:i + 1]) / n
 
 
+def lookback_bars(bars):
+    """(RET_BARS 实际用的根数, 30 天高低点根数)。按 K 线间隔推，推不出就是 4h 老口径。"""
+    bpd = indicators.bars_per_day(bars)
+    if bpd == 6:                                # 4h：原样返回，老行为一个字不改
+        return dict(RET_BARS), RANGE_BARS
+    ret = {k: max(1, days * bpd) for k, days in RET_DAYS.items()}
+    return ret, max(1, 30 * bpd)
+
+
 def long_summary(bars, i):
     """一个标的在 as_of 这一根上的长窗口摘要（全部只用 <= i 的数据）。"""
     b = bars[i]
+    ret_bars, range_bars = lookback_bars(bars)
     close = b["close"]
     atr_series = indicators.atr(bars, 14)
     a = atr_series[i] if i < len(atr_series) else None
@@ -97,7 +114,7 @@ def long_summary(bars, i):
         out["channel"]["high%d" % n] = _num(hi, 8)
         out["channel"]["low%d" % n] = _num(lo, 8)
         out["channel"]["to_high%d_pct" % n] = _pct(close, hi)
-    for key, back in RET_BARS.items():
+    for key, back in ret_bars.items():
         # 边界必须是 `i >= back`：i 是"当前这一根的索引"，回看 back 根要落在
         # bars[i-back] 上，所以前面至少得有 back+1 根。写成 `_enough(i, back)`
         # （= i+1 >= back）时 i=5、back=6 也会过，于是 `bars[-1]` 被当成
@@ -106,8 +123,8 @@ def long_summary(bars, i):
             out["return_pct"][key] = _pct(close, bars[i - back]["close"])
         else:
             out["return_pct"][key] = None
-    if _enough(i, RANGE_BARS):
-        win = bars[i - RANGE_BARS + 1:i + 1]
+    if _enough(i, range_bars):
+        win = bars[i - range_bars + 1:i + 1]
         hi30 = max(x["high"] for x in win)
         lo30 = min(x["low"] for x in win)
         out["range_30d"] = {"high": _num(hi30, 8), "low": _num(lo30, 8),

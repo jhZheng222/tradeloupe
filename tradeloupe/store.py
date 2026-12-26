@@ -394,20 +394,32 @@ def settings_history(conn, limit=20):
     return out
 
 
-def kline_table(conn):
-    """用哪张 K 线表：`klines_v2` 里**已经有数据**就用它，否则用老 `klines`。
+def kline_table(conn, interval=None):
+    """用哪张 K 线表：`klines_v2` 里**这个周期已经有数据**就用它，否则用老 `klines`。
 
     为什么不是"表存在就用"：迁移脚本会在副本上建表、灌完才切换，但万一有人在
     生产库上跑了个只建表没灌数据的脚本，表存在就等于"账户历史全没了"。加一句
     `LIMIT 1` 的成本是一次索引探测，换来的是"空表永远不会把有数据的表顶掉"。
+
+    v1.21：判据从"有 4h"改成"有本实例这个周期的数据"。
+    15m 实例的 v2 里只有 15m（没有 4h），按老判据会退回老表，然后
+    `upsert_klines(..., "15m")` 直接 ValueError —— 老表只能存 4h。
+    传 None 就是老行为（只看 4h），给不认识周期的调用方留一条退路。
+
+    **非 4h 的周期只可能在 v2 里**：一个刚换到 15m 的空实例，v2 还一行都没有，
+    这时候按"有 15m 数据才用 v2"去判，第一根 15m 永远写不进去（要写 v2 才选 v2，
+    要选 v2 就得先有数据）。所以非 4h 一律走 v2 —— 老表本来就存不下它。
     """
     if has_table(conn, "klines_v2"):
-        # 只认"有 4h 数据"的 v2：切表后决策周期（4h）必须立刻有东西可算。
-        # 只灌了 1m、4h 还空着的半成品副本要是被当成"已切换"，
-        # 账户会在 4h 上一根 K 线都取不到 —— 比"没切"更糟。
-        if conn.execute("SELECT 1 FROM klines_v2 WHERE interval=? LIMIT 1",
-                        (DEFAULT_INTERVAL,)).fetchone() is not None:
+        if interval and interval != DEFAULT_INTERVAL:
             return "klines_v2"
+        keys = (DEFAULT_INTERVAL,) if not interval else (interval, DEFAULT_INTERVAL)
+        for iv in keys:
+            # 有本周期数据 → 这就是那本能算账的表；没有则退回"有 4h"的老判据，
+            # 免得"只灌了 15m 的半成品"把 4h 实例的判断带偏。
+            if conn.execute("SELECT 1 FROM klines_v2 WHERE interval=? LIMIT 1",
+                            (iv,)).fetchone() is not None:
+                return "klines_v2"
     return "klines"
 
 
@@ -439,7 +451,7 @@ def upsert_klines(conn, symbol, bars, interval=DEFAULT_INTERVAL):
     """
     if not bars:
         return 0
-    table = kline_table(conn)
+    table = kline_table(conn, interval)
     before = conn.total_changes
     if table == "klines_v2":
         ensure_v2_volume_columns(conn)      # 老副本没有量列：先补列再写（幂等）
@@ -477,7 +489,7 @@ def bars(conn, symbol, interval=DEFAULT_INTERVAL, schema=None):
     老 v2 表没有量列时按 NULL 读回，和"老表没有量"同一口径；
     补列是写路径的事（`ensure_v2_volume_columns` 在 Store 初始化 / upsert 里做）。
     """
-    table, has_vol = schema if schema else (kline_table(conn), None)
+    table, has_vol = schema if schema else (kline_table(conn, interval), None)
     if table == "klines_v2":
         if has_vol is None:
             cols = {r[1] for r in conn.execute("PRAGMA table_info(klines_v2)").fetchall()}
@@ -505,7 +517,7 @@ def bars(conn, symbol, interval=DEFAULT_INTERVAL, schema=None):
 
 
 def last_open_time(conn, symbol, interval=DEFAULT_INTERVAL):
-    if kline_table(conn) == "klines_v2":
+    if kline_table(conn, interval) == "klines_v2":
         row = conn.execute(
             "SELECT MAX(open_time) AS t FROM klines_v2 WHERE symbol=? AND interval=?",
             (symbol, interval)).fetchone()
@@ -861,6 +873,8 @@ class Store:
         self.conn = connect(path)
         self.lock = threading.RLock()
         self._schema = None
+        # v1.21：按周期分开的 (表名, 是否有量列) 缓存（见 kline_schema）
+        self._schema_by_interval = {}
         # 显式迁移路径：可写 Store 建起来时就把老 v2 表的量列补齐（幂等）。
         # 放在这里而不是 `bars()` 里，是因为读 API 不能改 schema/提交事务。
         ensure_v2_volume_columns(self.conn)
@@ -874,27 +888,40 @@ class Store:
         """
         with self.lock:
             self._schema = None
+            self._schema_by_interval = {}
 
-    def kline_schema(self):
-        """(表名, 是否有量列)，缓存一份：表/列在一次进程生命周期里只会单向切换。
+    def kline_schema(self, interval=None):
+        """(表名, 是否有量列)，按周期各缓存一份。
 
-        唯一的例外是"运行中外部切表"—— 那种情况要调 `invalidate_schema()`。
+        表/列在一次进程生命周期里只会单向切换；唯一的例外是"运行中外部切表"——
+        那种情况要调 `invalidate_schema()`。
+
+        v1.21：缓存改成按周期分开。`self._schema` 仍是"老表 4h"那一份（测试和
+        老调用方按它取），别的周期进 `self._schema_by_interval`。
         """
         with self.lock:
-            if self._schema is None:
-                table = kline_table(self.conn)
-                has_vol = False
-                if table == "klines_v2":
-                    cols = {r[1] for r in
-                            self.conn.execute("PRAGMA table_info(klines_v2)").fetchall()}
-                    has_vol = "volume" in cols and "quote_volume" in cols
+            key = interval or DEFAULT_INTERVAL
+            if key == DEFAULT_INTERVAL and self._schema is not None:
+                self._schema_by_interval[key] = self._schema
+                return self._schema
+            hit = self._schema_by_interval.get(key)
+            if hit is not None:
+                return hit
+            table = kline_table(self.conn, key)
+            has_vol = False
+            if table == "klines_v2":
+                cols = {r[1] for r in
+                        self.conn.execute("PRAGMA table_info(klines_v2)").fetchall()}
+                has_vol = "volume" in cols and "quote_volume" in cols
+            self._schema_by_interval[key] = (table, has_vol)
+            if key == DEFAULT_INTERVAL:
                 self._schema = (table, has_vol)
-            return self._schema
+            return self._schema_by_interval[key]
 
     # 读
     def bars(self, symbol, interval=DEFAULT_INTERVAL):
         with self.lock:
-            return bars(self.conn, symbol, interval, schema=self.kline_schema())
+            return bars(self.conn, symbol, interval, schema=self.kline_schema(interval))
 
     def last_open_time(self, symbol, interval=DEFAULT_INTERVAL):
         with self.lock:
@@ -957,7 +984,9 @@ class Store:
             try:
                 return upsert_klines(self.conn, symbol, rows, interval)
             finally:
+                # 第一次往空 v2 表写数据会改变"用哪张表"的判断 —— 写完就把这一档作废
                 self._schema = None
+                self._schema_by_interval.pop(interval, None)
 
     def record_trades(self, symbol, trades):
         with self.lock:

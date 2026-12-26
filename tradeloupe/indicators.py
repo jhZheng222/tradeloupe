@@ -62,3 +62,30 @@ def donchian_low(bars, i, n):
 def sma(values, i, n):
     window = [v for v in values[max(0, i - n + 1):i + 1] if v is not None]
     return sum(window) / len(window) if window else None
+
+
+# ---------------------------------------------------------------- 周期推断（v1.21）
+# 以前"一天几根"是写死的 6（4h 专属）。决策周期可配以后，凡是按"天/7 天/30 天"
+# 折算根数的地方（regime 的日聚合、context 的回看窗口、大脑的 warmup）都必须跟着走。
+# 这里不要求调用方传配置：**从 K 线自己的间隔推**，推不出来才退回 4h 的 6。
+BARS_PER_DAY_FALLBACK = 6      # 4h × 6 = 24h
+
+
+def bar_ms(bars):
+    """相邻两根的间隔（毫秒）。取最近几根的中位数，容忍末尾缺根。"""
+    if not bars or len(bars) < 2:
+        return None
+    gaps = [bars[i]["ts"] - bars[i - 1]["ts"]
+            for i in range(max(1, len(bars) - 6), len(bars))]
+    gaps = sorted(g for g in gaps if g and g > 0)
+    if not gaps:
+        return None
+    return gaps[len(gaps) // 2]
+
+
+def bars_per_day(bars):
+    """一天几根：由 K 线间隔推，认不出来就退回 6（4h）。"""
+    ms = bar_ms(bars)
+    if not ms:
+        return BARS_PER_DAY_FALLBACK
+    return max(1, int(round(86_400_000.0 / ms)))

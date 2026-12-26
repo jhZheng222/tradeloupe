@@ -53,16 +53,22 @@ REGIME_ALLOWED = {
     "unknown": (),
 }
 
-BARS_PER_DAY = 6          # 4h × 6 = 24h
+BARS_PER_DAY = 6          # 4h × 6 = 24h（推不出间隔时的兜底）
 VOL_THRESHOLD = 1.5       # 日线 ATR > 最近 120 天中位数的 1.5 倍 = 极端波动（相对口径，跨标的通用）
 SLOPE_LOOKBACK = 5        # 均线斜率看 5 天
 
 
-def daily_bars(bars, bars_per_day=BARS_PER_DAY):
-    """4h K 线按 UTC 日聚合成日线，只返回走完的日（根数够且不是正在走的那天）。
+def daily_bars(bars, bars_per_day=None):
+    """K 线按 UTC 日聚合成日线，只返回走完的日（根数够且不是正在走的那天）。
+
+    `bars_per_day` 不传就**从 K 线间隔推**（v1.21：决策周期可配，15m 下一天是 96 根）。
+    以前写死 6 的时候，15m 数据里只走了 10 根（2.5 小时）的半截日也会被当成整天，
+    制度会按一个假的一天判 —— 那比"判不出来"更糟。
 
     返回每项：{ts(该日 00:00 UTC 毫秒), open, high, low, close, n(根数)}
     """
+    if not bars_per_day:
+        bars_per_day = indicators.bars_per_day(bars)
     days, order = {}, []
     for b in bars:
         day = b["ts"] // 86_400_000

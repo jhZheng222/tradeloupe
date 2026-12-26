@@ -69,12 +69,16 @@ class ScanCardTemplateTest(unittest.TestCase):
         self.assertIn('unit: LIVE ? "拍" : "根"', self.html)
 
     def test_says_when_the_next_bar_closes(self):
+        # v1.21：周期可配，"下一根 X 收盘"的 X 来自 meta.timeframe（TF），
+        # 静态标记里留的是 4h 默认值 + 由 boot() 改写。
         self.assertIn("下一根 4h 收盘", self.html)
         self.assertIn("function next4hClose(", self.html)
         self.assertIn("那一刻才重新问策略", self.html)
+        self.assertIn('"下一根 " + TF + " 收盘 "', self.html)
 
     def test_history_replay_is_demoted(self):
-        self.assertIn("历史回放 4h K 线", self.html)
+        # v1.21：漏斗标题按周期渲染（TF 可能是 15m），所以查的是模板串而不是写死的 4h
+        self.assertIn("历史回放 ${TF} K 线", self.html)
         self.assertNotIn("<div class=\"k\">① 扫描</div>", self.html,
                          "漏斗第一格不许再叫「扫描」——它就是回放根数")
 

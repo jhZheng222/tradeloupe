@@ -412,7 +412,8 @@ def cycle_view(book, bar_ts=None, symbol=None, raw_path=None):
 
 
 def light_view(*, now, cycles, new_bars, poll_seconds, next_cycle_in_s, beat,
-               brain_block, account, scan, seq):
+               brain_block, account, scan, seq, interval=None, rebuilding=None,
+               last_rebuild_ms=None):
     """`/api/light`：5 秒轮询用的轻量形状。**不带**标的明细、不带原文。
 
     它只回答"现在什么状况、下一拍什么时候、大脑刚才答上没有"。
@@ -425,6 +426,12 @@ def light_view(*, now, cycles, new_bars, poll_seconds, next_cycle_in_s, beat,
         "now": now, "cycles": cycles, "new_bars": new_bars,
         "poll_seconds": poll_seconds, "next_cycle_in_s": next_cycle_in_s,
         "seq": seq,
+        # v1.21：页面要知道"决策周期是什么"和"现在是不是正在重算"。
+        # 重算期间 _state_json 还是上一拍的（宁可用旧的，也不给半截的），
+        # 不给这个字段，用户只会以为页面卡死了。
+        "interval": interval,
+        "rebuilding": rebuilding,
+        "last_rebuild_ms": last_rebuild_ms,
         "beat": {"bar_ts": c.get("bar_ts"), "cycle": c.get("cycle"),
                  "new_bars": c.get("new_bars")},
         "brain": {"enabled": b.get("enabled", False),

@@ -100,9 +100,15 @@ class HandbookContentTest(unittest.TestCase):
         self.assertEqual(unknown["rules"], "")      # 认不出来就说认不出来，不编规则
 
     def test_pacing_states_4h_decision_and_context_only(self):
+        # v1.21：节奏文案按实例周期走。默认（v 里没给 interval）仍是 4h 那套。
         txt = " ".join(p["when"] + p["note"] for p in self.v["pacing"])
-        self.assertIn("4 小时", txt)
+        self.assertIn("4h", txt)
         self.assertIn("永不触发决策", txt)
+        # 换 15m 就照 15m 说，不许任何一处还留着 4h
+        v15 = rules.rules_view(policy.defaults(), None, poll_seconds=5, interval="15m")
+        txt15 = " ".join(p["when"] + p["note"] for p in v15["pacing"])
+        self.assertIn("15m", txt15)
+        self.assertNotIn("4h", txt15)
 
     def test_fingerprint_is_ledger_keys_only(self):
         p = policy.defaults()

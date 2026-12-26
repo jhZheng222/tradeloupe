@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+import re
+
 from . import costs
 from . import policy as policy_mod
 
@@ -25,15 +27,19 @@ REDLINES = (
      "接测试网真下单是另一个决定，不是这一版的默认"),
     ("亏损单不加仓", "只在盈利、且止损已抬到成本之上时才加",
      "摊平是最常见的爆仓方式"),
-    ("决策与止损只在 4h 收盘", "4h 收盘产生信号、4h 收盘判止损；1h/15m 只作大脑上下文",
-     "盘中触发要 1 分钟数据与另一套撮合，且「收盘决定、开盘成交」这套口径才可复现"),
+    ("决策与止损只在收盘那一刻", "每根决策周期（默认 15m，可配 30m/1h/4h）收盘产生信号、"
+     "收盘判止损；上下文周期只喂大脑，永不触发决策",
+     "盘中触发要 tick 级数据与另一套撮合，且「收盘决定、开盘成交」这套口径才可复现"),
 )
 
+# 节奏这一段全部按实例的 interval 走（v1.21）：文案里出现写死的「4 小时」，
+# 换周期以后页面就在撒谎。`{iv}` 由 _pacing_rows 填。
 PACING = (
-    ("决策", "4 小时一根收盘", "只有 4h 收盘才会产生买卖信号、才会判止损"),
+    ("决策", "每根 {iv} K 线收盘", "只有这根 K 线收盘才会产生买卖信号、才会判止损"),
     ("上下文", "1h / 15m 最近若干根", "只喂给大脑看，永不触发决策或止损"),
     ("心跳", "每 60 秒（--poll）", "心跳只做三件事：拉行情、看有没有新收盘、刷新页面数字"),
-    ("成交", "下一根 4h 开盘价 ± 滑点", "所以「排上了」到「真成交」之间会隔最多 4 小时"),
+    ("成交", "下一根 {iv} 开盘价 ± 滑点",
+     "所以「排上了」到「真成交」之间最多等一根 {iv}"),
 )
 
 PARAM_TEXT = {
@@ -75,7 +81,20 @@ def params_view(policy):
     return rows
 
 
-def strategy_view(strat):
+def tf_note(text, interval="4h"):
+    """策略把「每 4 小时」写死在类属性里（它们不知道自己被哪个周期驱动），
+    在这唯一出口按本实例的周期改写一次 —— 而不是去改三个策略的文案。"""
+    text = text or ""
+    if not interval or interval == "4h" or not text:
+        return text
+    out = (text.replace("每 4 小时", "每根 %s" % interval)
+               .replace("4 小时 K 线", "%s K 线" % interval)
+               .replace("4h 上", "%s 上" % interval))
+    # 中英混排：15m 后面紧跟汉字时补一个空格（"每根 15m比较" → "每根 15m 比较"）
+    return re.sub(r"(%s)(?=[\u4e00-\u9fff])" % re.escape(interval), r"\1 ", out)
+
+
+def strategy_view(strat, interval="4h"):
     """内置策略：只念它自己声明的 label / rules / scan_note / 参数。
 
     `strat` 可能是 slug 字符串（run.py 里 self.strategy 就是字符串：策略名 或 "brain"），
@@ -101,23 +120,24 @@ def strategy_view(strat):
         "label": getattr(strat, "label", None) or getattr(strat, "name", ""),
         "slug": getattr(strat, "name", None),
         "rules": getattr(strat, "rules", "") or "",
-        "note": getattr(strat, "scan_note", "") or "",
+        "note": tf_note(getattr(strat, "scan_note", ""), interval),
         "params": dict(getattr(strat, "p", None) or getattr(strat, "params", {}) or {}),
         "editable": False,
     }
 
 
-def _pacing_rows(poll_seconds=None):
-    """节奏那一段：心跳间隔不能写死 60 秒 —— 跑的是 --poll N 就得照实说 N。"""
+def _pacing_rows(poll_seconds=None, interval="4h"):
+    """节奏那一段：心跳间隔不能写死 60 秒、决策周期也不能写死 4h —— 跑的是什么就说什么。"""
     rows = []
+    iv = interval or "4h"
     for what, when, note in PACING:
         if what == "心跳" and poll_seconds:
             when = "每 %d 秒（--poll）" % int(poll_seconds)
-        rows.append({"what": what, "when": when, "note": note})
+        rows.append({"what": what, "when": when.format(iv=iv), "note": note.format(iv=iv)})
     return rows
 
 
-def rules_view(policy=None, strat=None, poll_seconds=None):
+def rules_view(policy=None, strat=None, poll_seconds=None, interval="4h"):
     """GET /api/rules：整本手册一次给全（几 KB，页面只在打开时拉一次）。"""
     p = dict(policy_mod.defaults())
     p.update(policy or {})
@@ -125,7 +145,8 @@ def rules_view(policy=None, strat=None, poll_seconds=None):
     return {
         "summary": policy_mod.summary(p),
         "redlines": [{"title": t, "concretely": c, "why": w} for t, c, w in REDLINES],
-        "pacing": _pacing_rows(poll_seconds),
+        "pacing": _pacing_rows(poll_seconds, interval),
+        "interval": interval,
         "cost": dict(costs.describe(), **{
             # describe() 本身就是一份人话描述（含 note / 各率文字），原样带出去，
             # 页面直接念 —— 手册里不许再手写"0.1%"这类字面量。
@@ -135,11 +156,12 @@ def rules_view(policy=None, strat=None, poll_seconds=None):
             "source": "tradeloupe/costs.py（唯一来源：引擎、回测、页面都读它）",
         }),
         "params": params_view(p),
-        "strategy": strategy_view(strat),
+        "strategy": strategy_view(strat, interval),
         "brain": {
             "rule_owner": "外部大脑（判断规则归它，不归本页）",
-            "we_give": "一份紧凑上下文（账户 / 持仓 / 每个标的的 4h·1h·15m 摘要），"
-                       "请求按拍缓存，同一拍不重复问",
+            "we_give": "一份紧凑上下文（账户 / 持仓 / 每个标的的 %s 摘要），"
+                       "请求按拍缓存，同一拍不重复问" % "/".join(
+                           [interval] + [t for t in ("1h", "15m") if t != interval]),
             "we_want": "每个标的一条 enter + stop_distance + reason（JSON）",
             "we_check": "缺字段 / 止损方向错 / stop 距离为 0 一律判不合法，照实记在"
                         "「这一拍」的第 3 段，不静默改数",
