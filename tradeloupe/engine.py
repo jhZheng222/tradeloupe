@@ -447,11 +447,16 @@ class PortfolioPipeline:
             ev["ok"] = True
             ev["block_code"] = None
             ev["block_text"] = None
-        if outcome in ("manual_close", "manual_close_cancel", "manual_close_stale"):
-            # 这几个结局都发生在拍尾（step 开头记的 held=True 已经过时）：
-            # 平掉了就必须回写成空仓，否则页面「持仓」和账户「空仓」同时出现（ZCode seq622 P2）。
+        if outcome == "manual_close":
+            # 真成交：仓位已经平掉，必须回写成空仓，否则页面「持仓」和账户「空仓」同时出现。
             ev["held"] = False
             ev["exit"] = False
+            ev["addable"] = False
+        elif outcome in ("manual_close_cancel", "manual_close_stale"):
+            # 这两种都是**没平掉**：cancel = 账上本来就没这个仓（按 self.pos 回写），
+            # stale = 仓位还在、只是冻结数量对不上。一律置 False 会让持仓凭空消失
+            # （ZCode seq637 P2-2）—— 只有真成交才许清仓。
+            ev["held"] = sym in self.pos
             ev["addable"] = False
 
     def _signal(self, **kw):

@@ -45,6 +45,17 @@ SEED_BY_INTERVAL = {"4h": 1735689600000, "1h": 1735689600000, "30m": 17356896000
                     "15m": 1767225600000}      # 2026-01-01T00:00:00Z
 
 
+def iv_hint(obj):
+    """"这个实例是什么周期"——给只读判表的调用用。
+
+    `Feed` 永远按 `self.iv` 建，两者一致；用 feed.interval 打头是为了测试里的假
+    runner（只有 feed，没有 iv）也能跑：判表是只读判断，不该因为少一个属性就整段静默关掉。
+    """
+    feed = getattr(obj, "feed", None)
+    return (getattr(feed, "interval", None) or getattr(obj, "interval", None)
+            or DECISION_INTERVAL)
+
+
 def resolve_interval(db_path, requested=None):
     """--interval 到底用哪个周期。返回 (interval, why)。
 
@@ -55,11 +66,14 @@ def resolve_interval(db_path, requested=None):
       3. 新库/空库 → 15m（v1.21 新实例默认短周期）。
     读不出来（库损坏、无权限）也退回 15m，但会带上原因，页面和启动行都会说。
     """
-    if requested and requested != "auto":
+    # None 就是"没给"：和 "auto" 同义。以前 None 会走到下面那条三元式里，
+    # 因为 `None != "auto"` 为真而返回 CLI_DEFAULT_INTERVAL（="auto"）—— "auto"
+    # 不是合法周期，顺手把整个实例带崩（ZCode seq637 P3）。
+    if requested not in (None, "auto", ""):
         return requested, "命令行指定"
     path = db_path
     if not path or not os.path.exists(path):
-        return CLI_DEFAULT_INTERVAL if requested != "auto" else "15m", "新库，用默认周期"
+        return "15m", "新库，用默认周期"
     # 不用 mode=ro 打开：WAL 库缺 -shm 时只读连不上（会报 "unable to open database
     # file"）。这里只做 SELECT，普通连接足够，也不会改一行数据。
     try:
@@ -203,7 +217,10 @@ class Runner:
                              "一个是系统去问它，一个是它来问系统，不能同时接")
         self.poll_seconds = poll_seconds
         # v1.21：没事实发生的心跳日志每 log_every 拍才写一行（0/1 = 每拍都写，老行为）
-        self.log_every = max(1, int(log_every or DEFAULT_LOG_EVERY))
+        # 显式给 0 是"每拍都写"的意思，不能被 `or` 吞成默认 12（ZCode seq637 P3）；
+        # 只有真的没给（None）才用默认。
+        self.log_every = (DEFAULT_LOG_EVERY if log_every is None
+                          else max(1, int(log_every)))
         self._cycle_facts = False        # 这一拍有没有"事实"（新 K 线/成交/拦截/按钮）
         self._rebuilding = None          # 正在重算就记 {since, cycle}，/api/light 念给页面
         self.last_rebuild_ms = None      # 上一次重算花了多久（页面/日志用来解释"为什么慢"）
@@ -218,6 +235,11 @@ class Runner:
         self.policy = policy if policy is not None else policy_mod.defaults()
         self.store = store.Store(db_path)
         self.conn = self.store.conn
+        # 非 4h 的实例必须有 klines_v2 才存得下数据（老 klines 只能存 4h）。
+        # 生产库 data/tradeloupe.db 的 schema 在 12-31 前冻结：这里用 history_allowed
+        # 同一道闸，绝不新建表、不补列（ZCode seq637 P0-2）。
+        if self.iv != "4h" and policyapi.history_allowed(db_path):
+            self.store.ensure_kline_v2()
         # 大脑：判断交给外部（AI / agent / 脚本），系统只负责数据和钱。
         # 不接的时候这些全是 None，行为和以前逐字节一样。
         # 判断落在库里（brain_decisions 表），所以 brain 要在 store 之后建。
@@ -276,6 +298,9 @@ class Runner:
         # get_json 只为测试留口子：换成假的行情源，就不需要真网络
         self.feed = datafeed.Feed(self.store, list(self.watchlist), base_url=base_url,
                                   interval=self.iv,
+                                  # 首次补历史的起点也要按周期：15m 从 2025-01-01 起是 6.9 万根，
+                                  # 交易所单次上限 50 页，根本拿不到最新那根（ZCode seq637 P1-3）。
+                                  seed_ms=SEED_BY_INTERVAL.get(self.iv, datafeed.SEED_MS),
                                   get_json=get_json, poll_hint_s=poll_seconds)
         if offline:
             self.feed.state = "offline"
@@ -408,7 +433,10 @@ class Runner:
         return False
 
     def _last_bar_ts(self):
-        stamps = [self.store.last_open_time(s) for s in self._scan_symbols()]
+        # 必须按本实例周期读（ZCode seq637 P0-3）：不传周期就是读 4h 的最后一根，
+        # 15m 实例会拿到几天前的时间戳 → pause 事件挂错拍、preview 409、
+        # next_bar_close_at 全错；v2-only 15m 库更是直接 None（pause 回 503）。
+        stamps = [self.store.last_open_time(s, self.iv) for s in self._scan_symbols()]
         stamps = [s for s in stamps if s]
         return max(stamps) if stamps else None
 
@@ -933,7 +961,9 @@ class Runner:
             if age is None or float(age) <= MANUAL_MID_STALE_S:
                 return float(px), "live_mid", age
             return float(px), "stale_mid", age
-        bars = self.store.bars(symbol) or []
+        # 回退到"最后一根收盘价"时也要按本实例周期读：15m 实例拿 4h 的收盘价
+        # 会说成"最新一根 15m 收盘价"，数量与费用都按错的价算。
+        bars = self.store.bars(symbol, self.iv) or []
         if bars:
             return float(bars[-1]["close"]), "last_close", None
         return None, None, None
@@ -1020,6 +1050,19 @@ class Runner:
             dgross = dqty * dpx
             dnet = dgross - dfee
             t = self._manual_trade_in_account(symbol, bar_ts)
+            if t is None:
+                # 同一拍再点一次、而上一笔其实**没成交**（重放时被判 stale 丢掉）：
+                # 这里不能再回 200 假成功——页面会弹"已平仓"而仓位还在（ZCode seq637 P2-1）。
+                reason = self._manual_close_refusal(symbol)
+                return 409, {"ok": False, "closed": False, "done": False, "duplicate": True,
+                             "symbol": symbol, "px": dpx, "qty": dqty,
+                             "gross": dgross, "fee": dfee, "net": dnet,
+                             "pnl": None, "bar_ts": bar_ts, "ts": dup["ts"],
+                             "rebuilt": False,
+                             "error": reason,
+                             "hint": ("这一拍这条平仓记录在账本里没有对应的成交，"
+                                      "仓位还在；账上一分钱没动，没有重复记账。"
+                                      "刷新页面确认持仓后再试。")}
             return 200, {"ok": True, "duplicate": True, "symbol": symbol,
                          "px": dpx, "qty": dqty, "gross": dgross, "fee": dfee, "net": dnet,
                          "pnl": (t.get("net") if t else None),
@@ -1212,6 +1255,7 @@ class Runner:
             self.feed.state, last_bar, now_ms(),
             feed_error=self.feed.last_error,
             next_retry_s=self.feed.next_retry_s,
+            interval_ms=self.iv_ms,     # 15m 实例的超期判据必须按 15m（ZCode seq637 P1-2）
         )
         base.update({
             "process": "alive",
@@ -1303,7 +1347,7 @@ class Runner:
         except watchlist.WatchlistError as exc:
             return 400, dict(self.symbols_block(), error=str(exc), hint="原来的列表没动。")
 
-        fresh = [s for s in target if self.store.last_open_time(s) is None]
+        fresh = [s for s in target if self.store.last_open_time(s, self.iv) is None]
         if fresh and self.offline:
             return 400, dict(self.symbols_block(),
                              error="离线模式下加不了新标的（没联网，拿不到历史行情）。",
@@ -1418,7 +1462,7 @@ class Runner:
         if not self._scan_symbols():
             return
         for sym in list(self.watchlist):
-            if self.store.last_open_time(sym) is None:
+            if self.store.last_open_time(sym, self.iv) is None:
                 self._start_load(sym)
 
     # ---- 快照 ----
@@ -1718,7 +1762,9 @@ class Runner:
         if not syms:
             return {}
         try:
-            if self.store.kline_table() != "klines_v2":
+            # 按本实例周期判（ZCode seq637 P1-1）：无周期的老判据只看"v2 有没有 4h"，
+            # 15m-only 的 v2 会被判成"不是 v2"，上下文整段关掉。
+            if self.store.kline_table(iv_hint(self)) != "klines_v2":
                 return {}
             out = {}
             for s in syms:
@@ -1851,6 +1897,7 @@ class Runner:
         else:
             base = live.evaluate_status(self.feed.state, last_bar, now_ms(),
                                         feed_error=self.feed.last_error,
+                                        interval_ms=self.iv_ms,
                                         next_retry_s=self.feed.next_retry_s)
         keep = ("state", "light", "fresh", "last_bar_ts", "stale_minutes",
                 "next_retry_s", "message")
@@ -1904,7 +1951,7 @@ class Runner:
         """
         out = [self.feed.interval]
         try:
-            if self.store.kline_table() == "klines_v2":
+            if self.store.kline_table(iv_hint(self)) == "klines_v2":
                 out += [i for i in CONTEXT_TFS if i != self.feed.interval]
         except Exception:
             pass

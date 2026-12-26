@@ -305,7 +305,9 @@ class Feed:
 
     # ---- 同步 ----
     def next_start(self, symbol):
-        last = self.store.last_open_time(symbol)
+        # 必须按**本实例的周期**读最后一根：15m 实例去读 4h 的最后一根，
+        # 起点会落在几天前，拉回来的 15m 又被当 4h 写 —— 表的周期一乱全乱。
+        last = self.store.last_open_time(symbol, self.interval)
         if last is None:
             return self.seed_ms
         return last + INTERVAL_MS.get(self.interval, INTERVAL_MS["4h"])
@@ -328,7 +330,7 @@ class Feed:
             # 下一根还没收盘就别问交易所：4h 周期下 240 拍里只有 1 拍真的有新 K 线，
             # 其余 239 拍都会拉回一根未收盘的、再被 only_closed 丢掉 —— 纯浪费，
             # 而且是对公开 API 的不礼貌。只有"本地已经落后一根以上"才会到这里。
-            last = self.store.last_open_time(sym)
+            last = self.store.last_open_time(sym, self.interval)
             # 我们要拉的是"本地最后一根的下一个"：它 open 在 last+1 根，收盘在 last+2 根。
             # 所以等到 last + 2×interval + 宽限 才动手。少算这一根会把"刚收盘的那根"
             # 当成"已经在库里"，于是每一拍都去问、每一拍都拿回 unrclosed 的那根 —— 白拉。
@@ -339,7 +341,8 @@ class Feed:
                 bars = fetch_since(sym, self.next_start(sym), now_ms, self.interval,
                                    self.base_url, self.timeout, self.get_json)
                 if bars:
-                    inserted += self.store.upsert_klines(sym, bars)
+                    # 周期必须显式传：不传就按 4h 落库，15m 的数据会被写成 4h 的 K 线
+                    inserted += self.store.upsert_klines(sym, bars, self.interval)
             except FeedError as exc:
                 failed.append(sym)
                 if first_exc is None:

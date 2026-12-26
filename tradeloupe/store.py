@@ -531,7 +531,9 @@ def last_open_time(conn, symbol, interval=DEFAULT_INTERVAL):
 
 def count_bars(conn, symbol=None, interval=None):
     """数一数库里有多少根（不传 interval 就数全表，含所有周期）。"""
-    table = kline_table(conn)
+    # 按周期判表：不传就是老判据（只看 v2 有没有 4h），15m-only 的 v2 会被判成老表，
+    # 数出来永远是 0（ZCode seq637 P3）。
+    table = kline_table(conn, interval)
     where, args = [], []
     if symbol:
         where.append("symbol=?")
@@ -879,6 +881,20 @@ class Store:
         # 放在这里而不是 `bars()` 里，是因为读 API 不能改 schema/提交事务。
         ensure_v2_volume_columns(self.conn)
 
+    def ensure_kline_v2(self):
+        """按需建 `klines_v2`（只建表，不动任何一行数据）。
+
+        为什么要它：非 4h 周期只可能存在 v2 里（老 `klines` 只能存 4h），而
+        `SCHEMA` 明确不建 v2 —— 于是一个全新的 15m 实例根本无处可写，
+        `upsert_klines(..., "15m")` 直接 ValueError（ZCode seq637 P0-2）。
+        调用方负责生产库保护（`policyapi.history_allowed`）。
+        """
+        with self.lock:
+            self.conn.executescript(KLINE_V2_SCHEMA)
+            self.conn.commit()
+            ensure_v2_volume_columns(self.conn)
+        self.invalidate_schema()
+
     def invalidate_schema(self):
         """扔掉 (表名, 是否有量列) 的缓存。
 
@@ -931,9 +947,11 @@ class Store:
         with self.lock:
             return count_bars(self.conn, symbol, interval)
 
-    def kline_table(self):
+    def kline_table(self, interval=None):
+        """用哪张表。`interval` 传本实例周期：不传就是老判据（只看 v2 有没有 4h），
+        15m-only 的 v2 会被误判成"还没迁"。"""
         with self.lock:
-            return kline_table(self.conn)
+            return kline_table(self.conn, interval)
 
     def count_trades(self, symbol=None):
         with self.lock:

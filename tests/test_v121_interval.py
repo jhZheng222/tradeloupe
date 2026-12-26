@@ -133,7 +133,7 @@ class RunIdIntervalTest(unittest.TestCase):
         finally:
             for r in made:
                 try:
-                    r.shutdown()
+                    r.store.close()      # Runner 没有 shutdown()，以前这句被 except 吞掉了
                 except Exception:
                     pass
             shutil.rmtree(tmp, ignore_errors=True)
