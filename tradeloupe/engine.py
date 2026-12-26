@@ -294,22 +294,30 @@ PIPELINE_BLOCK_TEXT = {
 }
 
 
-def _trade_row(pos, exit_ts, exit_px, bars_held, net, reason, reason_text, sell_px_raw):
-    proceeds = pos["qty"] * exit_px
-    fees = pos["entry_fee"] + costs.fee(proceeds)
+def _trade_row(pos, exit_ts, exit_px, bars_held, net, reason, reason_text, sell_px_raw,
+               qty=None, fee=None):
+    """一行成交明细。
+
+    `qty`/`fee` 是**冻结值**（手动平仓：用户点下那一刻的数量与费用）。传进来就必须
+    成为唯一来源 —— 再拿 `pos["qty"]` 和 `costs.fee(proceeds)` 重算一遍，就会
+    「net 用了冻结费、fees 用了重算费」，一笔成交两个口径（ZCode seq622 P2）。
+    """
+    q = float(pos["qty"] if qty is None else qty)
+    proceeds = q * exit_px
+    fees = pos["entry_fee"] + (costs.fee(proceeds) if fee is None else float(fee))
     return {
         "symbol": pos["symbol"], "strategy": pos.get("strategy"),
         "signal_id": pos.get("signal_id"),
         "entry_ts": pos["entry_ts"], "entry_px": pos["entry_px"],
         "exit_ts": exit_ts, "exit_px": exit_px, "bars": bars_held,
-        "qty": pos["qty"], "entry_fee": pos["entry_fee"],
-        "notional": pos["qty"] * pos["entry_px"],
-        "gross": pos["qty"] * (sell_px_raw - pos["entry_raw"]),
+        "qty": q, "entry_fee": pos["entry_fee"],
+        "notional": q * pos["entry_px"],
+        "gross": q * (sell_px_raw - pos["entry_raw"]),
         "fees": fees,
         "net": net, "reason": reason,
         "reason_text": reason_text,
-        "slippage": pos["qty"] * (pos["entry_px"] - pos["entry_raw"])
-                    + pos["qty"] * (sell_px_raw - exit_px),
+        "slippage": q * (pos["entry_px"] - pos["entry_raw"])
+                    + q * (sell_px_raw - exit_px),
         # 这个仓位是几笔买进来的（开仓 + 加仓）：账本按笔写，不然唯一键会撞车
         "legs": list(pos.get("legs") or []),
         "upper": pos.get("upper"), "atr": pos.get("atr"),
@@ -404,7 +412,7 @@ class PortfolioPipeline:
         self.cash += after_fee
         # 这笔的净盈亏 = 到手现金 - 当初投进去的钱，与其他持仓无关
         t = _trade_row(p, ts, px, i - p["entry_i"], after_fee - p["cash_before"],
-                       reason, reason_text, px_raw)
+                       reason, reason_text, px_raw, qty=qty, fee=fee)
         self.trades.append(t)
         return t
 
@@ -439,6 +447,12 @@ class PortfolioPipeline:
             ev["ok"] = True
             ev["block_code"] = None
             ev["block_text"] = None
+        if outcome in ("manual_close", "manual_close_cancel", "manual_close_stale"):
+            # 这几个结局都发生在拍尾（step 开头记的 held=True 已经过时）：
+            # 平掉了就必须回写成空仓，否则页面「持仓」和账户「空仓」同时出现（ZCode seq622 P2）。
+            ev["held"] = False
+            ev["exit"] = False
+            ev["addable"] = False
 
     def _signal(self, **kw):
         self.seq += 1
@@ -1211,6 +1225,9 @@ class PortfolioPipeline:
                        "text": PIPELINE_BLOCK_TEXT["manual_close_cancel"]}
                 self.blocks.append(blk)
                 ev["blocks"].append(blk)
+                # 只在 blocks 里 = 页面第 4 段看不到为什么没平（ZCode seq622 P2）
+                self._mark_eval(sym, "manual_close_cancel", "manual_close_cancel",
+                                PIPELINE_BLOCK_TEXT["manual_close_cancel"])
                 continue
             i_sym = self._bar_index_at(sym, ts)
             if i_sym is None:
@@ -1227,6 +1244,8 @@ class PortfolioPipeline:
                            "text": PIPELINE_BLOCK_TEXT["manual_close_stale"]}
                     self.blocks.append(blk)
                     ev["blocks"].append(blk)
+                    self._mark_eval(sym, "manual_close_stale", "manual_close_stale",
+                                    PIPELINE_BLOCK_TEXT["manual_close_stale"])
                     continue
             ev["fills"].append(self._close(
                 sym, ts, float(px), i_sym, "manual_close",

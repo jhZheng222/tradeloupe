@@ -2870,6 +2870,9 @@ function renderPnl(){
   const posBox = document.getElementById('pnlPos');
   document.getElementById('pnlPosNote').textContent = held.length
     ? '成本 = 买入名义额 + 买入手续费（实际花掉的钱）；权重 = 占持仓市值' : '';
+  // 确认卡还开着、但那个仓已经没了（刚平掉 / 别处平掉）：卡必须收起来，
+  // 否则一张"确认平掉 X"的卡挂在空仓页面上，看起来像还能再平一次。
+  if(closeSym && !held.some(function(p){ return p && p.symbol === closeSym; })) closeShut();
   if(!held.length){
     posBox.innerHTML = '<div class="pnlempty">此刻没有持仓 —— ' + px2(a.cash) +
       ' 全在账上等着。不开仓也是一种决定，日志里会写为什么。</div>';
@@ -3701,6 +3704,19 @@ async function closeAsk(sym){
   }
 }
 
+/* 没完成/结果未知时保留确认卡：一关就"看起来结束了"，用户会以为已平。
+   卡里只留一个「知道了」，并且说明"别再点/刷新确认"。 */
+function keepCloseCard(head, tail, warn){
+  const box = document.getElementById('closeBox');
+  if(!box) return;
+  box.className = 'on';
+  box.innerHTML = '<div class="cmain' + (warn ? ' cwarn' : '') + '">' + esc(head) + '</div>' +
+    (tail ? '<div class="note" style="margin:4px 0 0">' + esc(tail) + '</div>' : '') +
+    '<div class="cbtns"><button class="btn" id="closeCancel">知道了</button></div>';
+  const no = document.getElementById('closeCancel');
+  if(no) no.onclick = closeShut;
+}
+
 async function closeDo(sym){
   if(closeBusy) return;
   closeBusy = true;
@@ -3714,9 +3730,11 @@ async function closeDo(sym){
     let body = null;
     try{ body = await r.json(); }catch(e){ body = null; }
     if(r.ok && body && body.rebuilt === false){
-      // 已落库但账本没重算完：不能报"已平仓"就完事（页面还会显示有仓）
-      closeShut();
-      flashManual('已记进账本，但账户还没重算完（页面可能还显示有仓）：刷新确认，或等下一拍自己算对', true);
+      // 已落库但账本没重算完：不能报"已平仓"就完事（页面还会显示有仓），
+      // 也不能把确认卡一关当作结束 —— 卡留着、说清"没完成，别再点，刷新看结果"。
+      keepCloseCard('已记进账本，但账户还没重算完',
+        '页面可能还显示有仓：刷新页面或等下一拍自己算对。不要重复点（同拍重复点只会回放同一次结果）。', true);
+      flashManual('已记进账本，但账户还没重算完：刷新确认，或等下一拍自己算对', true);
       refreshState();
     }else if(r.ok){
       closeShut();
@@ -3729,18 +3747,25 @@ async function closeDo(sym){
       refreshState();                 // 立刻拉一次真实账户，别让人等 5 秒
     }else{
       const why = (body && (body.error || body.hint)) || ('HTTP ' + r.status);
+      // 服务端说了"没平"（账本数量对不上 / 这会儿没这个仓）：账户没动，卡留着让人看清原因
+      const head = (body && body.closed === false) ? '这一笔没有成交（账上一分钱没动）：'
+                                                   : '没平成功：';
       if(box){
         box.className = 'on';
-        box.innerHTML = '<div class="cmain">没平成功：' + esc(why) + '</div>' +
+        box.innerHTML = '<div class="cmain">' + head + esc(why) + '</div>' +
+          (body && body.hint ? '<div class="note" style="margin:4px 0 0">' + esc(body.hint) + '</div>' : '') +
           '<div class="cbtns"><button class="btn" id="closeCancel">知道了</button></div>';
         const no = document.getElementById('closeCancel');
         if(no) no.onclick = closeShut;
       }
-      flashManual('没平成功：' + why, true);
+      flashManual(head + why, true);
+      refreshState();                 // 让页面回到账户真实状态（可能它另有成交）
     }
   }catch(e){
-    flashManual('没平成功：连不上本地后台（' + (e && e.message ? e.message : '网络错误') + '）', true);
-    closeShut();
+    // 网络断了不等于没落库：卡别一关就当结束了，说清"结果未知，刷新确认"
+    const why = '连不上本地后台（' + (e && e.message ? e.message : '网络错误') + '）';
+    keepCloseCard('结果未知：' + why, '请求可能已经到了后台。刷新页面看持仓：还在就是没平，没了就是平了；同拍重复点不会平两遍。', true);
+    flashManual('没平成功：' + why, true);
   }finally{
     closeBusy = false;
   }

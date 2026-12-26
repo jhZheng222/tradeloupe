@@ -860,7 +860,7 @@ class Runner:
             return 409, {"ok": False, "error": "离线快照不能下单",
                          "hint": "这是离线页，什么都不会落到账本上"}
         if action == "preview":
-            return self._manual_close_plan(body)
+            return self._manual_close_plan(body, rebuild=False)
         if action == "close":
             return self._manual_close_do(body)
         run_id = self._config_run_id()
@@ -938,17 +938,24 @@ class Runner:
             return float(bars[-1]["close"]), "last_close", None
         return None, None, None
 
-    def _manual_close_plan(self, body):
-        """算"如果现在平，大概卖多少、扣多少费、到手多少"，**什么都不写**。
+    def _manual_close_plan(self, body, rebuild=True):
+        """算"如果现在平，大概卖多少、扣多少费、到手多少"。
 
-        单独一个 /api/trade/preview（已拍第 4 条）：页面二次确认弹窗上的数字必须来自
-        同一次服务端计算，不能让前端自己乘一遍 —— 页面不算账是三条铁律之一。
+        `preview` 走这条路时 `rebuild=False`：**一个字节都不许写**（ZCode seq622 P2）。
+        之前 preview 调 `_ensure_account_fresh()`，账户停在上一拍时它会顺手
+        `rebuild_state()` → 写账本，于是"预览"把账动了。现在预览只做只读检查：
+        账户不是最新就回 409，让用户等这一拍算完 —— 比"预览偷偷写库"诚实得多。
         """
         symbol = ((body or {}).get("symbol") or "").strip().upper()
         if not symbol:
             return 400, {"ok": False, "error": "没说平哪个标的",
                          "hint": "body 里要有 {\"symbol\": \"BTCUSDT\"}"}
-        if not self._ensure_account_fresh():
+        if rebuild:
+            fresh = self._ensure_account_fresh()
+        else:
+            latest = self._last_bar_ts()
+            fresh = (not latest) or (self._account_bar_ts() == latest)
+        if not fresh:
             return 409, {"ok": False, "error": "账本还停在上一拍，这会儿算价算不准",
                          "hint": "等这一拍算完（页面顶栏的下一次心跳）再点平仓"}
         acct = self._account() or {}
@@ -1026,20 +1033,59 @@ class Runner:
         ts = now_ms()
         px, qty, fee = plan["px"], plan["qty"], plan["fee"]
         note = "手动平仓（%s）" % plan["price_note"]
+        # 用户可以在 body 里写原因（设计里允许）；没写就用默认那句
+        why = str((body or {}).get("note") or "").strip()
+        if why:
+            note = "%s：%s" % (note, why[:200])
         self.store.add_manual_event(run_id, "close", ts, bar_ts, symbol=symbol,
                                     px=px, qty=qty, fee=fee,
                                     basis=plan["px_source"], note=note)
         ok = self.rebuild_state()    # 同步重算：账户是重放出来的，不重算仓位不会消失
+        # 落库 ≠ 平了：重放时如果冻结数量和当时持仓对不上，引擎只追加一条
+        # manual_close_stale 就 continue（ZCode seq622 P2）。这里按账本核验，
+        # 没真平就回 409 并把原因带给页面，别让 UI 弹"已平仓"而账户还有仓。
+        trade = self._manual_trade_in_account(symbol, bar_ts) if ok else None
+        if ok and trade is None:
+            reason = self._manual_close_refusal(symbol)
+            self._push_event("manual", symbol,
+                             "手动平仓 %s 没执行：%s" % (symbol, reason),
+                             {"symbol": symbol, "px": px, "qty": qty, "refused": True})
+            return 409, {"ok": False, "closed": False, "done": False, "symbol": symbol,
+                         "px": px, "px_source": plan["px_source"], "qty": qty,
+                         "gross": plan["gross"], "fee": fee, "net": plan["net"],
+                         "pnl": plan["pnl"], "bar_ts": bar_ts, "ts": ts,
+                         "rebuilt": True,
+                         "error": reason,
+                         "hint": ("这一笔没有成交，账上一分钱没动；"
+                                  "原因是冻结的数量和重放出来的持仓对不上（它在这一拍另有成交）。"
+                                  "刷新页面确认持仓后可以再点一次。")}
         self._push_event("manual", symbol,
-                         "手动平仓 %s @ %.8g（%s），到手 %.2f" % (symbol, px, note, plan["net"]),
+                         "手动平仓 %s @ %.8g（%s），到手 %.2f%s" % (
+                             symbol, px, note, plan["net"], "" if ok else " · 重算没完成"),
                          {"symbol": symbol, "px": px, "qty": qty})
-        return 200, {"ok": True, "duplicate": False, "symbol": symbol,
+        return 200, {"ok": True, "closed": True, "done": True, "duplicate": False,
+                     "symbol": symbol,
                      "px": px, "px_source": plan["px_source"], "qty": qty,
                      "gross": plan["gross"], "fee": fee, "net": plan["net"],
                      "pnl": plan["pnl"], "bar_ts": bar_ts, "ts": ts,
                      "rebuilt": bool(ok),
                      "note": ("已按这个价平仓，费用照扣；这笔记进账本，之后自动交易按冷却 1 拍继续"
                               if ok else "已落库，但账户重算没完成：页面可能还显示有仓，下一拍会自己算对")}
+
+    def _manual_close_refusal(self, symbol):
+        """重放后账本没平掉时，把引擎那条 manual_close_* 的原因翻成一句给页面的话。"""
+        try:
+            payload = snapshot.eval_rows(self._account() or {}, [])
+        except Exception:
+            payload = {}
+        row = (payload or {}).get(symbol) or {}
+        note = row.get("risk_note") or ""
+        act = row.get("action") or ""
+        if note:
+            return note
+        if act:
+            return act
+        return "账本里没有这一笔平仓（数量对不上）"
 
     def _manual_trade_in_account(self, symbol, bar_ts):
         """账户里那笔"这一拍、这个标的"的手动平仓（重复点按钮时把当时的盈亏念回去）。"""

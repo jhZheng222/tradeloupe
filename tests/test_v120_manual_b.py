@@ -195,6 +195,52 @@ class PipelineClose(unittest.TestCase):
         codes = [b["code"] for b in res["account"]["blocks"]]
         self.assertIn("manual_close_stale", codes)
 
+    def test_eval_rows_says_no_position_after_manual_close(self):
+        """平仓成功后 last_eval 的 has_position 必须是 False（ZCode seq622 P2）。
+
+        以前 held 是 step 开头记的 True，平仓发生在拍尾后没回写 —— 页面会同时显示
+        "持仓"（焦点卡）和"空仓"（账户区），要等下一根 K 线才自愈。
+        """
+        from tradeloupe import snapshot
+        t1 = T0 + H
+        p, res = _run_pipe(prices=PRICES[:2], closes={t1: {"AAAUSDT": {"px": 101.0}}})
+        acc = res["account"]
+        rows = snapshot.eval_rows(acc, acc.get("open_positions") or [])
+        row = rows["AAAUSDT"]
+        self.assertEqual(row["outcome"], "manual_close")
+        self.assertFalse(row["has_position"], "平完就该是空仓，不能还写着持仓")
+        self.assertEqual(row["action"], "已按你的指令手动平仓")
+
+    def test_stale_close_is_reported_in_eval_rows(self):
+        """数量对不上时，页面第 4 段要能读到"为什么没平"（不能只在 blocks 里）。"""
+        from tradeloupe import snapshot
+        t1 = T0 + H
+        p, res = _run_pipe(prices=PRICES[:2],
+                           closes={t1: {"AAAUSDT": {"px": 101.0, "qty": 1.0}}})
+        acc = res["account"]
+        rows = snapshot.eval_rows(acc, acc.get("open_positions") or [])
+        row = rows["AAAUSDT"]
+        self.assertEqual(row["outcome"], "manual_close_stale")
+        self.assertEqual(row["risk_state"], "blocked")
+        self.assertEqual(row["action"], "手动平仓没执行（账本数量对不上）")
+        self.assertIn("对不上", row["risk_note"] or "")
+
+    def test_frozen_qty_and_fee_are_the_only_source(self):
+        """冻结的 qty/fee 必须成为成交行里的 qty/fees，不许再按现价重算（ZCode seq622 P2）。"""
+        from tradeloupe import costs
+        t1 = T0 + H
+        frozen_fee = 0.5
+        p, res = _run_pipe(prices=PRICES[:2],
+                           closes={t1: {"AAAUSDT": {"px": 101.0, "fee": frozen_fee}}})
+        t = [x for x in res["account"]["trades"] if x["reason"] == "manual_close"][0]
+        self.assertAlmostEqual(t["fees"], t["entry_fee"] + frozen_fee,
+                               msg="fees 必须用冻结费用，不能自己算 costs.fee(proceeds)")
+        self.assertNotAlmostEqual(t["fees"], t["entry_fee"] + costs.fee(t["qty"] * 101.0),
+                                  places=6)
+        # net 与现金口径同源：net = 到手 - 投入，且 proceeds - fee - 投入 == net
+        self.assertAlmostEqual(t["net"], t["qty"] * 101.0 - frozen_fee - (t["notional"] + t["entry_fee"]),
+                               places=6)
+
     def test_no_position_event_leaves_a_block(self):
         """库里有一条 close、账户里那时还没有这个仓：不静默吞，留一条可审计的结局。"""
         res = _run(prices=PRICES, closes={T0: {"AAAUSDT": {"px": 100.0}}})   # 第 0 根还没买
@@ -264,6 +310,10 @@ class RunnerClose(unittest.TestCase):
         self.r._account = lambda: {"open_positions": [self._pos], "cash": 900.0,
                                    "last_ts": self.r._last_bar_ts()}
         self.r._manual_price = lambda sym: (101.0, "live_mid", 0.3)
+        # 这个类只测接口层。真实 run 里"账本真的平了"由引擎重放决定，
+        # 这里用桩代替那笔成交；引擎层的冻结 qty/fee 有单独的单测（下面 FrozenFeeTest）。
+        self.r._manual_trade_in_account = lambda sym, ts: {"net": 1.6, "bars": 1,
+                                                           "entry_px": 100.0}
 
     def tearDown(self):
         try:
@@ -302,6 +352,50 @@ class RunnerClose(unittest.TestCase):
         self.assertAlmostEqual(obj2["px"], 101.0)
         rows2 = [e for e in self.r.store.manual_events(run_id) if e["kind"] == "close"]
         self.assertEqual(len(rows2), 1)
+
+    def test_preview_on_stale_account_writes_nothing(self):
+        """账户停在上一拍时，预览要**只读**：回 409，账本一个字节都不写（ZCode seq622 P2）。
+
+        以前 preview 会顺手 rebuild_state() → 写 fills/account_snap，于是"预览"把账动了。
+        """
+        fresh = self.r._account_bar_ts()
+        self.r._account_bar_ts = lambda: fresh - 1     # 假装账户停在上一拍
+        db = os.path.join(self.tmp, "live.db")
+        import sqlite3
+        def count_fills():
+            c = sqlite3.connect(db)
+            try:
+                return c.execute("select count(*) from fills").fetchone()[0]
+            finally:
+                c.close()
+        before = count_fills()
+        code, obj = self.r.trade_action({"symbol": "AAAUSDT"}, action="preview")
+        self.assertEqual(code, 409)
+        self.assertIn("上一拍", obj["error"])
+        self.assertEqual(count_fills(), before, "预览不许写账本")
+        self.assertEqual(self.r.store.manual_events(self.r._config_run_id()), [])
+
+    def test_close_reports_refusal_when_ledger_did_not_close(self):
+        """落库成功但重放没平（数量对不上）时，接口要说"没平"，不能回 ok:true。"""
+        self.r._manual_trade_in_account = lambda sym, ts: None
+        self.r._manual_close_refusal = lambda sym: "手动平仓没执行：账本里冻结的数量和现在的持仓对不上"
+        code, obj = self.r.trade_action({"symbol": "AAAUSDT", "confirm": True}, action="close")
+        self.assertEqual(code, 409)
+        self.assertFalse(obj["ok"])
+        self.assertFalse(obj["closed"])
+        self.assertIn("对不上", obj["error"])
+        self.assertTrue(obj["rebuilt"])
+        # 事件照留（可审计），但结论是"没平"
+        rows = [e for e in self.r.store.manual_events(self.r._config_run_id()) if e["kind"] == "close"]
+        self.assertEqual(len(rows), 1)
+
+    def test_close_uses_user_note(self):
+        """设计里允许用户写一句原因：body.note 要进账本，别总写默认那句。"""
+        code, obj = self.r.trade_action({"symbol": "AAAUSDT", "confirm": True,
+                                        "note": "到目标价了"}, action="close")
+        self.assertEqual(code, 200)
+        rows = [e for e in self.r.store.manual_events(self.r._config_run_id()) if e["kind"] == "close"]
+        self.assertIn("到目标价了", rows[0]["note"])
 
     def test_close_without_position_is_409(self):
         self.r._account = lambda: {"open_positions": [], "cash": 1000.0,

@@ -361,6 +361,10 @@ def eval_rows(acc, open_rows):
         outcome = e.get("outcome") or "idle"
         if outcome == "blocked":
             state = "blocked"
+        elif outcome in ("manual_close_stale", "manual_close_cancel"):
+            # 用户点了平仓但账本没执行（数量对不上 / 这会儿没这个仓）：
+            # 这是"被拦下"的一种，必须让页面第 4 段说出原因（ZCode seq622 P2）
+            state = "blocked"
         elif outcome == "manual_close":
             # 手动平仓是用户自己按下的动作，不是"被风控拦下"，也不是策略出场
             state = "pass"
@@ -377,6 +381,10 @@ def eval_rows(acc, open_rows):
             state = "blocked"
         if outcome == "manual_close":
             action = "已按你的指令手动平仓"
+        elif outcome == "manual_close_stale":
+            action = "手动平仓没执行（账本数量对不上）"
+        elif outcome == "manual_close_cancel":
+            action = "手动平仓没执行（这会儿没有这个仓）"
         elif outcome == "pending_sell" or (exit_sig and outcome not in
                                         ("pending_buy", "pending_add")):
             action = "下一根开盘卖出"
