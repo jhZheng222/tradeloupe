@@ -11,6 +11,41 @@
   --accent:#4da3ff; --good:#37d39b; --warn:#f5c451; --bad:#ff5f6d; --violet:#b48bff; --cyan:#38d6e0;
   --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
 }
+/* ===== 浅色皮肤（v1.22）：`?theme=light` 或右上角 ☀ 切换，选择记在 localStorage。
+   默认仍是暗色运行控制台 —— 浅色是可选皮肤，不是新的默认主视觉。
+   只换颜色变量，不动任何结构与数字；金额、文案仍全部来自服务端。 */
+html[data-theme="light"]{
+  --bg:#f3f5f8; --panel:#ffffff; --panel2:#ffffff; --line:#e2e8f0; --line2:#cdd7e3;
+  --ink:#111a24; --ink2:#3a4a5a; --muted:#6b7d91;
+  --accent:#1f6feb; --good:#0d8f5a; --warn:#a86a12; --bad:#cf2b3a; --violet:#6d4aff; --cyan:#0b7f8c;
+  --c-scan:#1f6feb; --c-brain:#6d4aff; --c-risk:#a86a12; --c-exec:#0b7f8c; --c-pos:#0d8f5a; --c-book:#8a5cf6; --c-you:#5b6b7c;
+  --r-scan:31,111,235; --r-brain:109,74,255; --r-risk:168,106,18; --r-exec:11,127,140; --r-pos:13,143,90; --r-book:138,92,246; --r-you:91,107,124;
+}
+html[data-theme="light"] body{
+  background:
+    radial-gradient(1200px 620px at 50% -12%, #e7edf5 0%, rgba(243,245,248,0) 62%),
+    var(--bg);
+}
+html[data-theme="light"] .card,
+html[data-theme="light"] .candbar,
+html[data-theme="light"] .organ,
+html[data-theme="light"] .fcell2{background:#fff;box-shadow:0 1px 2px rgba(16,24,40,.05)}
+html[data-theme="light"] .resbar{background:#e4eaf1}
+html[data-theme="light"] .chip{background:#f7f9fb;color:#33445a}
+html[data-theme="light"] .chip.on{background:rgba(31,111,235,.10);border-color:rgba(31,111,235,.45);color:#12305e}
+html[data-theme="light"] .ev .tag{filter:saturate(1.1)}
+/* 浅色皮肤：把几处写死成"夜色"的底也换掉（只换颜色，不动结构） */
+html[data-theme="light"] header.top,
+html[data-theme="light"] body.scrolled header.top{
+  background:linear-gradient(180deg,rgba(255,255,255,.97),rgba(255,255,255,.9));
+  backdrop-filter:blur(12px)}
+html[data-theme="light"] .organ,
+html[data-theme="light"] .step{background:#fff}
+html[data-theme="light"] .fnode{background:#fff;border-color:var(--line2)}
+html[data-theme="light"] .inp{background:#fff}
+html[data-theme="light"] .tip{background:#fff;box-shadow:0 8px 24px rgba(16,24,40,.14)}
+html[data-theme="light"] .loglist::-webkit-scrollbar-thumb,
+html[data-theme="light"] .rail::-webkit-scrollbar-thumb{background:#cfd8e3}
 *{box-sizing:border-box}
 html,body{margin:0}
 body{
@@ -477,6 +512,31 @@ body.modal-open{overflow:hidden}
 .chip .cdot{width:5px;height:5px;border-radius:50%;background:var(--muted);display:inline-block}
 .chip.on .cdot{background:var(--good);box-shadow:0 0 6px var(--good)}
 .chip .chg.up{color:var(--good)}.chip .chg.down{color:var(--bad)}
+/* 候选条上的"这一拍它怎么样"角标（v1.22）：只读账户这一拍的 last_eval，
+   没有事件就不动；真变了才闪一下（.tick 由 JS 加、动画结束自动摘掉）。 */
+.chip .cstat{font-size:10px;padding:0 5px;border-radius:999px;border:1px solid var(--line2);
+  color:var(--muted);white-space:nowrap}
+.chip .cstat[data-s="hold"]{color:var(--good);border-color:rgba(55,211,155,.45)}
+.chip .cstat[data-s="signal"]{color:var(--warn);border-color:rgba(245,196,81,.45)}
+.chip .cstat[data-s="blocked"]{color:var(--bad);border-color:rgba(255,95,109,.45)}
+.chip .cstat[data-s="eval"]{color:var(--ink2)}
+.chip.tick{animation:chipTick .9s ease}
+@keyframes chipTick{0%{box-shadow:0 0 0 0 rgba(77,163,255,.55)}100%{box-shadow:0 0 0 7px rgba(77,163,255,0)}}
+/* 新到的日志行滑进来（tail -f 的手感）；只在真有新行时加，静止时页面不动 */
+.ev.in{animation:evIn .28s ease}
+/* 数字变了才闪一帧（v1.22）：顶栏六格由 setText 触发，静止时不闪 */
+.flashnum{animation:flashNum .7s ease}
+@keyframes flashNum{0%{color:var(--accent);text-shadow:0 0 10px rgba(77,163,255,.35)}100%{color:inherit;text-shadow:none}}
+@keyframes evIn{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+.ev .ln{display:block;font-style:normal;font-family:var(--mono);font-size:9px;color:var(--muted);opacity:.75;line-height:1.1}
+/* 焦点卡「这一笔」两栏：进场 / 出场（v1.22） */
+.fio{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.fio > div{border:1px solid var(--line);border-radius:10px;padding:9px 11px;background:rgba(255,255,255,.02)}
+.fio .fh{display:flex;align-items:baseline;gap:7px;margin-bottom:5px}
+.fio .fh b{font-size:12px} .fio .fh .sub{margin:0}
+.fio .fl{display:flex;justify-content:space-between;gap:10px;font-size:12px;line-height:1.8}
+.fio .fl span:first-child{color:var(--muted)}
+.fio .fl span:last-child{font-family:var(--mono);font-variant-numeric:tabular-nums}
 .organ{--oc:var(--muted);--ocr:139,149,161;padding:9px 11px 10px;border-radius:9px}
 .organ.og-scan{--oc:var(--c-scan);--ocr:var(--r-scan)}
 .organ.og-brain{--oc:var(--c-brain);--ocr:var(--r-brain)}
@@ -798,12 +858,13 @@ body.is-paused .brand .run-dot{background:#e06a6a;box-shadow:0 0 0 3px rgba(224,
       <span class="runtime"><span class="run-dot"></span><span id="runtimeLabel">已连接</span> <b id="runtime">—</b></span>
       <span class="capsule" id="capsule">等待第一拍…</span>
       <span class="pill" id="livechip" hidden>实时</span>
-      <span class="pill" id="vertag">v1.17 · 风险定仓</span>
+      <span class="pill" id="vertag">v1.22 · 活的运行台</span>
       <button class="btn" id="pauseBtn" title="手动控制：暂停后不再自动买/卖，行情扫描与页面照常">暂停交易</button>
       <button class="btn" id="rulesBtn" title="规则手册：红线、节奏、成本、参数区间、判断器">📖 规则</button>
       <button class="btn" id="policyBtn" title="设置：账户级风控参数（改了重启生效，账本型会重新起算）">⚙ 设置</button>
       <button class="btn" id="beatBtn" title="看这一拍：问了什么、回了什么、被什么拦下">🔍 这一拍</button>
       <button class="btn" id="brainCfg" title="配判断从哪来：内置 / 外部命令 / 推送式 / LLM">⚙ 大脑设置</button>
+      <button class="btn" id="themeBtn" title="切换浅色/暗色皮肤（只换配色，不动数字；选择记在这台浏览器）">☀ 浅色</button>
       <span id="gen" class="note" style="margin:0"></span>
       <span class="clocks">
         <div><span class="k">上次扫描</span><b class="num" id="lastScanAgo">—</b></div>
@@ -904,6 +965,7 @@ body.is-paused .brand .run-dot{background:#e06a6a;box-shadow:0 0 0 3px rgba(224,
       <div class="card logpanel full">
         <div class="loghead">
           <span class="t">LOG · 逐条日志</span>
+          <span class="pill" id="logfullread" title="最新一条的编号：每条事件都有，方便对着日志说话">—</span>
           <span class="pill" id="logfullcount">0 条</span>
           <span class="livebadge" id="loglive2">LIVE</span>
         </div>
@@ -919,10 +981,12 @@ body.is-paused .brand .run-dot{background:#e06a6a;box-shadow:0 0 0 3px rgba(224,
       <div class="card logpanel">
         <div class="loghead">
           <span class="t">$ tail -f run.log</span>
+          <span class="pill" id="logread" title="服务端写到第几条事件（每一拍、每次成交都算一条）">—</span>
           <span class="pill" id="logcount">0 条</span>
           <span class="livebadge" id="loglive">LIVE</span>
         </div>
         <div class="scanline" id="scanline">等第一拍扫描…</div>
+        <div class="sub" id="logleft" style="margin:2px 0 6px">…</div>
         <div class="loglist" id="loglist"></div>
         <div class="logfoot" id="logfoot">每笔都必须有理由；日志是主角，数字是证据。</div>
       </div>
@@ -1143,6 +1207,33 @@ body.is-paused .brand .run-dot{background:#e06a6a;box-shadow:0 0 0 3px rgba(224,
 </div>
 <script id="payload" type="application/json">__DATA_JSON__</script>
 <script>
+/* ================= v1.22 皮肤（暗色默认 / ?theme=light 可选） =================
+   放在脚本最前面：先定皮肤再渲染，避免亮白闪一下变黑（或反过来）。
+   只换 data-theme，不动任何数字与文案。 */
+(function(){
+  function want(){
+    var q = null;
+    try{ q = new URLSearchParams(location.search).get("theme"); }catch(e){}
+    if(q === "light" || q === "dark") return q;
+    try{ return localStorage.getItem("tl_theme") || "dark"; }catch(e){ return "dark"; }
+  }
+  function paint(th){
+    document.documentElement.setAttribute("data-theme", th);
+    try{ localStorage.setItem("tl_theme", th); }catch(e){}
+    var b = document.getElementById("themeBtn");
+    if(b) b.textContent = th === "light" ? "🌙 暗色" : "☀ 浅色";
+  }
+  paint(want());
+  window.toggleTheme = function(){
+    var now = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+    paint(now);
+  };
+  document.addEventListener("DOMContentLoaded", function(){
+    var b = document.getElementById("themeBtn");
+    if(b) b.onclick = window.toggleTheme;
+    paint(document.documentElement.getAttribute("data-theme") || "dark");
+  });
+})();
 let DATA = JSON.parse(document.getElementById("payload").textContent || "null");
 let LIVE = false, LIVE_STATUS = null, ACT = null, missCount = 0, actMiss = 0;
 // 后台活着但这一拍还没算完（推送式大脑在等 agent）：页面要说真话，不能套离线快照的文案
@@ -1151,6 +1242,51 @@ let PROC_DOWN = false, LIVE_SINCE = null, _lastQuotesAt = null;
 let current = null;
 let SYMS = null;          // GET /api/symbols 的结果：可选目录、当前选择、下载进度
 let pickBusy = false;
+
+/* ================= v1.22 单一 reducer =================
+   病根不是"少画了什么"，而是**同一个事实被三处各自 setText**：pollStatus（5 秒）、
+   pollLight（5 秒）、pollActivity（1.5 秒）各写各的 DOM，于是会出现"顶栏说 A、
+   器官卡说 B"（v1.19 的 LIGHT_MONEY 补丁就是在打这个补丁）。
+
+   现在只有一个入口和一个出口：
+     /api/state + /api/light + /api/activity  ──reduceMsg()──▶  VIEW
+     VIEW  ──renderView(kind)──▶  各区域（纯"读 state 写自己容器"）
+   离线页走同一条路：快照当 state、没有事件流就写明"没有实时事件流"，
+   所以它不是"另一份长得像的页面"，而是同一份代码在没有实时源时的样子。
+   DATA / ACT / LIGHT_NOW 保留原名（它们是 VIEW 的三个分区），免得一百多处读点全改。 */
+const VIEW = {state:null, light:null, act:null, seq:0, at:0, kind:null};
+function reduceMsg(kind, payload){
+  if(kind === "state"){ DATA = payload; VIEW.state = payload; }
+  else if(kind === "light"){ LIGHT_NOW = payload; VIEW.light = payload; }
+  else if(kind === "activity"){ ACT = payload; VIEW.act = payload; }
+  if(kind === "activity" && payload && payload.seq != null) VIEW.seq = payload.seq;
+  VIEW.kind = kind;
+  VIEW.at = Date.now();
+  return VIEW;
+}
+/* 唯一渲染出口。kind 只决定"这次要重画哪几块"，不决定画什么 —— 画什么只看 VIEW。 */
+function renderView(kind){
+  if(!DATA) return;
+  if(kind === "state"){
+    render();
+    return;
+  }
+  if(kind === "light"){
+    if(LIGHT_NOW) paintLight(LIGHT_NOW);
+    renderCapsule();
+    return;
+  }
+  if(kind === "activity"){
+    renderScanLine();
+    if(ACT && ACT.events) appendEvents(ACT.events);
+    renderCapsule();
+    updateOrgans();
+    renderFlowStats();
+    paintChipStates();
+    paintCounters();
+    refreshBeat();
+  }
+}
 
 const GLOSSARY = {
   "净值":"账户里所有钱（现金 + 持仓市值）。起点 10,000，看它变大还是变小。",
@@ -1701,8 +1837,19 @@ function renderCapsule(){
     if(fs) fs.textContent = "后台断开";
     return;
   }
+  // 暂停要说在最前面：暂停时页面还活着、还在扫行情，但**不会动手**
+  if(MANUAL && MANUAL.paused){
+    el.innerHTML = `<span class="cap-org">PAUSED</span>已暂停 · 扫描照常，不买不卖` +
+      (MANUAL.since ? `<span class="cap-t">${hms(MANUAL.since)}</span>` : "");
+    if(fs) fs.textContent = "已暂停";
+    return;
+  }
+  // v1.22：说"此刻在干什么"，几秒一换。只用真实事实：最近一条事件（12 秒内）
+  // 优先，否则退回这一拍的心跳（第几拍、检查几个标的、本拍有没有新 K 线）。
+  // 事件凉了不留在顶栏 —— 顶栏写"10 分钟前的那次成交"是在骗人"现在还在成交"。
   const ev = LAST_EV;
-  if(ev){
+  const evFresh = ev && ev.ts && (Date.now() - ev.ts < 12000);
+  if(ev && evFresh){
     const org = EV_ORG[ev.kind] || "SYSTEM";
     el.innerHTML = `<span class="cap-org">${esc(org)}</span>${ev.symbol?esc(ev.symbol.replace("USDT",""))+" · ":""}${esc(ev.text)}` +
       `<span class="cap-t">${hms(ev.ts)}</span>`;
@@ -1710,14 +1857,21 @@ function renderCapsule(){
     return;
   }
   const sc = ACT && ACT.scan;
-  if(sc){
-    const txt = "第 " + sc.cycle + " 拍 · 新增 " + sc.new_bars + " 根 K 线 · 检查 " + sc.bars + " 个标的";
-    el.innerHTML = `<span class="cap-org">SCANNER</span>${esc(txt)}<span class="cap-t">${hms(sc.ts)}</span>`;
-    if(fs) fs.textContent = txt;
-  } else {
-    el.innerHTML = '<span class="cap-org">BOOT</span>等待第一拍扫描…';
-    if(fs) fs.textContent = "等待第一拍扫描…";
+  const beat = ACT && ACT.beat;
+  if(sc || beat){
+    const cyc = (beat && beat.cycle != null) ? beat.cycle : (sc && sc.cycle);
+    const bars = (beat && beat.bars != null) ? beat.bars : (sc && sc.bars);
+    const nb = (beat && beat.new_bars != null) ? beat.new_bars : (sc && sc.new_bars);
+    const when = (beat && beat.ts) || (sc && sc.ts);
+    const txt = "心跳 第 " + cyc + " 拍 · 检查 " + bars + " 个标的 · 本拍新 K 线 " + (nb == null ? 0 : nb) + " 根";
+    el.innerHTML = `<span class="cap-org">SCANNER</span>${esc(txt)}` +
+      (when ? `<span class="cap-t">${hms(when)}</span>` : "") +
+      `<span class="cap-t">无新事件，静止</span>`;
+    if(fs) fs.textContent = "SCANNER · 心跳第 " + cyc + " 拍";
+    return;
   }
+  el.innerHTML = '<span class="cap-org">BOOT</span>等待第一拍扫描…';
+  if(fs) fs.textContent = "等待第一拍扫描…";
 }
 
 /* 下一根决策 K 线什么时候收盘：按本实例的周期（15m/30m/1h/4h）算边界。
@@ -1861,9 +2015,15 @@ function organFacts(){
       light: ledger ? (ledger.ok ? "ok" : "bad") : "none"
     },
     you: {
-      num: String(logSeen), unit: "条",
-      label: "读日志的人（这页已收到的真实事件）",
-      now: LIVE ? "不猜方向，只读已经写完的理由与账" : "离线快照：没有实时日志可读",
+      // v1.22：主数字改成"第几条"（行号），副行说还剩几条没读 —— 这就是 GrokBot 的
+      // `line #N / N lines to read`，但一个数字都不编：两条都来自服务端事件序号。
+      num: "#" + Number(logSeen||0).toLocaleString(), unit: "",
+      label: "读日志的人（这页已收了 " + Number(logSeen||0).toLocaleString() + " 条真实事件）",
+      now: LIVE
+        ? ((ACT && ACT.seq != null && ACT.seq > logSeen)
+            ? ("还有 " + (ACT.seq - logSeen) + " 条没读 · 不猜方向，只读已经写完的理由与账")
+            : "读到最新一条了 · 不猜方向，只读已经写完的理由与账")
+        : "离线快照：没有实时日志可读",
       state: LIVE ? "在读" : "离线", light: "none"
     }
   };
@@ -1965,6 +2125,9 @@ function runPulse(events){
   if(kinds.has('pass') || kinds.has('block')) upto = Math.max(upto, 2);
   if(kinds.has('fill')) upto = Math.max(upto, 3);
   if(kinds.has('exit') || kinds.has('position')) upto = Math.max(upto, 4);
+  // 真有成交/平仓时走完整链到"账本"：光点停在执行器会让"钱已经记进账了"看不出来。
+  // 拦截只走到风控就停（下面 block 只把 upto 顶到 2），这是两条不同的路。
+  if(kinds.has('fill') || kinds.has('exit')) upto = STAGE_ORDER.length - 1;
   const seq = STAGE_ORDER.slice(0, Math.min(STAGE_ORDER.length, upto + 1));
   if(!seq.length) return;
   seq.forEach((id, i)=>{
@@ -2016,6 +2179,61 @@ function lineGapPct(d, key){
   return isFinite(g) ? g : null;
 }
 
+/* ================= 这一笔：进场 vs 出场（v1.22） =================
+   抄 GrokBot 的"每笔都给 entry/exit 两栏"，但数字一个都不自己算：
+   进场读账户这一拍的持仓行（open_positions）或最近一笔进场（recent_entries），
+   出场读最近一笔已平仓成交（recent_trades）。哪边没有就照实说没有。 */
+function focusIO(d, has){
+  const AC = (DATA && DATA.account) ? DATA.account : null;
+  const pos = AC ? (AC.open_positions || []).find(r => r.symbol === current) : null;
+  const lastEnt = (AC && AC.last_entry && AC.last_entry.symbol === current) ? AC.last_entry : null;
+  const closed = (AC && AC.recent_trades) ? (AC.recent_trades.find(t => t.symbol === current) || null) : null;
+  const fl = (k, v) => `<div class="fl"><span>${esc(k)}</span><span>${v}</span></div>`;
+
+  let left = "", leftNote = "";
+  if(pos){
+    leftNote = "账户里这笔仓位";
+    left = fl("入场价", px2(pos.entry_px))
+         + fl("数量", (pos.qty==null ? "—" : String(Math.round(pos.qty*1e6)/1e6)))
+         + fl("止损线", pos.stop==null ? "—" : px2(pos.stop))
+         + fl("上沿 / ATR", (d.upper==null ? "—" : px2(d.upper)) + " / " + (d.atr==null ? "—" : d.atr.toFixed(2)));
+  } else if(lastEnt){
+    leftNote = "最近一笔进场（已了结或已卖出）";
+    left = fl("入场价", px2(lastEnt.entry_px))
+         + fl("数量", (lastEnt.qty==null ? "—" : String(Math.round(lastEnt.qty*1e6)/1e6)))
+         + fl("花掉（含买入费）", lastEnt.spend==null ? "—" : px2(lastEnt.spend))
+         + fl("信号编号", lastEnt.signal_id==null ? "—" : ("#" + lastEnt.signal_id));
+  } else {
+    leftNote = "这一拍空仓";
+    left = `<div class="sub" style="margin-top:2px">没有进场：账户里这个标的没有仓位，也没有最近一笔进场记录。</div>`;
+  }
+
+  let right = "", rightNote = "";
+  if(closed){
+    rightNote = "最近一笔已平仓";
+    const rt = String(closed.reason_text || closed.reason || "");
+    right = fl("出场价", px2(closed.exit_px))
+         + fl("净额（扣两边费用）", (closed.net>=0?"+":"") + px2(closed.net)
+                + ` <span class="${closed.net>=0?'up':'down'}">(${fmtSigned(closed.net_pct)})</span>`)
+         + fl("持有", (closed.bars==null ? "—" : (closed.bars + " 根 " + TF)))
+         + `<div class="sub" style="margin-top:4px">出场原因：${esc(rt.length>90 ? rt.slice(0,90)+"…" : rt)}</div>`;
+  } else if(pos){
+    rightNote = "还没卖出";
+    right = fl("出场价", "—（还没卖）")
+          + fl("浮动", (d.unrealized_pct>=0?"+":"") + (Number(d.unrealized_pct||0)*100).toFixed(2) + "%")
+          + `<div class="sub" style="margin-top:4px">离场条件：${
+              d.stop==null ? "这套判断没给止损线，离场由它自己说" : ("收盘跌破 " + px2(d.stop) + " 就卖")}</div>`;
+  } else {
+    rightNote = "这一拍没有可卖的东西";
+    right = `<div class="sub" style="margin-top:2px">没有出场：空仓。${d.action ? "此刻的动作是「" + esc(d.action) + "」。" : ""}</div>`;
+  }
+
+  return `<div class="fio">
+    <div><div class="fh"><b>进场 ENTRY</b><span class="sub">${esc(leftNote)}</span></div>${left}</div>
+    <div><div class="fh"><b>出场 EXIT</b><span class="sub">${esc(rightNote)}</span></div>${right}</div>
+  </div>`;
+}
+
 function renderFocus(){
   const s = DATA.symbols[current], d = s.last_decision;
   const has = d.has_position;
@@ -2051,6 +2269,7 @@ function renderFocus(){
     if(B.errors && B.errors.length) bits.push("校验拒了 " + B.errors.length + " 条（" + (B.errors[0].why || "") + "）");
     if(bits.length) extra = `<div class="fextra${B.error?' bad':''}">${esc(bits.join(" ｜ "))}</div>`;
   }
+  const fio = focusIO(d, has);
   const judge = `<div class="fjudge">
       <div class="k" style="margin:0">大脑 BRAIN · ${esc(bIdentity)} 的判断</div>
       <div class="fq">“${esc(quote || "—")}”</div>${extra}</div>`;
@@ -2092,6 +2311,7 @@ function renderFocus(){
         <div class="sub">只这一组「1 万本金 + 这套策略」的独立回测，<b>不是你的账户</b>；
           <span class="${cls(s.metrics.total_return)}">${fmtSigned(s.metrics.total_return)}</span> · 回撤 ${fmtPct(s.metrics.max_dd)}</div></div>
     </div>
+    ${fio}
     ${gauge}
     <div class="faction">此刻的动作：<b>${esc(d.action||"—")}</b>
       <span class="sub"> · ${esc(d.reason||"")}</span></div>`;
@@ -2146,12 +2366,12 @@ const EV_LABEL = {bar:"K线", signal:"信号", pass:"放行", block:"拦截",
                   brain_timeout:"超时", brain_invalid:"格式错", brain_error:"出错", position:"持仓"};
 
 let logSeen = 0, LAST_EV = null;
-function evHtml(e){
+function evHtml(e, fresh){
   const kind = e.kind || "bar";
   const cls = EV_LABEL[kind] ? kind : "other";
   const label = EV_LABEL[kind] || String(kind).slice(0,5);
-  return `<div class="ev k-${cls}">
-      <span class="t">${hms(e.ts)}</span>
+  return `<div class="ev k-${cls}${fresh ? " in" : ""}">
+      <span class="t"><i class="ln">#${e.seq}</i>${hms(e.ts)}</span>
       <span class="tag">${esc(label)}</span>
       <span class="tx">${e.symbol?'<span class="sym">'+esc(e.symbol.replace("USDT",""))+'</span>':''}${esc(e.text)}</span>
     </div>`;
@@ -2164,15 +2384,87 @@ function appendEvents(events){
   if(!fresh.length) return;
   fresh.forEach(e=>{ if(e.seq > logSeen) logSeen = e.seq; });
   LAST_EV = fresh[fresh.length-1];
-  const html = fresh.slice().reverse().map(evHtml).join("");
+  const html = fresh.slice().reverse().map(e=>evHtml(e, true)).join("");
+  // 右栏是 `tail -f`：只留最近 5 行，新行从上面滑进来
   list.insertAdjacentHTML('afterbegin', html);
-  while(list.querySelectorAll('.ev').length > 60) list.lastElementChild.remove();
+  while(list.querySelectorAll('.ev').length > 5) list.lastElementChild.remove();
   if(full){
+    // 底部是完整日志：插到顶部会把正在读的位置顶走 —— 记下滚动位置，插完还原。
+    // 只有本来就停在最上面的人才跟着新行走（那就是"跟着最新"的默认）。
+    const atTop = full.scrollTop <= 4;
+    const keep = full.scrollTop;
     full.insertAdjacentHTML('afterbegin', html);
     while(full.querySelectorAll('.ev').length > 200) full.lastElementChild.remove();
+    full.scrollTop = atTop ? 0 : keep;
   }
   const c = document.getElementById('logcount'); if(c) c.textContent = logSeen + " 条";
   const c2 = document.getElementById('logfullcount'); if(c2) c2.textContent = logSeen + " 条";
+  const r2 = document.getElementById('logfullread');
+  if(r2) r2.textContent = "#" + Number(logSeen).toLocaleString();
+  paintCounters();
+}
+
+/* ================= 候选条：每个标的"这一拍它怎么样"（v1.22） =================
+   只读三处真实字段：账户这一拍的 last_eval[sym]（有没有仓、通没通过风控）、
+   这个标的自己的 last_decision（有没有信号）、实时持仓（账本）。
+   不编造观察池以外的币，也不做"每 5 秒轮着亮"的假轮播 —— 只有真的变了才闪。 */
+function symScanState(sym){
+  const AC = (DATA && DATA.account) ? DATA.account : null;
+  const row = (AC && AC.last_eval) ? AC.last_eval[sym] : null;
+  const s = (DATA && DATA.symbols) ? DATA.symbols[sym] : null;
+  const d = (s && s.last_decision) || null;
+  const heldLive = !!(LIVE_STATUS && LIVE_STATUS.positions && LIVE_STATUS.positions[sym]
+                      && LIVE_STATUS.positions[sym].has_position);
+  const held = heldLive || !!(row && row.has_position) || !!(d && d.has_position);
+  if(held) return {k:"hold", t:"持仓", s:"hold"};
+  const blocked = (row && row.risk_state === "blocked") || (d && d.risk_state === "blocked");
+  if(blocked) return {k:"blocked", t:"被拦", s:"blocked"};
+  const sig = (row && (row.signal || row.add)) || (d && d.signal);
+  if(sig) return {k:"signal", t:"信号", s:"signal"};
+  if(!s) return {k:"wait", t:"等数据", s:""};
+  if(d && d.close) return {k:"eval", t:"已评估", s:"eval"};
+  return {k:"wait", t:"等 K 线", s:""};
+}
+let _chipStat = {};
+function paintChipStates(){
+  const el = document.getElementById('pickchips');
+  if(!el) return;
+  el.querySelectorAll('.chip[data-sym]').forEach(b=>{
+    const sym = b.dataset.sym;
+    // 只在"正在扫的标的"上打状态：目录里没选中的那些没有这一拍可看，
+    // 给它们挂个"等数据"角标纯属噪声。
+    if(!b.classList.contains('on')){
+      const old = b.querySelector('.cstat');
+      if(old) old.remove();
+      delete _chipStat[sym];
+      return;
+    }
+    const st = symScanState(sym);
+    let tag = b.querySelector('.cstat');
+    if(!tag){
+      tag = document.createElement('span');
+      tag.className = 'cstat';
+      b.appendChild(tag);
+    }
+    if(tag.textContent !== st.t) tag.textContent = st.t;
+    if((tag.getAttribute('data-s') || "") !== st.s) tag.setAttribute('data-s', st.s);
+    // 只有真变了才闪一下：静止时安静
+    if(_chipStat[sym] !== undefined && _chipStat[sym] !== st.k){
+      b.classList.remove('tick'); void b.offsetWidth; b.classList.add('tick');
+    }
+    _chipStat[sym] = st.k;
+  });
+}
+
+/* ================= 计数器：让"系统真在写"可感知（v1.22） =================
+   非金额计数（第几条、还剩几条没读）在页面算没问题；**金额一律不在这里算**。 */
+function paintCounters(){
+  const total = (ACT && ACT.seq != null) ? ACT.seq : null;
+  const read = logSeen;
+  const left = (total != null && total > read) ? (total - read) : 0;
+  setText('logread', total == null ? "—" : ("#" + Number(total).toLocaleString()));
+  setText('logleft', !LIVE ? "离线快照 · 没有实时事件流"
+    : (left > 0 ? ("还有 " + left + " 条没读") : "读到最新一条了"));
 }
 
 function renderScanLine(){
@@ -3098,6 +3390,7 @@ function render(){
   renderTape(); renderByExit(); renderChart(); renderTrades();
   renderScanLine(); renderLogEmpty(); renderInstr();
   renderFlowStats(); renderCapsule();
+  paintChipStates(); paintCounters();
   document.getElementById('taperefresh').onclick = refreshOnce;
   document.getElementById('gen').textContent = "快照生成于 " + dt(DATA.meta.generated_at);
   setText('costnote', (DATA.meta.cost || {}).note || "—");
@@ -3119,7 +3412,14 @@ function render(){
 /* ================= 时钟：每秒一次，只算真实的量 ================= */
 function setText(id, v){
   const el = document.getElementById(id);
-  if(el && el.textContent !== v) el.textContent = v;
+  if(!el) return;
+  if(el.textContent === v) return;
+  el.textContent = v;
+  // v1.22：顶栏那六格"钱"变了就闪一帧 —— 只由真实数值变化触发，不造常驻动画。
+  // cdNext/cdBar 这类每秒都在动的倒计时不算"变化"，不闪。
+  if(/^top/.test(id)){
+    el.classList.remove('flashnum'); void el.offsetWidth; el.classList.add('flashnum');
+  }
 }
 
 function tickClock(){
@@ -3232,8 +3532,8 @@ async function pollLight(){
   try{
     const j = await getJson('/api/light');
     _lightFail = 0;
-    LIGHT_NOW = j;
-    paintLight(j);
+    reduceMsg("light", j);     // v1.22：只有这一个写入点
+    renderView("light");       // v1.22：只有这一个渲染点
   }catch(e){
     _lightFail++;                    // 轻量拉不到不报警：下面 pollStatus 有自己的红绿灯
   }
@@ -3413,13 +3713,8 @@ async function pollActivity(){
     // 上一拍只看自己记的数（ACT.cycles 会被 paintLight 改写成更新的拍数）
     const prevCycles = _lastCyclesSeen;
     if(a.cycles != null) _lastCyclesSeen = a.cycles;
-    ACT = a;
-    renderScanLine();
-    appendEvents(a.events);
-    renderCapsule();
-    updateOrgans();
-    renderFlowStats();
-    refreshBeat();
+    reduceMsg("activity", a);   // v1.22：只有这一个写入点
+    renderView("activity");     // v1.22：只有这一个渲染点
     const seen = activityWantsState(a, prevCycles);
     if(seen.advanced) runPulse(a.events);
     // 只要这一轮真有新事件（或多了新 K 线）就拉一次 —— 不靠"拍数比上次大"这一个条件：
@@ -3455,11 +3750,12 @@ async function loadState(){
   }
   WAITING_BACKEND = false;
   const keep = (current && payload.symbols[current]) ? current : null;
-  DATA = payload; LIVE = true; current = keep;
+  LIVE = true; current = keep;
   // 先按服务端报的周期把 TF 改对，再 render —— 否则首次渲染出来的每一句都还按 4h 说话
   adoptTimeframe(((payload.meta || {}).timeframe) || TF);
   LIGHT_MONEY = null;          // 整份 /api/state 刚到，比任何轻量态都新
-  render();
+  reduceMsg("state", payload); // v1.22：唯一写入点
+  renderView("state");         // v1.22：唯一渲染点
 }
 
 function bindPicker(){
