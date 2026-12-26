@@ -493,6 +493,11 @@ body:not(.offline) .run-dot{background:var(--good);box-shadow:0 0 9px var(--good
 .clocks b{font-size:13px}
 .pickrow{padding-top:7px;border-top:1px dashed var(--line)}
 .pickrow .note{margin:0}
+#pickToggle{display:none}
+@media(max-width:760px){
+  #pickToggle{display:inline-block;min-height:40px}
+  .pickrow:not(.expanded) :is(#pickhint,#pickchips,#pickaddrow){display:none!important}
+}
 .shell{max-width:1560px;margin:0 auto;padding:14px 20px 0;display:grid;grid-template-columns:284px minmax(0,1fr) 350px;gap:14px;align-items:start}
 /* hidden 属性必须真的隐藏：.pill / .modal 这类自带 display 的类会盖掉浏览器默认的
    [hidden]{display:none}，离线页就会光秃秃顶着一个"实时"胶囊。 */
@@ -501,6 +506,32 @@ body.modal-open{overflow:hidden}
 .rail{display:flex;flex-direction:column;gap:8px;min-width:0;position:sticky;top:152px;max-height:calc(100vh - 168px);overflow-y:auto;scrollbar-width:thin;padding-right:2px}
 .rail::-webkit-scrollbar{width:6px}.rail::-webkit-scrollbar-thumb{background:#1c2836;border-radius:3px}
 .stage{display:flex;flex-direction:column;gap:12px;min-width:0}
+.discover{min-width:0;padding:11px 14px;color:var(--ink2);font-size:12px}
+.discover h2{margin:0;color:var(--ink);font-size:14px;letter-spacing:0}
+.discover summary{cursor:pointer;color:var(--accent);min-height:30px;line-height:30px}
+.discover details{margin-left:auto}
+.discover details[open]{width:100%}
+.discover summary:focus-visible,.discover button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.discover p{margin:0 0 6px;overflow-wrap:anywhere}
+.discover .scope{margin:2px 0 6px;color:var(--ink2);font-size:11.5px}
+.discover .drow{border-top:1px solid var(--line2);display:grid;align-items:center;
+  grid-template-columns:minmax(92px,1fr) minmax(140px,2.2fr) auto;gap:4px 12px;padding:7px 0}
+.drow strong{color:var(--ink);font:600 14px var(--mono);overflow-wrap:anywhere}
+.drow b{color:var(--accent);font-weight:600}
+.drow small{display:block;font-size:11.5px;font-variant-numeric:tabular-nums}
+.drow .says{margin-top:2px;color:var(--ink2);line-height:1.45;overflow-wrap:anywhere}
+.drow .says .good{color:var(--good);font-weight:600}
+.drow .says .warn{color:var(--bad);font-weight:600}
+.drow button{min-height:36px}.drow button:disabled{opacity:.66;cursor:default}
+.discover .empty{border-top:1px solid var(--line2);padding-top:8px}
+#dMore{margin:4px 0;min-height:36px}
+#dRows:not(.expanded) .drow:nth-child(n+5){display:none}
+.ev.k-discover .tag{color:var(--accent);border-color:var(--accent)}
+@media(max-width:600px){
+  .discover .drow{grid-template-columns:minmax(0,1fr) auto}
+  .drow .why{grid-column:1;grid-row:2}.drow button{grid-column:2;grid-row:1/3;min-height:44px}
+  .drow strong+small{display:inline;margin-left:6px}.discover summary{line-height:40px}
+}
 .tail{min-width:0;position:sticky;top:152px;max-height:calc(100vh - 168px)}
 .tail .logpanel{max-height:calc(100vh - 168px);min-height:420px}
 .tail .loglist{max-height:none}
@@ -634,7 +665,10 @@ footer{max-width:1560px;padding-left:20px;padding-right:20px;margin-left:auto;ma
   .flowstats{grid-template-columns:repeat(2,1fr)}
 }
 @media (max-width:1180px){
-  .shell{grid-template-columns:1fr}
+  .shell{grid-template-columns:minmax(0,1fr)}
+  .stage{display:contents}
+  .stage>*{min-width:0}
+  .discover{order:-1}
   .rail{position:static;max-height:none;display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
   .rail .organ .onow{min-height:0}
   .tail{position:static;max-height:none;order:3}
@@ -858,7 +892,7 @@ body.is-paused .brand .run-dot{background:#e06a6a;box-shadow:0 0 0 3px rgba(224,
       <span class="runtime"><span class="run-dot"></span><span id="runtimeLabel">已连接</span> <b id="runtime">—</b></span>
       <span class="capsule" id="capsule">等待第一拍…</span>
       <span class="pill" id="livechip" hidden>实时</span>
-      <span class="pill" id="vertag">v1.22 · 活的运行台</span>
+      <span class="pill" id="vertag">v1.23 · 自主发现</span>
       <button class="btn" id="pauseBtn" title="手动控制：暂停后不再自动买/卖，行情扫描与页面照常">暂停交易</button>
       <button class="btn" id="rulesBtn" title="规则手册：红线、节奏、成本、参数区间、判断器">📖 规则</button>
       <button class="btn" id="policyBtn" title="设置：账户级风控参数（改了重启生效，账本型会重新起算）">⚙ 设置</button>
@@ -890,7 +924,8 @@ body.is-paused .brand .run-dot{background:#e06a6a;box-shadow:0 0 0 3px rgba(224,
     </div>
     <div class="pickrow">
       <div class="row" style="gap:8px;flex-wrap:wrap">
-        <span class="k" style="margin:0">扫描标的</span><span class="pill" id="pickcount">—</span>
+        <span class="k" style="margin:0">观察池</span><span class="pill" id="pickcount">—</span>
+        <button class="btn" id="pickToggle" aria-expanded="false" aria-controls="pickchips pickaddrow">展开清单</button>
         <span class="note" id="pickhint" style="margin:0"></span>
         <span class="note" id="pickmsg" style="margin:0"></span>
       </div>
@@ -911,6 +946,15 @@ body.is-paused .brand .run-dot{background:#e06a6a;box-shadow:0 0 0 3px rgba(224,
     <aside class="rail" id="organs" aria-label="六个器官"></aside>
 
     <section class="stage">
+      <section id="discover" class="card discover" aria-label="池外发现">
+        <div class="row"><h2>池外发现</h2><span id="dTime" class="num"></span>
+          <details id="dInfo" hidden><summary>筛选条件</summary><p id="dRules"></p></details>
+        </div>
+        <p class="scope" id="dScope">公开行情里找机会 → 本地策略预判 → <b>只提示</b>；加入观察池要你确认，不会自动下单。</p>
+        <p id="dStatus" role="status">正在连接扫描器…</p>
+        <div id="dRows"></div>
+        <button class="btn" id="dMore" aria-expanded="false" aria-controls="dRows" hidden>展开候选</button>
+      </section>
       <div class="card flowcard">
         <div class="flowhead">
           <span class="k" style="margin:0">LIVE FLOW</span>
@@ -1257,6 +1301,7 @@ let pickBusy = false;
 const VIEW = {state:null, light:null, act:null, seq:0, at:0, kind:null};
 function reduceMsg(kind, payload){
   if(kind === "state"){ DATA = payload; VIEW.state = payload; }
+  else if(kind === "discovery") VIEW.discovery = payload;
   else if(kind === "light"){ LIGHT_NOW = payload; VIEW.light = payload; }
   else if(kind === "activity"){ ACT = payload; VIEW.act = payload; }
   if(kind === "activity" && payload && payload.seq != null) VIEW.seq = payload.seq;
@@ -1266,6 +1311,7 @@ function reduceMsg(kind, payload){
 }
 /* 唯一渲染出口。kind 只决定"这次要重画哪几块"，不决定画什么 —— 画什么只看 VIEW。 */
 function renderView(kind){
+  if(kind === "discovery"){ renderDiscovery(VIEW.discovery); return; }
   if(!DATA) return;
   if(kind === "state"){
     render();
@@ -1381,6 +1427,102 @@ function areaPath(vals, w, h, pad, lo, hi){
   return p + "L"+(w-pad).toFixed(1)+","+(h-pad).toFixed(1)+"L"+pad+","+(h-pad).toFixed(1)+"Z";
 }
 
+/* 池外只做发现。所有数字与是否命中由后台判定，加入仍走原来的账本确认。 */
+function renderDiscovery(d){
+  const box = document.getElementById('dRows');
+  const info = document.getElementById('dInfo');
+  const state = d && d.state;
+  const loadingText = {'universe':'正在取全市场 USDT 现货清单（几十秒到几分钟，之后每小时刷新）',
+    tickers:'正在取 24h 行情，筛出振幅够大的标的…',
+    checking:'正在用 K 线复核候选，同时按策略判断会不会买…'};
+  const messages = {offline:'离线模式 · 不扫描池外行情', disabled:'池外扫描已关闭',
+    loading:loadingText[(d && d.stage) || 'universe'], down:'后台已断开，恢复后自动刷新',
+    error:'行情暂不可用，稍后自动重试', stale:'等待新一轮复核，旧候选已暂停加入'};
+  const stale = state !== 'ok';
+  const scope = document.getElementById('dScope');
+  if(scope){
+    const src = (d && d.strategy && d.strategy.reference)
+      ? '当前决策源：' + (d.strategy.source || '外部大脑') + '，这里的策略信号只是本地参考。' : '';
+    scope.innerHTML = '公开行情里找机会 → 本地策略预判 → <b>只提示</b>；加入观察池要你确认，不会自动下单。' +
+      (src ? '<span id="dScopeSrc">' + esc(src) + '</span>' : '');
+  }
+  const rows = (d && d.items) || [];
+  const hasData = !!(d && d.updated_at);
+  info.hidden = !hasData;
+  setText('dTime', hasData ? (stale ? '上次 ' : '') + hms(d.updated_at) + ' · ' + d.interval + ' 收盘 ' + dt(d.close_at).slice(5) : '');
+  if(hasData){
+    setText('dRules', '每轮结束 ' + d.every_s + ' 秒后更新。池外 USDT 现货 24h 成交额至少 ' +
+      d.min_turnover.toLocaleString() + ' USDT、振幅至少 ' + d.min_swing + '%。最新已收盘价突破前 ' +
+      d.window + ' 根最高价，或成交额达到前 ' + d.window + ' 根均值的 ' + d.burst_ratio +
+      ' 倍。命中后会用本实例的策略（' + ((d.strategy && d.strategy.label) || '—') +
+      '）独立判断"按我们的规则会不会买"，只回答信号、不定金额、不过风控；候选不会自动交易，' +
+      '入池仍要你点确认。');
+  }
+  const summary = stale ? (messages[state] || '当前版本未开启池外扫描') :
+    '扫描 ' + d.scanned + ' 对 · 池外' + (d.checking ? '复核中 ' : '复核 ') + d.checked + '/' + d.eligible +
+    (d.pending ? ' · 待查 ' + d.pending : '') + (d.failed ? ' · 数据不足 ' + d.failed : '') +
+    ' · 命中 ' + d.matches + (d.matches > rows.length ? '（显示前 ' + rows.length + '）' : '') +
+    (d.strategy && d.strategy.on ? ' · 本地策略信号通过 ' + (d.approved || 0) : ' · 未接策略') +
+    (d.strategy && d.strategy.reference ? '（决策源 ' + esc(d.strategy.source) + '，仅参考）' : '') +
+    ' · 不自动下单';
+  setText('dStatus', summary);
+  const more = document.getElementById('dMore');
+  more.hidden = rows.length <= 4;
+  if(more.hidden) box.classList.remove('expanded');
+  const labelMore = ()=>{
+    const expanded = box.classList.contains('expanded');
+    more.setAttribute('aria-expanded', String(expanded));
+    more.textContent = expanded ? '收起' : '查看 ' + rows.length + ' 个候选';
+  };
+  labelMore();
+  more.onclick = ()=>{ box.classList.toggle('expanded'); labelMore(); };
+  const watch = (LIVE_STATUS && LIVE_STATUS.watchlist) || [];
+  const full = SYMS && watch.length >= SYMS.max;
+  const html = rows.map(r=>{
+    const reasons = [];
+    if(r.breakout) reasons.push('突破前 ' + d.window + ' 根高点');
+    if(r.burst) reasons.push('成交额 ' + r.volume_ratio.toFixed(2) + '×');
+    const pct = (r.change_pct>0?'+':'') + r.change_pct.toFixed(2) + '%';
+    // 策略判断由服务端算好：页面只显示"会不会买 + 为什么"，不自己算信号、不算金额。
+    const ev = r.eval || {};
+    let verdict = '', tone = '';
+    if(ev.state === 'ok'){
+      // 只是一条信号：没过风控、没过账户与仓位，更不会自动下单 —— 字面必须这么说
+      verdict = ev.enter ? '本地策略信号：买（未过风控）' : '本地策略信号：不买';
+      tone = ev.enter ? 'good' : '';
+      if(ev.enter && ev.stop_pct != null) verdict += ' · 策略止损参考 -' + ev.stop_pct.toFixed(1) + '%';
+    }else if(ev.state === 'off') verdict = '未接策略';
+    else if(ev.state === 'too_short' || ev.state === 'short') verdict = '历史不够，未评估';
+    else verdict = '策略未评估';
+    const says = ev.state === 'ok' || ev.state === 'short' || ev.state === 'too_short'
+      ? (ev.reason || ev.text || '') : (ev.text || '');
+    const saysHtml = '<small class="says"><span class="' + tone + '">' + esc(verdict) + '</span>' +
+      (says ? ' · ' + esc(says.length > 72 ? says.slice(0, 70) + '…' : says) : '') + '</small>';
+    const label = stale ? '已暂停' : full ? '观察池已满' : '加入观察';
+    return '<div class="drow"><div><strong>' + esc(r.symbol.slice(0,-4)) + '</strong>' +
+      '<small>24h <span class="' + cls(r.change_pct) + '">' + pct + '</span></small></div>' +
+      '<div class="why"><b>' + esc(reasons.join(' · ')) + '</b><small>24h 振幅 ' + r.swing_pct.toFixed(1) +
+      '% · 成交 ' + Math.round(r.turnover/10000).toLocaleString() + ' 万 USDT</small>' +
+      saysHtml + '</div>' +
+      '<button class="btn" data-discover="' + esc(r.symbol) + '" aria-label="' + label + ' ' + esc(r.symbol) +
+      '"' + (stale || full || !SYMS || !SYMS.live ? ' disabled' : '') + '>' + label + '</button></div>';
+  }).join('') || (stale ? '' : '<div class="empty">' +
+    (d.checking ? '正在核对已收盘 K 线…' : d.pending || d.failed ? '已核实的标的暂未命中，下一轮继续检查。' : '本轮没有符合条件的池外标的。') + '</div>');
+  if(box.dataset.last === html) return;
+  const active = document.activeElement && document.activeElement.dataset.discover;
+  box.dataset.last = html;
+  box.innerHTML = html;
+  if(active) Array.from(box.querySelectorAll('button')).find(b=>b.dataset.discover===active)?.focus({preventScroll:true});
+  box.onclick = e=>{
+    const sym = e.target.dataset.discover;
+    if(!sym || pickBusy || PROC_DOWN || !SYMS || !SYMS.live || stale || full) return;
+    const list = LIVE_STATUS.watchlist.slice();
+    if(list.includes(sym)) return;
+    if(window.innerWidth > 1200){ window.scrollTo(0, 0); document.body.classList.remove('scrolled'); }
+    pickAskLedger('add', sym, list.concat(sym), true);
+  };
+}
+
 /* ================= 标的（自选） ================= */
 function pickData(){
   const fallback = {
@@ -1409,7 +1551,7 @@ function renderPick(){
   document.getElementById('pickcount').textContent = "（" + wl.length + " 个 / 上限 " + (p.max || 8) + "）";
   document.getElementById('pickaddrow').style.display = LIVE ? '' : 'none';
   document.getElementById('pickhint').textContent = LIVE
-    ? "点一下加入或移出；新加的会先补历史行情；↗ 是此刻 24h 涨跌（来自 /api/status）"
+    ? "点选增删标的 · 百分比为 24h 涨跌 · 新标的会先补历史行情"
     : WAITING_BACKEND
       ? "后台在算这一拍，算完这里就能增删标的 —— 现在看到的不是离线页"
       : "离线快照：这些是快照里扫过的标的（不会自己动，也不能增删）";
@@ -1485,7 +1627,7 @@ function pickLedgerNote(kind, sym, next){
   const add = (kind === "add");
   return '<b>确认' + (add ? "加入" : "移出") + ' ' + esc(sym) + ' 吗？</b>' +
     '<div class="note" style="margin:4px 0 0">改扫描清单是<b>账本型</b>改动：清单记在账本指纹里，' +
-    '重启后开始新的 run_id、账户重新起算（旧账保留）。' +
+    '清单生效后账户按新组合重新计算，旧账保留。' +
     (add ? '新标的会先补一段历史行情，补好才会出现在扫描里。'
          : '移出只改扫描清单，不会自动平掉它已有的仓位。') + '</div>' +
     '<div class="note" style="margin:4px 0 0">改完是这 ' + next.length + ' 个：' + esc(next.join(" · ")) + '</div>' +
@@ -1493,7 +1635,7 @@ function pickLedgerNote(kind, sym, next){
     '<button class="btn" id="pickDoIt">真的' + (add ? "加" : "移出") + '</button>' +
     '<button class="btn" id="pickDoCancel">算了</button></div>';
 }
-function pickAskLedger(kind, sym, next){
+function pickAskLedger(kind, sym, next, fromDiscovery=false){
   const box = document.getElementById('pickconfirm');
   if(!box){ submitSymbols(next); return; }          // 拿不到确认区（老页面）就直接提交
   box.innerHTML = pickLedgerNote(kind, sym, next);
@@ -1501,19 +1643,22 @@ function pickAskLedger(kind, sym, next){
   const ok = document.getElementById('pickDoIt');
   const no = document.getElementById('pickDoCancel');
   const shut = ()=>{ box.classList.remove('on'); box.innerHTML = ''; };
-  if(ok) ok.onclick = ()=>{ shut(); submitSymbols(next); };
+  if(ok) ok.onclick = ()=>{
+    shut();
+    submitSymbols(next, fromDiscovery ? sym : null);
+  };
   if(no) no.onclick = ()=>{ shut(); setPickMsg("这次没改扫描清单"); };
   if(no) no.focus();
 }
 
-async function submitSymbols(list){
+async function submitSymbols(list, candidate=null){
   if(pickBusy) return;
   pickBusy = true;
   setPickMsg("正在提交…");
   try{
     const r = await fetch('/api/symbols', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({symbols: list})
+      body: JSON.stringify({symbols: list, candidate})
     });
     let obj = null;
     try{ obj = await r.json(); }catch(e){ obj = null; }
@@ -1819,7 +1964,7 @@ function renderFlowStats(){
 }
 
 /* ================= 顶部状态胶囊：只显示最新一条真实事件 ================= */
-const EV_ORG = {bar:"SCANNER", signal:"BRAIN", pass:"RISK", block:"RISK", fill:"EXECUTOR",
+const EV_ORG = {bar:"SCANNER", discover:"SCANNER", signal:"BRAIN", pass:"RISK", block:"RISK", fill:"EXECUTOR",
   exit:"POSITION", boot:"SYSTEM", error:"ERROR", brain:"BRAIN", brain_request:"BRAIN",
   brain_reply:"BRAIN", brain_ok:"BRAIN", brain_timeout:"BRAIN", brain_invalid:"BRAIN",
   brain_error:"BRAIN", position:"POSITION"};
@@ -2360,7 +2505,7 @@ function renderSteps(){
 }
 
 /* ================= 实时事件流（右栏 tail -f + 中栏 LOG 两处同源） ================= */
-const EV_LABEL = {bar:"K线", signal:"信号", pass:"放行", block:"拦截",
+const EV_LABEL = {bar:"K线", discover:"发现", signal:"信号", pass:"放行", block:"拦截",
                   fill:"成交", exit:"平仓", boot:"启动", error:"报错",
                   brain:"大脑", brain_request:"呼叫", brain_reply:"回话", brain_ok:"回话",
                   brain_timeout:"超时", brain_invalid:"格式错", brain_error:"出错", position:"持仓"};
@@ -3471,6 +3616,8 @@ function paintRunDot(state){
 
 function paintProcessDown(){
   PROC_DOWN = true;
+  reduceMsg('discovery', {state:'down'});
+  renderView('discovery');
   const html = `<div class="card" id="statuscard"><div class="row" style="gap:7px">
       <span class="dot" style="background:var(--bad);color:var(--bad)"></span>
       <span style="font-size:12.5px;font-weight:600">后台进程已停</span>
@@ -3507,6 +3654,8 @@ async function pollStatus(){
       : '模拟盘 · <span class="live">后台运行中</span> · 只记纸面账，不接真钱 · 非投资建议' + viaProxy;
     document.body.classList.remove('offline');
     LIVE_STATUS = st;
+    reduceMsg('discovery', st.discovery);
+    renderView('discovery');
     paintStatus();
     paintLedger(st.ledger);
     if(!DATA && st.last_bar_ts){ await loadState(); }
@@ -4086,8 +4235,16 @@ function bindManual(){
 }
 
 async function boot(){
+  const toggle = document.getElementById('pickToggle');
+  toggle.onclick = ()=>{
+    const expanded = toggle.closest('.pickrow').classList.toggle('expanded');
+    toggle.setAttribute('aria-expanded', String(expanded));
+    toggle.textContent = expanded ? '收起清单' : '展开清单';
+  };
   applyInterval(TF, true);           // 静态文案里的「4h」按本页的周期改写成真的
   if(DATA && DATA.symbols){          // 双击文件打开：离线快照
+    reduceMsg('discovery', {state:'offline'});
+    renderView('discovery');
     document.body.classList.add('offline');
     document.getElementById('banner').innerHTML =
       '<b>离线快照 · 非实时</b> · 数字是真的，但不会自己动';

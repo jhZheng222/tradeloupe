@@ -117,7 +117,7 @@ BOOKS = ["regime_portfolio", "donchian_atr"]   # 页面策略矩阵要看的几�
 
 
 from tradeloupe import (brain, context as context_mod, costs, cycle as cycle_mod,  # noqa: E402
-                        datafeed, live, livefeed, policyapi, proxy, settings, snapshot,
+                        datafeed, discovery, live, livefeed, policyapi, proxy, settings, snapshot,
                         store, watchlist)
 from tradeloupe import policy as policy_mod  # noqa: E402
 from tradeloupe import rules as rules_mod  # noqa: E402
@@ -133,6 +133,9 @@ def _code_fingerprint():
     h = hashlib.sha1()
     for pat in ("tradeloupe/*.py", "tradeloupe/strategies/*.py"):
         for f in sorted(glob.glob(os.path.join(ROOT, pat))):
+            # 池外扫描不参与决策和撮合。保留引入它之前的账本指纹。
+            if f == os.path.join(ROOT, "tradeloupe", "discovery.py"):
+                continue
             try:
                 with open(f, "rb") as fh:
                     h.update(fh.read())
@@ -209,7 +212,7 @@ class Runner:
                  brain_cmd=None, brain_timeout=60_000, brain_name=None, brain_warmup=0,
                  brain_push=False, brain_env=None, brain_fp=None,
                  quote_stream=False, quotes=None, policy=None, kline_stream=False,
-                 raw_path=None, policy_path=None):
+                 raw_path=None, policy_path=None, discover=False):
         self.log = log
         self.strategy = strategy
         if brain_cmd and brain_push:
@@ -387,6 +390,27 @@ class Runner:
                       self._on_kline_closed, self._kline_stop),
                 kwargs={"log": self.log}, name="tl-klines", daemon=True)
             self._kline_thread.start()
+
+        self.discovery = None
+        self._discovery_key = None
+        if discover and not offline:
+            # 池外候选要不要买，必须用**同一套规则**回答：借一个独立的策略实例算一遍，
+            # 只取信号（enter/exit + 理由），不碰钱、不碰账本。注册表里没有这个策略
+            # 就不接（页面会明说"没接策略"），绝不拿别的策略冒充。
+            try:
+                eval_strategy = strategies.load(strategy)
+            except Exception:
+                eval_strategy = None
+            # 页面上必须写清"谁在决策"：接了外部大脑时，下面的本地信号只是参考，
+            # 不能让它冒充系统的最终判断（审计 seq647 P0-2）。
+            decision_source = ("外部大脑 %s" % self.brain.name if self.brain is not None
+                               else "本地策略 %s" % self.strategy)
+            self.discovery = discovery.Scanner(base_url, self.iv, lambda: list(self.watchlist),
+                                               get_json=get_json,
+                                               strategy=eval_strategy,
+                                               strategy_label=self.strategy,
+                                               decision_source=decision_source)
+            self.discovery.start()
 
     # ---- 状态 ----
     def _empty_status(self):
@@ -596,6 +620,29 @@ class Runner:
              "fee": fee, "net": net, "net_pct": t.get("net_pct"),
              "bars": t.get("bars"), "reason": t.get("reason"),
              "reason_text": why, "signal_id": t.get("signal_id")})
+
+    def _record_discovery(self):
+        # 只有主循环写事件序号，不能让旁路线程和成交事件抢序号。
+        if not getattr(self, "discovery", None):
+            return
+        result = self.discovery.view(self.watchlist)
+        if result["state"] != "ok" or result.get("checking"):
+            return
+        key = (result["close_at"], result["checked"], result["failed"],
+               tuple(row["symbol"] for row in result["items"]))
+        if key == self._discovery_key:
+            return
+        self._discovery_key = key
+        text = (f"池外 {self.iv} 已复核 {result['checked']}/{result['eligible']}，"
+                f"命中 {result['matches']} 个")
+        if result.get("approved"):
+            # "信号通过"不是"会买"：没过风控、没过账本，更不会自动下单
+            text += f"（本地策略信号通过 {result['approved']} 个，未过风控）"
+        if result["items"]:
+            text += " · " + "、".join(watchlist.short(s) for s in key[-1][:4])
+        if result["failed"]:
+            text += f" · {result['failed']} 个数据不足"
+        self._push_event("discover", "", text, {"close_at": result["close_at"]})
 
     def _record_cycle(self, inserted):
         """每拍结束时记下"本拍扫描"摘要 + 有意义的变化。
@@ -1272,6 +1319,8 @@ class Runner:
             # symbols = 已经在扫的；watchlist = 用户选的（可能还有几个正在下载）
             "symbols": ready,
             "watchlist": watch,
+            "discovery": (self.discovery.view(watch) if getattr(self, "discovery", None)
+                          else {"state": "offline" if self.offline else "disabled", "items": []}),
             # 24h ticker：此刻多少钱。为空就说明这一拍没拿到，页面不显示这行
             "quotes": dict(self._quotes),
             "quotes_at": self._quotes_at,
@@ -1343,10 +1392,13 @@ class Runner:
         """POST /api/symbols 的全部逻辑。返回 (HTTP 状态码, 响应 dict)，路由层不做业务判断。"""
         items = body.get("symbols") if isinstance(body, dict) else body
         try:
-            target = watchlist.normalize(items)
+            target = watchlist.normalize(items, limit=self.policy.get("max_symbols"))
         except watchlist.WatchlistError as exc:
             return 400, dict(self.symbols_block(), error=str(exc), hint="原来的列表没动。")
 
+        candidate = body.get("candidate") if isinstance(body, dict) else None
+        if candidate is not None and target != list(self.watchlist) + [candidate]:
+            return 409, dict(self.symbols_block(), error="观察池已变化，请重新选择候选。")
         fresh = [s for s in target if self.store.last_open_time(s, self.iv) is None]
         if fresh and self.offline:
             return 400, dict(self.symbols_block(),
@@ -1360,13 +1412,23 @@ class Runner:
                 return 400, dict(self.symbols_block(), error=msg,
                                  hint="原来的列表没动，换一个标的再试。")
 
+        # 确认期间可能刚好换 K 线、行情断开，或另一页改过清单。探活后再核对一次。
+        if candidate is not None:
+            current = self.discovery.view(self.watchlist) if self.discovery else {}
+            if current.get("state") != "ok" or not any(
+                    r["symbol"] == candidate for r in current["items"]):
+                return 409, dict(self.symbols_block(), error="候选已过期，请等下一轮扫描。")
         with self._lock:
             before = list(self.watchlist)
-            removed = [s for s in before if s not in target]
-            added = [s for s in target if s not in before]
-            self.watchlist = target
-            self._errors = {k: v for k, v in self._errors.items() if k in target}
-        self.store.set_meta(watchlist.META_KEY, watchlist.dumps(target))
+            conflict = candidate is not None and target != before + [candidate]
+            if not conflict:
+                self.store.set_meta(watchlist.META_KEY, watchlist.dumps(target))
+                self.watchlist = target
+                self._errors = {k: v for k, v in self._errors.items() if k in target}
+        if conflict:
+            return 409, dict(self.symbols_block(), error="观察池已变化，请重新选择候选。")
+        removed = [s for s in before if s not in target]
+        added = [s for s in target if s not in before]
         if before != target:
             # 快照跟着 watchlist 走：去掉的立刻消失；本地已有历史的立刻长出来（不用等下载）。
             # 但如果大脑正卡在等 agent 回话上，同步重算会把这次 POST 拖到超时 ——
@@ -2050,6 +2112,7 @@ class Runner:
             self._cycles_hist.append({"ts": started, "ms": self.last_cycle_ms, "bars": inserted})
         try:
             self._record_cycle(inserted)
+            self._record_discovery()
         except Exception as exc:      # 记事件失败绝不能拖垮主循环
             self.log(f"  记事件时出了点问题（已跳过）：{type(exc).__name__}: {exc}")
         try:
@@ -2084,6 +2147,8 @@ class Runner:
         # 先让后台下载线程停手：它们和主线程共用一个 SQLite 连接，
         # 库关了还去写，会报 disk I/O error 或半截事务（WAL 允许多读单写）。
         self._closed = True
+        if getattr(self, "discovery", None) is not None:
+            self.discovery.close()
         self._kline_stop.set()                  # 让 K 线推流线程别再重连
         self._bar_event.set()                   # 正在等"下一拍"的循环立刻醒，别拖到超时
         kt = self._kline_thread
@@ -2153,6 +2218,7 @@ def main(argv=None):
                          "旧账原样留着")
 
     ap.add_argument("--offline", action="store_true", help="不联网，只看已缓存的数据")
+    ap.add_argument("--no-discovery", action="store_true", help="关闭池外机会发现，只扫自选标的")
     ap.add_argument("--no-kline-stream", action="store_true",
                     help="不订阅 K 线推流，只靠每拍 REST 拉（调试用；正常不用开）")
     ap.add_argument("--sizing", default=None, choices=("risk", "equal", "full"),
@@ -2267,6 +2333,7 @@ def main(argv=None):
                         brain_env=resolved["env"], brain_fp=resolved["fp"],
                         # 实时报价只在真跑时开：离线 / 测试不连网，也不起后台线程
                         quote_stream=not args.offline,
+                        discover=not args.no_discovery,
                         kline_stream=not args.offline and not args.no_kline_stream,
                         # 原始往返跟数据库同目录：临时库不往仓库 data/ 里写（ZCode P2）
                         raw_path=cycle_mod.raw_path_for(
